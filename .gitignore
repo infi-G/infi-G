@@ -1,0 +1,14 @@
+# Secrets: mcp.json carries EXA_API_KEY / SERPER_API_KEY in env blocks
+mcp.json
+.env
+.env.*
+
+# skills CLI creates absolute symlinks that break on other machines
+.claude/
+
+node_modules/
+dist/
+build/
+target/
+.idea/
+.DS_Store
