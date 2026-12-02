@@ -1,6 +1,6 @@
 # infi-G — agent notes
 
-infi-G (local working folder: `NANOBEATS 2.0`): Rust core + Compose Multiplatform, MIT-licensed dependencies only.
+infi-G: Rust core + Compose Multiplatform, MIT-licensed dependencies only.
 
 ## Web research
 
