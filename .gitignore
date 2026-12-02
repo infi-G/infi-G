@@ -1,14 +1,33 @@
-# Secrets: mcp.json carries EXA_API_KEY / SERPER_API_KEY in env blocks
+# Secrets — mcp.json holds live API keys
 mcp.json
 .env
 .env.*
 
-# skills CLI creates absolute symlinks that break on other machines
-.claude/
+# Rust
+/target
+**/*.rs.bk
 
+# Gradle / Kotlin / Android
+.gradle/
+build/
+local.properties
+*.iml
+.idea/
+.kotlin/
+
+# Node (tooling)
 node_modules/
 dist/
-build/
-target/
-.idea/
+
+# Local databases and logs
+*.db
+*.db-wal
+*.db-shm
+logs/
+
+# OS
 .DS_Store
+Thumbs.db
+
+# Agent tooling state
+.claude/

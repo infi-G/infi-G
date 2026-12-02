@@ -1,0 +1,103 @@
+# infi-G — Build Plan
+
+Scope: free, open-source music player for **Windows first, Android second**.
+Rust core + Compose Multiplatform UI. MIT, no GPL. Guest mode is always
+100% functional; login only adds features.
+
+Spec sources live in `C:\Users\aryan\Notes` (read them, do not copy GPL code
+from reference projects).
+
+---
+
+## Milestones
+
+### M0 — Workspace + core skeleton ✅
+
+- Rust workspace, `core` crate.
+- Error classification + retry wrapper.
+- Quality tiers + overrides + detection.
+- Rotating logs, `errors.log`, crash dumps, panic hook.
+- SQLite dual pools + initial schema + FTS.
+- Docs: handoff, errors, API decisions, this plan.
+
+Done when: `cargo check`, `cargo test`, `cargo clippy -D warnings` pass.
+
+### M1 — Streaming resolve + Windows playback
+
+- `innertube-rs` client chain: `WEB_REMIX` → `ANDROID_VR`.
+- `stream_cache` read/write with TTL; 403 mid-playback re-resolve.
+- Audio engine on Windows (decision recorded in `API_DECISIONS.md`).
+- Position/duration events to the UI.
+- Error paths: geo-block, removed track, network drop, expired URL.
+
+Spec: `1 Streaming Playback`, `10 Final Summary`.
+
+### M2 — Search
+
+- Suggestion endpoint + 80 ms debounce + request cancellation.
+- Parallel full search (songs/albums/artists/playlists) and merge.
+- Local FTS fallback when offline; prefix cache.
+- Play straight from the dropdown.
+
+Spec: `4 Search`.
+
+### M3 — Home feed + browse
+
+- `browse("FEmusic_home")`, charts, moods/genres.
+- Local "Listen again" from play history; region handling
+  (`gl` + `formData.selectedValues`).
+- Shelf model + paging; stale-while-revalidate.
+
+Spec: `5 Recommendation Home Feed`.
+
+### M4 — Library, playlists, queue
+
+- Queue state machine, shuffle, prev (3 s rule), track-ended + scrobble.
+- Local playlists CRUD; liked songs; recently played.
+- Import from Spotify / YTM / Apple / Tidal / Subsonic / Jellyfin
+  (each behind its own account status).
+
+Spec: `6 Account Login Playlist Extraction`, `## 7'S CONTINUATION` §25.
+
+### M5 — Lyrics + metadata
+
+- Lyrics chain: YTM → lrc.red → Unison → LRCLIB → lrcmux → plain.
+- Line-level and word-level rendering; cache in `lyrics_cache`.
+- Metadata chain: Deezer → iTunes → MusicBrainz → CAA; ISRC matching.
+
+Spec: `2 Lyrics`, `3 Metadata`.
+
+### M6 — Downloads + scrobbling + settings
+
+- Download pipeline (FFmpeg transcode/copy, metadata embed, verification).
+- ListenBrainz primary, Last.fm secondary, offline queue.
+- Settings tree, quality UI, log export, crash report dialog.
+
+Spec: `## 7'S CONTINUATION` §24, `9 Scrobbling`, `10 Final Summary`.
+
+### M7 — Compose Multiplatform shell (desktop)
+
+- Sidebar, mini player, Now Playing, library, search, settings.
+- Dynamic color from album art, Haze, staggered shelves, reduce motion.
+- WCO title bar + tray + taskbar playback.
+
+Spec: `7 Design UI`, `Custom Window Frame`, `System Tray`.
+
+### M8 — Android
+
+- Compose Android + MediaSessionService (background playback).
+- Onboarding (3 screens), permissions, quality auto-detect, deep links.
+- Requires an Android SDK on the build machine (see `ERRORS.md` E-002).
+
+Spec: `7 Design UI` §6a, `10 Final Summary`.
+
+---
+
+## Verification gate (every milestone)
+
+```bash
+cd core && cargo check && cargo test && cargo clippy --all-targets -- -D warnings
+```
+
+UI milestones additionally build via Gradle once the SDK/toolchain is present.
+Never mark a milestone done when a check was skipped.

@@ -2,6 +2,25 @@
 
 infi-G: Rust core + Compose Multiplatform, MIT-licensed dependencies only.
 
+## Working docs (read first, update last)
+
+| File | Purpose |
+| --- | --- |
+| `docs/HANDOFF.md` | Current state, decisions, next steps, blockers. Read before any work; append a session entry before finishing. |
+| `docs/BUILD-PLAN.md` | Milestones M0–M8 and the spec section each maps to. |
+| `docs/ERRORS.md` | Every real error and its fix. Append before moving on. |
+| `docs/API_DECISIONS.md` | Dependency + licence decisions. Add an entry before adding a dependency. |
+
+Workflow per feature: research (design-inspiration + Exa + GitHub + Context7),
+spec, implement, verify, commit. Verification gate for core:
+
+```bash
+cd core && cargo check && cargo test && cargo clippy --all-targets -- -D warnings
+```
+
+Never mark work done with a skipped or failing check. Never claim an Android
+build passed without an installed Android SDK (see `docs/ERRORS.md` E-002).
+
 ## Web research
 
 Live web access is the `exa` MCP server (`mcp.json`), which exposes:
