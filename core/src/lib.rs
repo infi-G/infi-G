@@ -13,9 +13,17 @@ pub mod db;
 pub mod error;
 pub mod logging;
 pub mod quality;
+pub mod streaming;
+
+#[cfg(test)]
+mod test_support;
 
 pub use error::{with_retry, AppError, AuthAction, ErrorSource};
 pub use quality::{AnimationLevel, ImageQuality, QualityConfig, QualityTier};
+pub use streaming::{
+    CachedStream, Client, ResolveChain, StreamCache, StreamSource, StreamUrl,
+};
+
 
 /// Display name used in window titles, tray tooltips and exported logs.
 pub const APP_NAME: &str = "infi-G";

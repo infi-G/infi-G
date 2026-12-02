@@ -1,0 +1,20 @@
+//! Streaming: resolve a track id to a playable URL.
+//!
+//! Spec: `1 Streaming Playback (Multi-Source Fallback)`.
+//!
+//! Layout mirrors the spec's pipeline:
+//!
+//! - [`cache`] — the SQLite `stream_cache` (4 h TTL, 403 invalidation).
+//! - [`resolve`] — client selection and the fallback chain
+//!   (`WEB_REMIX` → `ANDROID_VR` → `yt-dlp`).
+//!
+//! Concrete network clients implement [`StreamSource`] and are injected into a
+//! [`ResolveChain`]; nothing here opens a socket on its own.
+
+pub mod cache;
+pub mod resolve;
+
+pub use cache::{CachedStream, StreamCache, CACHE_TTL_SECS, MAX_CACHE_TTL_SECS};
+pub use resolve::{
+    geo_blocked, now_unix, unavailable, BoxFuture, Client, ResolveChain, StreamSource, StreamUrl,
+};

@@ -1,0 +1,420 @@
+//! Multi-source stream resolution.
+//!
+//! Spec: `1 Streaming Playback` → "The resolve pipeline" and "Retry logic".
+//!
+//! ```text
+//! cache hit (not expired) ──────────────────────────────▶ return (0 ms)
+//! WEB_REMIX ── ok ▶ cache (4 h TTL) ───────────────────▶ return
+//!           └ transient ▶ next source
+//!           └ permanent (403 / geo-block / removed) ──▶ return error
+//! ANDROID_VR ─ same rules
+//! yt-dlp ───── all sources failed ──▶ permanent "All sources failed"
+//! ```
+//!
+//! Only transient failures move to the next source. A permanent one stops the
+//! chain: retrying a geo-block wastes the user's time and earns a ban.
+
+use std::fmt;
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::Arc;
+
+use crate::error::{AppError, ErrorSource};
+use crate::streaming::cache::{CachedStream, StreamCache};
+
+/// Boxed future, so `StreamSource` stays object safe without `async-trait`.
+pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
+
+/// Which "device" produced a URL. Stored verbatim in `stream_cache`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Client {
+    /// Web music client. Best audio quality, most likely to be blocked.
+    WebRemix,
+    /// Android VR client. Bypasses SABR, lower quality.
+    AndroidVr,
+    /// `yt-dlp` sidecar, the safety net.
+    YtDlp,
+}
+
+impl Client {
+    /// Fallback order from the spec.
+    pub const CHAIN: [Client; 3] = [Client::WebRemix, Client::AndroidVr, Client::YtDlp];
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Client::WebRemix => "web_remix",
+            Client::AndroidVr => "android_vr",
+            Client::YtDlp => "ytdlp",
+        }
+    }
+
+    /// Parse the `client_used` column. Unknown values are `None`.
+    pub fn from_stored(value: &str) -> Option<Self> {
+        match value {
+            "web_remix" => Some(Client::WebRemix),
+            "android_vr" => Some(Client::AndroidVr),
+            "ytdlp" => Some(Client::YtDlp),
+            _ => None,
+        }
+    }
+}
+
+impl fmt::Display for Client {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// A playable URL and where it came from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StreamUrl {
+    pub url: String,
+    pub client: Client,
+    pub resolved_at: i64,
+    pub expires_at: i64,
+}
+
+impl From<CachedStream> for StreamUrl {
+    fn from(cached: CachedStream) -> Self {
+        Self {
+            url: cached.url,
+            client: cached.client,
+            resolved_at: cached.resolved_at,
+            expires_at: cached.expires_at,
+        }
+    }
+}
+
+/// One resolver: the innertube clients and the yt-dlp sidecar implement it.
+///
+/// `resolve` returns just the URL; classifying failures as transient or
+/// permanent is the resolver's job (use [`geo_blocked`], [`unavailable`] and
+/// [`AppError::transient`]).
+pub trait StreamSource: Send + Sync {
+    fn client(&self) -> Client;
+
+    fn resolve<'a>(&'a self, track_id: &'a str) -> BoxFuture<'a, Result<String, AppError>>;
+}
+
+/// The ordered fallback chain. Order is [`Client::CHAIN`].
+pub struct ResolveChain {
+    sources: Vec<Arc<dyn StreamSource>>,
+}
+
+impl ResolveChain {
+    pub fn new(sources: Vec<Arc<dyn StreamSource>>) -> Self {
+        Self { sources }
+    }
+
+    pub fn clients(&self) -> impl Iterator<Item = Client> + '_ {
+        self.sources.iter().map(|source| source.client())
+    }
+
+    /// Resolve with the wall clock.
+    pub async fn resolve(
+        &self,
+        cache: &StreamCache,
+        track_id: &str,
+    ) -> Result<StreamUrl, AppError> {
+        self.resolve_at(cache, track_id, now_unix()).await
+    }
+
+    /// Resolve against an explicit clock, so expiry is testable.
+    pub async fn resolve_at(
+        &self,
+        cache: &StreamCache,
+        track_id: &str,
+        now_unix: i64,
+    ) -> Result<StreamUrl, AppError> {
+        if let Some(hit) = cache.get(track_id, now_unix).await? {
+            return Ok(hit.into());
+        }
+
+        if self.sources.is_empty() {
+            return Err(AppError::permanent(
+                ErrorSource::Streaming,
+                "no stream sources configured",
+                None,
+            ));
+        }
+
+        let mut last_failure = None;
+
+        for source in &self.sources {
+            match source.resolve(track_id).await {
+                Ok(url) => {
+                    let cached = cache
+                        .put(track_id, &url, source.client(), now_unix)
+                        .await?;
+                    return Ok(cached.into());
+                }
+                Err(error) if error.is_transient() => last_failure = Some(error),
+                Err(error) => return Err(error),
+            }
+        }
+
+        let detail = last_failure
+            .map(|error| error.to_string())
+            .unwrap_or_else(|| "no attempt was made".to_owned());
+
+        Err(AppError::permanent(
+            ErrorSource::Streaming,
+            format!(
+                "all {} sources failed for {track_id}: {detail}",
+                self.sources.len()
+            ),
+            None,
+        ))
+    }
+
+    /// Recovery path for a 403 *during playback*: the cached URL died early,
+    /// so drop it and resolve again. This is a cache miss, not a failure of
+    /// the track.
+    pub async fn refresh(
+        &self,
+        cache: &StreamCache,
+        track_id: &str,
+    ) -> Result<StreamUrl, AppError> {
+        cache.invalidate(track_id).await?;
+        self.resolve(cache, track_id).await
+    }
+}
+
+/// Wall clock, in seconds, for `resolved_at` / `expires_at`.
+pub fn now_unix() -> i64 {
+    chrono::Utc::now().timestamp()
+}
+
+/// 403 on a resolve: geo-blocked or removed. Never retried.
+pub fn geo_blocked(track_id: &str) -> AppError {
+    AppError::permanent(
+        ErrorSource::Streaming,
+        format!("{track_id} is not available in your region"),
+        Some(403),
+    )
+}
+
+/// Empty `streamingData`: the track is not available here. Never retried.
+pub fn unavailable(track_id: &str) -> AppError {
+    AppError::permanent(
+        ErrorSource::Streaming,
+        format!("{track_id} is no longer available"),
+        Some(404),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::streaming::cache::StreamCache;
+    use crate::test_support::temp_database;
+    use std::collections::VecDeque;
+    use std::sync::atomic::{AtomicU32, Ordering};
+    use std::sync::Mutex;
+
+    /// A source with canned outcomes, recording how often it was called.
+    struct Scripted {
+        client: Client,
+        outcomes: Mutex<VecDeque<Result<String, AppError>>>,
+        calls: AtomicU32,
+    }
+
+    impl Scripted {
+        fn new(client: Client, outcomes: Vec<Result<String, AppError>>) -> Arc<Self> {
+            Arc::new(Self {
+                client,
+                outcomes: Mutex::new(outcomes.into()),
+                calls: AtomicU32::new(0),
+            })
+        }
+
+        fn calls(&self) -> u32 {
+            self.calls.load(Ordering::SeqCst)
+        }
+    }
+
+    impl StreamSource for Scripted {
+        fn client(&self) -> Client {
+            self.client
+        }
+
+        fn resolve<'a>(&'a self, _track_id: &'a str) -> BoxFuture<'a, Result<String, AppError>> {
+            Box::pin(async move {
+                self.calls.fetch_add(1, Ordering::SeqCst);
+                self.outcomes
+                    .lock()
+                    .expect("lock")
+                    .pop_front()
+                    .unwrap_or_else(|| {
+                        Err(AppError::transient(ErrorSource::Streaming, "exhausted"))
+                    })
+            })
+        }
+    }
+
+    fn ok(url: &str) -> Result<String, AppError> {
+        Ok(url.to_owned())
+    }
+
+    fn transient(message: &str) -> Result<String, AppError> {
+        Err(AppError::transient(ErrorSource::Streaming, message))
+    }
+
+    #[tokio::test]
+    async fn falls_back_from_web_remix_to_android_vr() {
+        let db = temp_database().await;
+        let cache = StreamCache::new(db);
+
+        let web_remix = Scripted::new(Client::WebRemix, vec![transient("503")]);
+        let android = Scripted::new(Client::AndroidVr, vec![ok("https://android/audio")]);
+        let ytdlp = Scripted::new(Client::YtDlp, vec![ok("https://ytdlp/audio")]);
+
+        let chain = ResolveChain::new(vec![
+            web_remix.clone(),
+            android.clone(),
+            ytdlp.clone(),
+        ]);
+        let url = chain.resolve(&cache, "yt:abc").await.expect("resolve");
+
+        assert_eq!(url.client, Client::AndroidVr);
+        assert_eq!(url.url, "https://android/audio");
+        assert_eq!(web_remix.calls(), 1);
+        assert_eq!(android.calls(), 1);
+        assert_eq!(ytdlp.calls(), 0, "the fallback must stop at the first hit");
+    }
+
+    #[tokio::test]
+    async fn permanent_error_stops_the_chain() {
+        let db = temp_database().await;
+        let cache = StreamCache::new(db);
+
+        let web_remix = Scripted::new(Client::WebRemix, vec![Err(geo_blocked("yt:abc"))]);
+        let android = Scripted::new(Client::AndroidVr, vec![ok("https://android/audio")]);
+
+        let chain = ResolveChain::new(vec![web_remix.clone(), android.clone()]);
+        let error = chain.resolve(&cache, "yt:abc").await.expect_err("blocked");
+
+        assert!(matches!(
+            error,
+            AppError::Permanent { code: Some(403), .. }
+        ));
+        assert_eq!(android.calls(), 0, "a geo-block must not be retried");
+    }
+
+    #[tokio::test]
+    async fn cache_hit_skips_every_source() {
+        let db = temp_database().await;
+        let cache = StreamCache::new(db);
+
+        let web_remix = Scripted::new(Client::WebRemix, vec![ok("https://web/audio")]);
+        let chain = ResolveChain::new(vec![web_remix.clone()]);
+
+        let now = 5_000_000;
+        chain
+            .resolve_at(&cache, "yt:abc", now)
+            .await
+            .expect("first resolve");
+        let second = chain
+            .resolve_at(&cache, "yt:abc", now + 30)
+            .await
+            .expect("cached resolve");
+
+        assert_eq!(web_remix.calls(), 1);
+        assert_eq!(second.url, "https://web/audio");
+        assert_eq!(second.client, Client::WebRemix);
+    }
+
+    #[tokio::test]
+    async fn expired_cache_row_resolves_again() {
+        let db = temp_database().await;
+        let cache = StreamCache::new(db);
+
+        let web_remix = Scripted::new(
+            Client::WebRemix,
+            vec![ok("https://one"), ok("https://two")],
+        );
+        let chain = ResolveChain::new(vec![web_remix.clone()]);
+
+        let now = 7_000_000;
+        chain.resolve_at(&cache, "yt:abc", now).await.expect("first");
+        let second = chain
+            .resolve_at(&cache, "yt:abc", now + crate::streaming::cache::CACHE_TTL_SECS)
+            .await
+            .expect("second");
+
+        assert_eq!(web_remix.calls(), 2);
+        assert_eq!(second.url, "https://two");
+    }
+
+    #[tokio::test]
+    async fn refresh_drops_the_stale_row_and_reresolves() {
+        let db = temp_database().await;
+        let cache = StreamCache::new(db);
+
+        let web_remix = Scripted::new(
+            Client::WebRemix,
+            vec![ok("https://stale"), ok("https://fresh")],
+        );
+        let chain = ResolveChain::new(vec![web_remix.clone()]);
+
+        let now = 9_000_000;
+        chain.resolve_at(&cache, "yt:abc", now).await.expect("first");
+        let fresh = chain.refresh(&cache, "yt:abc").await.expect("refresh");
+
+        assert_eq!(fresh.url, "https://fresh");
+        assert_eq!(web_remix.calls(), 2);
+    }
+
+    #[tokio::test]
+    async fn all_transient_failures_become_a_permanent_error() {
+        let db = temp_database().await;
+        let cache = StreamCache::new(db);
+
+        let web_remix = Scripted::new(Client::WebRemix, vec![transient("timeout")]);
+        let android = Scripted::new(Client::AndroidVr, vec![transient("503")]);
+        let ytdlp = Scripted::new(Client::YtDlp, vec![transient("reset")]);
+
+        let chain = ResolveChain::new(vec![web_remix, android, ytdlp]);
+        let error = chain
+            .resolve(&cache, "yt:abc")
+            .await
+            .expect_err("all failed");
+
+        match error {
+            AppError::Permanent { message, .. } => {
+                assert!(message.contains("all 3 sources failed"), "{message}");
+            }
+            other => panic!("expected a permanent error, got {other:?}"),
+        }
+
+        assert!(
+            cache
+                .get("yt:abc", now_unix())
+                .await
+                .expect("get")
+                .is_none(),
+            "a failed resolve must not be cached"
+        );
+    }
+
+    #[tokio::test]
+    async fn empty_streaming_data_is_permanent() {
+        let db = temp_database().await;
+        let cache = StreamCache::new(db);
+
+        let web_remix = Scripted::new(Client::WebRemix, vec![Err(unavailable("yt:abc"))]);
+        let chain = ResolveChain::new(vec![web_remix]);
+
+        let error = chain.resolve(&cache, "yt:abc").await.expect_err("gone");
+        assert!(matches!(error, AppError::Permanent { code: Some(404), .. }));
+    }
+
+    #[test]
+    fn client_names_round_trip() {
+        for client in Client::CHAIN {
+            assert_eq!(Client::from_stored(client.as_str()), Some(client));
+        }
+        assert_eq!(Client::from_stored("android_music"), None);
+    }
+}

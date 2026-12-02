@@ -13,6 +13,47 @@ Related docs:
 
 ---
 
+## 2026-12-03 — Session 2: stream resolve chain + URL cache (M1, part 1)
+
+### Built
+
+- `core/src/streaming/cache.rs` — `stream_cache` backed by the existing dual
+  pools: `get` (expired = miss, unknown `client_used` = miss), `put` (always
+  `now + 4 h`, within the 6 h spec ceiling), `invalidate`, `prune_expired`.
+  Clock is passed in, so expiry is testable without sleeping.
+- `core/src/streaming/resolve.rs` — `Client` (`web_remix` / `android_vr` /
+  `ytdlp`, `Client::CHAIN` order), `StreamSource` trait (object safe, boxed
+  futures, no `async-trait`), `ResolveChain::resolve_at` implementing the
+  pipeline: cache → WEB_REMIX → ANDROID_VR → yt-dlp; transient moves on,
+  permanent stops; all-transient becomes permanent "all N sources failed".
+  `refresh` = the 403-mid-playback path (invalidate, then re-resolve).
+  Helpers `geo_blocked` (403) and `unavailable` (empty `streamingData`).
+- `core/src/test_support.rs` — shared temp database helper for tests.
+- 8 new tests: cache round-trip/TTL edge, invalidate + prune, fallback order,
+  permanent short-circuit, cache hit skipping sources, expired row re-resolve,
+  refresh after 403, all-sources-failed, client name round-trip.
+
+### Verified
+
+- `cargo check`, `cargo test`, `cargo clippy --all-targets -- -D warnings`.
+
+### Decisions
+
+- Network clients are **not** wired yet: `ResolveChain` takes injected
+  `StreamSource`s. This keeps M1's chain logic testable offline and defers the
+  `reqwest`/`innertube-rs` dependency until the concrete clients land.
+- yt-dlp stays a fallback *source* behind the same trait (sidecar process), not
+  a separate path in playback.
+
+### Next
+
+1. `innertube-rs` WEB_REMIX + ANDROID_VR clients behind `StreamSource`, with
+   `.http1_only()`/`native-tls` mitigation from the spec.
+2. yt-dlp sidecar source (`player_client=android_vr`), 2–3 concurrency cap.
+3. Windows playback engine, then position/duration events to the UI.
+
+---
+
 ## 2026-12-02 — Session 1: workspace + core skeleton
 
 ### Built

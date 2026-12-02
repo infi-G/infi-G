@@ -22,13 +22,15 @@ from reference projects).
 
 Done when: `cargo check`, `cargo test`, `cargo clippy -D warnings` pass.
 
-### M1 — Streaming resolve + Windows playback
+### M1 — Streaming resolve + Windows playback (in progress)
 
-- `innertube-rs` client chain: `WEB_REMIX` → `ANDROID_VR`.
-- `stream_cache` read/write with TTL; 403 mid-playback re-resolve.
+- `innertube-rs` client chain: `WEB_REMIX` → `ANDROID_VR`. *(chain + cache
+  done; concrete network clients still to wire)*
+- `stream_cache` read/write with TTL; 403 mid-playback re-resolve. ✅
 - Audio engine on Windows (decision recorded in `API_DECISIONS.md`).
 - Position/duration events to the UI.
-- Error paths: geo-block, removed track, network drop, expired URL.
+- Error paths: geo-block, removed track, network drop, expired URL. ✅
+  (classification done in `streaming::resolve`)
 
 Spec: `1 Streaming Playback`, `10 Final Summary`.
 
