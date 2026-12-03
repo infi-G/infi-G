@@ -12,9 +12,11 @@
 //! [`ResolveChain`]; nothing here opens a socket on its own.
 
 pub mod cache;
+pub mod innertube;
 pub mod resolve;
 
 pub use cache::{CachedStream, StreamCache, CACHE_TTL_SECS, MAX_CACHE_TTL_SECS};
+pub use innertube::InnertubeSource;
 pub use resolve::{
     geo_blocked, now_unix, unavailable, BoxFuture, Client, ResolveChain, StreamSource, StreamUrl,
 };

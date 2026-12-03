@@ -35,7 +35,15 @@ Related docs:
 
 ### Verified
 
-- `cargo check`, `cargo test`, `cargo clippy --all-targets -- -D warnings`.
+- `cargo check`, `cargo test` **29/29**, `cargo clippy --all-targets -- -D warnings`.
+- **Live, end to end:** the session bootstraps, `web_remix` resolves
+  `dQw4w9WgXcQ` to a `rr3---...googlevideo.com` URL with a 14 400 s TTL, the
+  row appears in `stream_cache`, and a range request on that URL answers
+  `206 Partial Content`. Two real bugs were found and fixed doing this:
+  `ERRORS.md` E-005 (HTTP/2 resets → vendored `.http1_only()`) and E-006
+  (`client_name` without a matching version → per-request client override).
+- Run with `cargo run --example resolve -- <video_id>`; `--example probe` prints
+  the raw session error chain.
 
 ### Decisions
 

@@ -30,6 +30,9 @@ GPL / AGPL: study only, never copy code.
 | `chrono` | MIT/Apache-2.0 | log timestamps |
 | `thiserror` | MIT/Apache-2.0 | error display |
 | `tracing` | MIT | structured logging for libraries |
+| `innertube-rs` 0.12.0 (**vendored**, `vendor/innertube-rs`) | MIT | spec pin; one local patch adds `.http1_only()` to its reqwest builder (E-005). License file kept in the vendor dir |
+| `ffmpeg-next` | LGPL-2.1+ (dynamic) | decode AAC/Opus/Vorbis/FLAC/MP3; **not yet addable**: no FFmpeg dev headers/libs on this machine (E-007) |
+| `wasapi` | MIT/Apache-2.0 | low-latency Windows output, shared or exclusive mode |
 
 ## Rejected / not used
 
@@ -39,13 +42,21 @@ GPL / AGPL: study only, never copy code.
 | single SQLite pool | 23× worse P99; spec requires 1 writer + N readers |
 | `sysinfo` | detection takes RAM/cores/GPU as plain parameters instead |
 
+## Decided 2026-12-03
+
+| Question | Decision | Why |
+| --- | --- | --- |
+| Platform order | **Windows first**, Android after the desktop player works | no Android SDK on this machine; desktop is verifiable today |
+| Windows audio engine | **FFmpeg (`ffmpeg-next`) for decode + WASAPI for output** | FFmpeg handles every codec and streams HTTP directly; WASAPI gives low-latency shared/exclusive output. LGPL: dynamic link only + notice in `LICENSES/` |
+| UI name casing | **Infi-G** in window titles, tray tooltips and About; `infi-G` stays the project/crate/log-file name | user choice |
+| `refs/` design images | **untracked** | local scratch; the repo stays source-only |
+| Streaming resolver crate | `innertube-rs` **0.12.0**, wrapped behind `StreamSource` | matches the spec's pin |
+
 ## Pending decisions
 
 | Question | Options | Status |
 | --- | --- | --- |
-| Windows audio engine | FFmpeg (`ffmpeg-next`, LGPL dynamic) vs libmpv vs WASAPI direct | open |
 | Android audio engine | Media3/ExoPlayer (Apache-2.0) | open (blocked by SDK) |
-| Streaming resolver crate | `innertube-rs` (check current version + licence) | open |
 | FFI | UniFFI vs JNA vs kotlinx.cinterop | planned: UniFFI |
 | Scrobble transport | ListenBrainz first, Last.fm second | decided |
 

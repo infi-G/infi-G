@@ -68,6 +68,66 @@ Status values: `open`, `fixed`, `workaround`, `wontfix`.
 - **Fix:** renamed the field to `origin` in all four variants and kept a
   `pub fn origin()` accessor. Constructors unchanged.
 - **Verified:** `cargo check` clean.
+
+---
+
+## E-005 — YouTube reset every HTTP/2 request from `reqwest`
+
+- **Status:** fixed
+- **Area:** streaming
+- **Symptom:** `Innertube::new()` failed with
+  `error sending request for url (https://www.youtube.com/iframe_api)`, while
+  `curl` fetched the same URL with `200` in 0.46 s. Full cause chain:
+  `hyper::Error(Http2, Error { kind: Reset(StreamId(5), PROTOCOL_ERROR, Library) })`.
+- **Cause:** YouTube's load balancers reset HTTP/2 streams that do not come
+  from a browser TLS fingerprint. This is pitfall #1 in the streaming spec.
+- **Fix:** the crate builds its own `reqwest::Client` and exposes no knob, so
+  `innertube-rs` 0.12.0 is vendored at `vendor/innertube-rs` (MIT, license
+  kept) with `.http1_only()` added to the builder, wired via
+  `[patch.crates-io]`.
+- **Verified:** session bootstrap succeeds; live resolve returns a
+  `googlevideo.com` URL and a range request answers `206 Partial Content`.
+- **Rule:** never upgrade that client to HTTP/2, and re-apply the patch on
+  every `innertube-rs` bump.
+
+---
+
+## E-006 — `client_name` alone gave `404 Requested entity was not found`
+
+- **Status:** fixed
+- **Area:** streaming
+- **Symptom:** every `/player` call returned
+  `{"error":{"code":404,"message":"Requested entity was not found."}}`
+  with `status: NOT_FOUND`, for several known-good video ids.
+- **Cause:** setting `SessionOptions::client_name = "WEB_REMIX"` leaves
+  `client_version` at the WEB default, and the user agent stays a desktop
+  Chrome one — an inconsistent client context that YouTube rejects.
+- **Fix:** one session with `Innertube::new()`, and per-request client
+  overrides: `get_music_stream_url` (the `YTMUSIC` alias, WEB_REMIX context)
+  for the primary client, and `FormatOptions { client: ANDROID_VR, .. }` for
+  the fallback. `POST /player` then gets a matching version, UA and platform.
+- **Verified:** `web_remix` resolves; `206 Partial Content` on the URL.
+- **Rule:** select the client per request, never by mutating the session.
+
+---
+
+## E-007 — `ffmpeg-next` cannot build: no FFmpeg development libraries
+
+- **Status:** open
+- **Area:** playback / build
+- **Symptom:** only the `ffmpeg` CLI exists
+  (`.../WinGet/Links/ffmpeg`); `FFMPEG_DIR` and `FFMPEG_ROOT` are unset, there
+  is no `C:/ffmpeg`, and no `pkg-config`, so `ffmpeg-next` cannot find headers
+  or import libraries.
+- **Impact:** the Windows playback engine (FFmpeg decode + WASAPI output, per
+  `API_DECISIONS.md`) cannot be compiled or verified yet. The resolve layer is
+  unaffected.
+- **Fix plan:** fetch an LGPL **shared** FFmpeg build (headers + `lib` +
+  `bin`) into `vendor/ffmpeg` (gitignored), set `FFMPEG_DIR` for the build, ship
+  the DLLs next to the exe with the notice from `LICENSES/`.
+- **Rule:** never claim the playback engine works until a range request decodes
+  through it; the stream URL check only proves resolution.
+
 - **Rule:** never name a `thiserror` field `source` unless it is a real wrapped
   error.
 

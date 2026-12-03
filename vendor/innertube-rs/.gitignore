@@ -1,0 +1,39 @@
+# Rust build artifacts
+/target/
+**/*.rs.bk
+Cargo.lock
+
+# Web frontend artifacts
+site/node_modules/
+site/dist/
+web/node_modules/
+web/dist/
+
+# Media and temporary downloads
+*.mp4
+*.m4a
+*.webm
+*.opus
+*.mp3
+*.aac
+*.srt
+*.vtt
+
+# Environment & Secrets
+.env
+.env.*
+!.env.example
+
+# IDE & OS
+.idea/
+.vscode/
+*.swp
+*.swo
+.DS_Store
+Thumbs.db
+
+# Internal agent documentation
+.agents/
+
+# Debug and diagnostics logs
+logs/

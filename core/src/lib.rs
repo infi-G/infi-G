@@ -25,8 +25,11 @@ pub use streaming::{
 };
 
 
-/// Display name used in window titles, tray tooltips and exported logs.
+/// Project identifier: crate name, log file (`infi-g.log`), URLs.
 pub const APP_NAME: &str = "infi-G";
+
+/// Name shown in window titles, tray tooltips and About.
+pub const APP_DISPLAY_NAME: &str = "Infi-G";
 
 /// Core version, surfaced in Settings → About and `device-info.txt`.
 pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");

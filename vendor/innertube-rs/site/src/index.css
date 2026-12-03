@@ -1,0 +1,109 @@
+/* Hallmark · macrostructure: Component Playground · tone: technical-austere · anchor hue: signal red · theme: Grid Dark (user override) · contrast: pass (40–41) · mobile: pass (34, 49–57) */
+/* Hallmark · pre-emit critique: P5 H5 E5 S5 R5 V4 */
+@import "tailwindcss";
+@import "../tokens.css";
+
+@layer base {
+  :root {
+    color-scheme: dark;
+  }
+
+  html,
+  body {
+    overflow-x: clip;
+  }
+
+  body {
+    font-family: var(--font-body);
+    background-color: var(--color-paper);
+    color: var(--color-ink);
+    -webkit-font-smoothing: antialiased;
+  }
+
+  h1,
+  h2,
+  h3,
+  h4 {
+    font-family: var(--font-display);
+    font-style: normal;
+    letter-spacing: var(--tracking-display);
+    overflow-wrap: anywhere;
+    min-width: 0;
+  }
+
+  button,
+  a {
+    white-space: nowrap;
+  }
+
+  button {
+    cursor: pointer;
+  }
+
+  button:focus-visible,
+  a:focus-visible {
+    outline: var(--rule-focus) solid var(--color-focus);
+    outline-offset: var(--space-2xs);
+  }
+
+  button:active,
+  a:active {
+    opacity: 0.78;
+  }
+
+  button:disabled,
+  a[aria-disabled="true"] {
+    cursor: not-allowed;
+    opacity: 0.45;
+  }
+}
+
+@layer utilities {
+  .font-display {
+    font-family: var(--font-display);
+  }
+
+  .font-mono {
+    font-family: var(--font-mono);
+  }
+}
+
+/* Exposed Swiss Column Grid Lines */
+.swiss-grid {
+  border-collapse: collapse;
+}
+
+.swiss-border {
+  border: var(--rule-hairline) solid var(--color-rule);
+}
+
+.swiss-border-b {
+  border-bottom: var(--rule-hairline) solid var(--color-rule);
+}
+
+.swiss-border-r {
+  border-right: var(--rule-hairline) solid var(--color-rule);
+}
+
+/* Code Highlighting in Swiss Sheet */
+.hl-kw { color: var(--color-code-keyword); font-weight: 700; }
+.hl-fn { color: var(--color-code-function); font-weight: 600; }
+.hl-type { color: var(--color-code-type); }
+.hl-str { color: var(--color-code-string); }
+.hl-macro { color: var(--color-code-macro); }
+.hl-comm { color: var(--color-ink-faint); font-style: italic; }
+.hl-num { color: var(--color-code-number); }
+
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
+
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}
