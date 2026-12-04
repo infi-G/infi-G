@@ -1,0 +1,130 @@
+# INFI-G — Project Definition
+
+Companion to `consult/ARCHITECTURE.md`. This file says **what** the product is
+and what counts as done; the architecture file says **how** it is built.
+
+Status: 2026-12-03 (session 3). Windows desktop first; no UI layer yet.
+
+---
+
+## 1. What it is
+
+A free, open-source music player. Rust core, Compose Multiplatform UI, MIT
+licence, no GPL/AGPL code. Playback and library work without an account;
+signing in adds playlist import and scrobbling.
+
+Working names: repository `infi-G/infi-G`, display name **Infi-G**, identifier
+`infi-G` (crate, log file `infi-g.log`).
+
+## 2. Who it is for
+
+- People who want a fast, local-first player for YouTube Music content without
+  a browser tab.
+- People with an existing library scattered across Spotify / YTM / Apple /
+  Tidal / Subsonic / Jellyfin who want one place to keep it.
+- Low-end machines: the quality tiers exist so a 4 GB laptop still gets a
+  60 fps UI.
+
+## 3. Non-goals
+
+- No server, no accounts of our own, no telemetry.
+- No audio streaming service; we resolve and play, we do not host.
+- No social features, no recommendations beyond the platform's own home feed.
+- No DRM circumvention; unavailable or region-blocked tracks are reported, not
+  worked around.
+
+## 4. Constraints
+
+| Constraint | Meaning |
+| --- | --- |
+| Licence | MIT project; MIT/Apache/ISC/BSD/Unlicense dependencies; LGPL only dynamically with a notice; GPL/AGPL study-only |
+| Local-first | SQLite on disk, caches with explicit TTL, nothing leaves the machine except API calls the feature needs |
+| Guest mode | 100 % functional without login |
+| Platforms | Windows first, Android second (no Android SDK on the build machine today) |
+| UI budgets | 60 fps, 8 dp grid, 300 ms standard transition, Reduce Motion honoured |
+| Degradation | every failure path must leave the user somewhere usable |
+
+## 5. Scope by milestone
+
+| Milestone | Contents | State |
+| --- | --- | --- |
+| M0 | workspace, error model, quality tiers, logging, database schema | done |
+| M1 | resolve chain + cache, Windows playback engine, position/duration events | **nearly done** (see §7) |
+| M2 | search: suggestions, 80 ms debounce, parallel search, local FTS fallback | not started |
+| M3 | home feed: `browse("FEmusic_home")`, charts, moods/genres, paging | not started |
+| M4 | library, playlists, queue state machine, import from other services | not started |
+| M5 | lyrics chain and metadata chain, line/word-level rendering, caching | not started |
+| M6 | downloads (FFmpeg CLI), scrobbling (ListenBrainz → Last.fm), settings | not started |
+| M7 | Compose desktop shell: sidebar, mini player, now playing, WCO, tray | not started |
+| M8 | Android: MediaSessionService, permissions, onboarding, deep links | blocked (no SDK) |
+
+## 6. Quality bars
+
+- **Correct before fast.** A playback path that reports the right position and
+  the right error beats one that starts 200 ms sooner.
+- **Degrade, never dead-end.** Every network failure maps to a transient retry,
+  a fallback source, or a calm empty state.
+- **No silent state.** Playback state, position, duration and failure are
+  observable from the UI without polling the engine internals.
+- **The trail is the truth.** Every real failure is written to `docs/ERRORS.md`
+  with its cause and fix; every dependency decision to
+  `docs/API_DECISIONS.md`.
+
+## 7. What "done" means right now (M1)
+
+Done:
+
+- Resolve through `WEB_REMIX` → `ANDROID_VR`, cache for 4 h, permanent vs
+  transient classification.
+- Play a resolved stream: spool, decode, resample, output, pause, seek, volume.
+- Position/duration events; `Ended` for queue advance.
+
+Not done, and why M1 is not called complete:
+
+- yt-dlp fallback source is not implemented (declared in the chain only).
+- A 403 during playback is reported but not re-resolved — issue **#6**.
+- The whole track is spooled before the first note — issue **#3**.
+- Only MP4/AAC is requested, so the format fallback is narrow — issue **#2**.
+- No UI, so nothing is verified through Compose.
+
+## 8. Decisions already made (and where they live)
+
+| Decision | Record |
+| --- | --- |
+| Windows first, Android second | `docs/API_DECISIONS.md` |
+| `innertube-rs` 0.12.0, vendored with `.http1_only()` | `docs/API_DECISIONS.md`, `docs/ERRORS.md` E-005 |
+| Pure-Rust decode (symphonia) for now, FFmpeg later | `docs/API_DECISIONS.md`, issues #1/#4 |
+| cpal/WASAPI output, in-house resampling | `docs/API_DECISIONS.md`, E-008 |
+| Spool to a temp file, decode from disk | `docs/API_DECISIONS.md`, E-009 |
+| MP4/AAC only (temporary) | issue #2 |
+
+## 9. Open consultations
+
+| Issue | Question | Blocking |
+| --- | --- | --- |
+| #1 | Is MPL-2.0 acceptable (symphonia)? | public release, licence file |
+| #2 | Approve or reverse the MP4/AAC narrowing | calling M1 done |
+| #3 | Is spool-then-play acceptable for M1? | calling M1 done |
+| #4 | Which Opus/WebM backend, and may the build need libclang? | format fallback |
+| #5 | Where do authoritative ARCHITECTURE/PROJECT live? | review process |
+| #6 | Who owns the 403-during-playback re-resolve? | M4 queue work |
+
+## 10. How work is done
+
+The Primary Developer playbook (`consult/PLAYBOOK.md`) governs process:
+
+- Implementation details inside a clear requirement → decided and recorded.
+- Requirements, scope, schemas, public APIs, dependencies, licence
+  implications, and **any weakening of a fallback chain** → escalated as a
+  `consultation-needed` issue, and work waits for a `DECISION`.
+- Every session ends with commits, updated `docs/HANDOFF.md`, and a report of
+  task → commits → fallback impact → tools used → next task.
+
+## 11. Success criteria (product level)
+
+1. A user can search, play, queue, and keep a library without logging in.
+2. Playback survives an expired URL, a geo-blocked track, and a slow network
+   without dead-ending.
+3. The UI holds 60 fps on a Balanced-tier machine.
+4. Every failure the user sees is reproducible from `errors.log` alone.
+5. The application ships under MIT with a complete, honest dependency notice.

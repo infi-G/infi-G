@@ -1,0 +1,271 @@
+# INFI-G — Architecture
+
+Authoritative architecture document for review. Reconstructed from the code in
+the repository, not from memory. If this file and the code disagree, the code is
+wrong **or** this file is stale — raise it; do not silently pick one.
+
+Status: 2026-12-03, end of session 3. Windows desktop only; no UI layer yet.
+
+Companion documents: `consult/PROJECT.md` (what the product is),
+`docs/ERRORS.md` (every real failure with its fix), `docs/API_DECISIONS.md`
+(dependency/licence decisions), `docs/HANDOFF.md` (per-session trail).
+
+---
+
+## 1. System context
+
+```text
+┌──────────────────────────────────────────────┐
+│ Compose Multiplatform UI (desktop, Android)  │  not started (M7/M8)
+│  - screens, state holders, design system     │
+└───────────────▲───────────────┬──────────────┘
+                │ events        │ commands (sync calls)
+        ┌───────┴───────────────▼───────┐
+        │  FFI boundary (UniFFI, planned)│
+        └───────────────▲───────────────┘
+                        │
+┌───────────────────────┴──────────────────────────────────────────────┐
+│ Rust core (`infi-g-core`, this repo)                                 │
+│  error · quality · logging · db · streaming · playback               │
+└──────▲───────────────────────▲───────────────────────▲───────────────┘
+       │ HTTPS (ranged)        │ SQLite (local)        │ WASAPI
+   YouTube Music          app data dir            system audio device
+```
+
+Principles:
+
+- **Local-only.** One SQLite database on disk, no server, no telemetry.
+- **Guest mode is complete.** Logging in adds playlist import and scrobbling,
+  never basic playback.
+- **Core owns policy.** The UI reads values (`QualityConfig::effective_*`) and
+  renders; it does not re-implement thresholds.
+
+---
+
+## 2. Runtime and thread model
+
+| Thread | Owner | What runs there | Rules |
+| --- | --- | --- | --- |
+| UI thread | Compose | rendering, `Player::poll()` | must never block; no I/O |
+| `audio-engine` | `playback::engine::Player::start` | decoder, spool download, cpal stream | blocking HTTP is **allowed here**; no async runtime |
+| tokio workers | app runtime (planned wiring) | resolve chain, SQLite | must not use `reqwest::blocking` (E-009) |
+| cpal callback | OS audio thread | pops samples from the queue | never locks a decoder, never allocates, never blocks |
+| SQLite pool threads | sqlx | queries | writer is serialized (1 connection) |
+
+Why the engine is its own thread: `cpal::Stream` is deliberately `!Send`, and a
+blocking HTTP client panics if dropped inside a tokio runtime. Keeping both on a
+dedicated thread isolates those constraints from the async world.
+
+Communication:
+
+```text
+UI ── Command (mpsc) ──▶ engine
+UI ◀─ PlayerEvent (mpsc) ── engine          (non-blocking poll)
+UI ◀─ Arc<Shared> atomics ── engine          (state, position, duration)
+```
+
+`Shared` is four atomics (state byte, position frames, duration ms, sample
+rate). Position is derived from frames the sound card actually consumed, so it
+cannot run ahead of audible audio.
+
+---
+
+## 3. Module map (`core/src`)
+
+| Module | Responsibility | Key invariant |
+| --- | --- | --- |
+| `error` | 4-way classification + `with_retry` | only `Transient` is retried; `Permanent`/`Auth`/`NotFound` return immediately |
+| `quality` | tiers, overrides, device detection | overrides beat tier; `Performance` never degrades further |
+| `logging` | rotating `infi-g.log`, `errors.log` mirror, crash dumps, panic hook | logging never panics and never takes the app down |
+| `db` | dual SQLite pools + embedded migrations | one writer; readers are read-only; WAL |
+| `streaming::cache` | `stream_cache` rows | 4 h trust, 6 h ceiling; expired or unknown client = miss |
+| `streaming::resolve` | `StreamSource`, `ResolveChain`, `refresh` | transient advances, permanent stops; a failed resolve is never cached |
+| `streaming::innertube` | two InnerTube clients on one session | client identity is per **request**, never by mutating the session (E-006) |
+| `playback::decoder` | spool + demux + decode to `f32` | spool file is deleted on drop; container/ codec errors are permanent |
+| `playback::convert` | channel folding, rate conversion | same-rate audio bypasses the resampler |
+| `playback::output` | cpal stream, 2 s queue, volume | callback writes silence on underrun instead of blocking |
+| `playback::engine` | command loop, buffering, seek, events | seek silences output before touching the queue, so position is exact |
+
+---
+
+## 4. Data flow
+
+### 4.1 Resolve
+
+```text
+track id
+   │
+   ├─ stream_cache hit (expires_at > now, known client) ──▶ URL (0 ms)
+   │
+   ├─ WEB_REMIX  (MP4/AAC)   transient? → next   permanent? → stop
+   ├─ ANDROID_VR (MP4/AAC)   transient? → next   permanent? → stop
+   └─ yt-dlp sidecar         declared in Client::CHAIN, not implemented yet
+                              (all transient → permanent "all N sources failed")
+```
+
+Cache write happens only on success, always `now + 4 h` (≤ 6 h spec ceiling).
+
+### 4.2 Playback
+
+```text
+resolved URL
+   │  player.load(url)
+   ▼
+DecodedStream::open            engine thread, blocking
+   ├─ spool: GET bytes=N- (range), reopen while Content-Range total unreached
+   ├─ probe (symphonia) + pick default audio track + decoder
+   └─ duration from track.n_frames × time_base
+   ▼
+AudioOutput::open              default device, F32, device mix rate
+   ▼  RateConverter::new(source_rate, device_rate)
+fill loop (20 ms tick)
+   next_packet → to_stereo → RateConverter → AudioOutput queue (2 s cap)
+   ▼
+cpal callback ── pops samples, counts frames played, writes silence on underrun
+   ▼
+PlayerEvent::Progress { position, duration }   every 250 ms
+PlayerEvent::Ended                             when decoder EOF **and** queue drained
+```
+
+Seek: silence output → clear queue → reset converter → decoder seeks (local
+file, 0 ms measured) → set position base → resume if it was playing.
+
+---
+
+## 5. Storage
+
+- `Database::connect(path)`: WAL, `synchronous=NORMAL`, `busy_timeout=5 s`.
+- Writer pool: `max_connections = 1` (serialized). Reader pool: read-only
+  connections, `available_parallelism().max(4)`.
+- Migrations are embedded (`sqlx::migrate!("./migrations")`) and idempotent.
+- `tracks` is the spine; `tracks_fts` (FTS5, `unicode61`) is kept in sync by
+  triggers on insert/update/delete.
+- Track ids are namespaced (`yt:<video_id>`, `local:/path/...`), so sources
+  never collide.
+- Caches have their own tables with explicit TTL columns (`stream_cache`,
+  `lyrics_cache`); expiry is enforced on read, not by a background job.
+
+Rule: **expiry is a read-side decision**. A background pruner only reclaims
+space; it never changes behaviour.
+
+---
+
+## 6. Error model
+
+Four classes, one type crossing FFI (`AppError`, serde-tagged `kind`):
+
+| Class | Retry | UI |
+| --- | --- | --- |
+| `Transient` | yes (`with_retry`, exponential, honours `retry_after_ms`) | "Retrying…" |
+| `Permanent` | no | "Not available in your region" / "no longer exists" |
+| `Auth` | no | Settings banner with an `AuthAction` |
+| `NotFound` | no | calm empty state, not an error |
+
+Classification happens at the source module (`ErrorSource`), never in the UI.
+`thiserror` field is named `origin` for a concrete reason (E-004).
+
+---
+
+## 7. Fallback chains
+
+This section is the reason this document exists. **Weakening any row requires a
+`DECISION` on an issue.**
+
+| Chain | Order | State |
+| --- | --- | --- |
+| Stream resolve | cache → `WEB_REMIX` → `ANDROID_VR` → `yt-dlp` | first three implemented (yt-dlp source not written) |
+| Format (per stream) | AAC/MP4 → Opus/WebM | **narrowed to MP4/AAC only** — issue #2 |
+| Expired URL mid-playback | `ResolveChain::refresh` (invalidate + resolve) | implemented and tested, **not wired** — issue #6 |
+| Decoder | symphonia → FFmpeg | symphonia only — issues #1, #4 |
+| Lyrics (M5) | YTM → lrc.red → Unison → LRCLIB → lrcmux → plain | not implemented |
+| Metadata (M5) | Deezer → iTunes → MusicBrainz → CAA | not implemented |
+| Artwork quality | tier default → explicit override → 250 px fallback | policy in `quality`, no renderer yet |
+| Playback path | spool → decode → output | single path, no fallback by design today (Q3) |
+
+Degradation rules already honoured:
+
+- A permanent resolve error stops the chain (no wasted retries).
+- An expired URL is a cache miss, not a track failure — once #6 is answered.
+- Artwork failures must fall back to the next size, never to a blank card.
+
+---
+
+## 8. Invariants (do not break without a `DECISION`)
+
+1. One writer connection; readers never write.
+2. `stream_cache` rows expire after 4 h and are never served past 6 h.
+3. Only transient errors retry; permanent errors stop the chain.
+4. Client identity is set per request, never by mutating the shared session.
+5. The engine never performs network I/O outside the spool step, and never
+   inside the audio callback.
+6. A seek is silent until it is positioned: output inactive → clear → seek →
+   reactivate.
+7. Position is measured from frames the device consumed, never from wall clock.
+8. Spool files are deleted when the stream is dropped.
+9. The UI thread never blocks on I/O.
+10. Logging failures are swallowed; they never propagate.
+
+---
+
+## 9. Dependency and licence boundaries
+
+- Allowed: MIT / Apache-2.0 / ISC / BSD / Unlicense.
+- LGPL: dynamic link only, with a notice (`LICENSES/`).
+- GPL/AGPL: study only, no code.
+- Current non-trivial dependencies: `innertube-rs` 0.12.0 (vendored, MIT, one
+  local patch), `sqlx`, `tokio`, `serde`, `chrono`, `thiserror`, `tracing`,
+  `moka`, `reqwest`, `cpal` (Apache-2.0), `rubato` (MIT), `symphonia`
+  (**MPL-2.0** — issue #1).
+- `vendor/ffmpeg` is a local, gitignored LGPL shared build; it is not linked
+  yet (issues #1, #4).
+
+---
+
+## 10. Performance and quality budgets
+
+| Budget | Value | Enforced where |
+| --- | --- | --- |
+| UI frame | 60 fps, 8 dp grid | UI layer (not built) |
+| Standard transition | 300 ms (tier-dependent 0–400) | `QualityConfig::effective_animation_ms` |
+| Progress updates | 250 ms | `playback::engine` |
+| Output buffer | 2 s | `playback::output` |
+| Engine tick | 20 ms | `playback::engine` |
+| Decode budget | must exceed 1× realtime; measured 81× | `examples/probe_decode` (temp probe, removed) |
+| Seek | local, measured 0 ms | `docs/ERRORS.md` E-009 |
+
+---
+
+## 11. Known debt and risks
+
+| # | Debt | Repayment trigger | Issue |
+| --- | --- | --- | --- |
+| 1 | Whole track spooled before playback | progressive spooling before M4 | #3 |
+| 2 | Format chain narrowed to MP4/AAC | an Opus-capable backend | #2, #4 |
+| 3 | No re-resolve on a 403 during playback | before M4 ships | #6 |
+| 4 | `symphonia` MPL-2.0 unconfirmed | before any public release | #1 |
+| 5 | Output is F32-only | if a device reports an I16 mix format | — |
+| 6 | No UI/FFI layer, so nothing is verified end-to-end through Compose | M7 | — |
+| 7 | Android untestable (no SDK on the build machine) | M8 | E-002 |
+
+Risk: the whole streaming path depends on `innertube-rs` internals and one
+vendored patch. An upstream bump must re-apply `.http1_only()` (E-005) or the
+session bootstrap fails with HTTP/2 resets.
+
+---
+
+## 12. How to verify the current state
+
+```bash
+cargo check --all-targets
+cargo test                      # 42 tests at session 3
+cargo clippy --all-targets -- -D warnings
+
+# live, needs network and an audio device
+cargo run --example resolve -- dQw4w9WgXcQ
+cargo run --example play -- dQw4w9WgXcQ 12 90000   # 12 s, seek to 90 s
+```
+
+Acceptance for playback, as measured: `loaded` reports the real duration and
+device format, the position advances at 1.0× wall clock, a seek lands on the
+requested millisecond, and no `Failed` event is emitted. Audio content itself
+has **not** been confirmed by a human listener.

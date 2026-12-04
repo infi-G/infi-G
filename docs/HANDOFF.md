@@ -9,7 +9,9 @@ Related docs:
 - `docs/BUILD-PLAN.md` — milestones and scope.
 - `docs/ERRORS.md` — error/solution log (every failure, with the fix).
 - `docs/API_DECISIONS.md` — dependency and license decisions.
-- `refs/` — design references (scratch, may stay untracked).
+- `consult/` — the Senior Consultant channel: `PLAYBOOK.md`, `PROJECT.md`,
+  `ARCHITECTURE.md`, `STATE.md`; live consultations are GitHub issues labelled
+  `consultation-needed`.
 
 ---
 
