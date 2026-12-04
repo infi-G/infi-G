@@ -176,7 +176,7 @@ This section is the reason this document exists. **Weakening any row requires a
 | Chain | Order | State |
 | --- | --- | --- |
 | Stream resolve | cache → `WEB_REMIX` → `ANDROID_VR` → `yt-dlp` | first three implemented (yt-dlp source not written) |
-| Format (per stream) | AAC/MP4 → Opus/WebM | **narrowed to MP4/AAC only** — issue #2 |
+| Format (per stream) | AAC/MP4 → Opus/WebM | **narrowed to MP4/AAC**, approved temporary on 2026-12-04; repaid by the candidate list before M4 (#2) |
 | Expired URL mid-playback | `ResolveChain::refresh` (invalidate + resolve) | implemented and tested, **not wired** — issue #6 |
 | Decoder | symphonia → FFmpeg | symphonia only — issues #1, #4 |
 | Lyrics (M5) | YTM → lrc.red → Unison → LRCLIB → lrcmux → plain | not implemented |

@@ -21,7 +21,8 @@ pub mod search;
 pub use cache::{CachedStream, StreamCache, CACHE_TTL_SECS, MAX_CACHE_TTL_SECS};
 pub use innertube::InnertubeSource;
 pub use resolve::{
-    geo_blocked, now_unix, unavailable, BoxFuture, Client, ResolveChain, StreamSource, StreamUrl,
+    geo_blocked, is_missing_format, no_aac_format, now_unix, unavailable, BoxFuture, Client,
+    ResolveChain, StreamSource, StreamUrl, NO_FORMAT_MARKER,
 };
 pub use search::{
     AlbumHit, ArtistHit, MusicSearch, PlaylistHit, SearchHit, SearchPage, SearchResults,

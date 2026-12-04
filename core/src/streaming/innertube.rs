@@ -19,7 +19,9 @@ use innertube_rs::models::format::{FormatFilter, FormatOptions, FormatType, Qual
 use innertube_rs::Innertube;
 
 use crate::error::{AppError, AuthAction, ErrorSource};
-use crate::streaming::resolve::{geo_blocked, unavailable, BoxFuture, Client, StreamSource};
+use crate::streaming::resolve::{
+    geo_blocked, no_aac_format, unavailable, BoxFuture, Client, StreamSource,
+};
 
 /// InnerTube alias whose context is YouTube Music (`WEB_REMIX`).
 const YTMUSIC_ALIAS: &str = "YTMUSIC";
@@ -125,7 +127,7 @@ impl StreamSource for InnertubeSource {
                         .await
                         .and_then(|format| {
                             format.url.ok_or_else(|| {
-                                InnertubeError::Format(
+                                InnertubeError::Other(
                                     "resolved format carried no URL".to_owned(),
                                 )
                             })
@@ -159,12 +161,8 @@ pub fn classify(track_id: &str, error: InnertubeError) -> AppError {
             _ => AppError::transient(ErrorSource::Streaming, inner.to_string()),
         },
         InnertubeError::Restricted(_) => geo_blocked(track_id),
-        InnertubeError::NotFound(_) => unavailable(track_id),
-        InnertubeError::Format(message) => AppError::permanent(
-            ErrorSource::Streaming,
-            format!("{track_id} has no playable audio format: {message}"),
-            None,
-        ),
+        InnertubeError::NotFound(message) => classify_not_found(track_id, message),
+        InnertubeError::Format(message) => no_aac_format(track_id, &message),
         InnertubeError::AuthenticationRequired(message) | InnertubeError::OAuth2(message) => {
             AppError::auth(ErrorSource::Streaming, message, AuthAction::None)
         }
@@ -186,6 +184,24 @@ pub fn classify(track_id: &str, error: InnertubeError) -> AppError {
         }
         InnertubeError::Other(message) => AppError::transient(ErrorSource::Streaming, message),
     }
+}
+
+/// A `NotFound` is either a removed track or "this client has no format I can
+/// play". Only the second must advance the chain: proven live, an unmatchable
+/// container answers
+/// `NotFound("No streaming format matching the specified filter was found")`
+/// (DECISION #2), not `Format`.
+fn classify_not_found(track_id: &str, message: String) -> AppError {
+    if is_format_mismatch(&message) {
+        no_aac_format(track_id, &message)
+    } else {
+        unavailable(track_id)
+    }
+}
+
+fn is_format_mismatch(message: &str) -> bool {
+    let lower = message.to_ascii_lowercase();
+    lower.contains("streaming format") || lower.contains("matching the specified filter")
 }
 
 /// YouTube reports "video unavailable" as prose, not a status code.
@@ -231,6 +247,18 @@ mod tests {
     }
 
     #[test]
+    fn a_removed_track_is_still_permanent() {
+        let error = classify(
+            "yt:abc",
+            InnertubeError::NotFound("Video unavailable".into()),
+        );
+        assert!(matches!(
+            error,
+            AppError::Permanent { code: Some(404), .. }
+        ));
+    }
+
+    #[test]
     fn api_not_found_status_is_permanent() {
         let error = classify(
             "yt:abc",
@@ -256,9 +284,25 @@ mod tests {
     }
 
     #[test]
-    fn missing_audio_format_is_permanent() {
+    fn missing_audio_format_is_transient_so_the_chain_advances() {
+        // The exact wording the live filter probe returned for an unmatchable
+        // container (DECISION #2).
+        let error = classify(
+            "yt:abc",
+            InnertubeError::NotFound(
+                "No streaming format matching the specified filter was found".into(),
+            ),
+        );
+        assert!(error.is_transient(), "{error:?}");
+        assert!(error.to_string().contains("no AAC format"), "{error}");
+        assert_eq!(error.origin(), ErrorSource::Streaming);
+    }
+
+    #[test]
+    fn format_errors_also_advance_the_chain() {
         let error = classify("yt:abc", InnertubeError::Format("no audio".into()));
-        assert!(matches!(error, AppError::Permanent { .. }));
+        assert!(error.is_transient());
+        assert!(error.to_string().contains("no AAC format"));
     }
 
     #[test]

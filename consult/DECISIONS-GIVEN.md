@@ -39,19 +39,26 @@ without the chain fix.
 Constraints / acceptance criteria:
 
 1. A test proves the chain advances past a client that reports no AAC, while
-   403/404 still stop it. ⏳
+   403/404 still stop it. ✅ (`missing_format_advances_to_the_next_client`,
+   `a_geo_block_still_stops_the_chain_before_the_format_fallback`)
 2. When every client lacks AAC, `ResolveChain::resolve` returns a Permanent
-   error whose message contains "no AAC format" and the track id. ⏳
-3. No existing test is edited or deleted except `missing_audio_format_is_permanent`
-   (any change stated in the commit message). ⏳
+   error whose message contains "no AAC format" and the track id. ✅
+   (`every_client_without_aac_is_a_permanent_no_format_error`)
+3. No existing test edited or deleted except `missing_audio_format_is_permanent`,
+   renamed and re-asserted because the proven failure is `NotFound`, not
+   `Format`. Stated in the commit message. ✅
 4. `consult/STATE.md`, `consult/ARCHITECTURE.md` §7/§11 and `consult/PROJECT.md`
-   §7/§9 record the approval, its expiry and its repayment. ⏳
+   §7/§9 record the approval, its expiry and its repayment. ✅
 5. `docs/API_DECISIONS.md` "Container preference" says temporary and links the
    decision. ✅
-6. Gate passes; test count reported. ⏳
+6. Gate passes; test count reported. ✅ 73/73.
 
-Commits: pending.
-Status: in progress.
+Proven by probe (deleted after use): an unmatchable container returns
+`NotFound("No streaming format matching the specified filter was found")`, which
+previously became a permanent 404 and stopped the chain.
+
+Commits: recorded in the session-5 trail (`docs/HANDOFF.md`).
+Status: implemented. The candidate-list chain (option 2) still waits for #4.
 
 ---
 

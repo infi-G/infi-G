@@ -154,6 +154,20 @@ impl ResolveChain {
             }
         }
 
+        if last_failure.as_ref().is_some_and(is_missing_format) {
+            // Every client answered, none of them with AAC. The track exists,
+            // so this is permanent for now — and the message names the format
+            // debt, not a region or a removal.
+            return Err(AppError::permanent(
+                ErrorSource::Streaming,
+                format!(
+                    "{NO_FORMAT_MARKER} for {track_id} from any of {} sources",
+                    self.sources.len()
+                ),
+                None,
+            ));
+        }
+
         let detail = last_failure
             .map(|error| error.to_string())
             .unwrap_or_else(|| "no attempt was made".to_owned());
@@ -193,6 +207,37 @@ pub fn geo_blocked(track_id: &str) -> AppError {
         format!("{track_id} is not available in your region"),
         Some(403),
     )
+}
+
+/// Phrase that marks a "serves the track, but not as AAC" failure. It is a
+/// message, not a type, because `AppError` has four variants and none of them
+/// means this; the chain converts it to a permanent error when every client
+/// agrees.
+pub const NO_FORMAT_MARKER: &str = "no AAC format";
+
+/// A client answered, but no AAC format matched.
+///
+/// Transient **inside the chain** so the next client is tried; if no client
+/// has AAC, [`ResolveChain::resolve`] reports it as permanent (DECISION #2).
+pub fn no_aac_format(track_id: &str, detail: &str) -> AppError {
+    AppError::transient(
+        ErrorSource::Streaming,
+        format!("{track_id} has {NO_FORMAT_MARKER}: {detail}"),
+    )
+}
+
+/// True when a failure means "this client cannot serve the track as AAC".
+pub fn is_missing_format(error: &AppError) -> bool {
+    error_message(error).contains(NO_FORMAT_MARKER)
+}
+
+fn error_message(error: &AppError) -> &str {
+    match error {
+        AppError::Transient { message, .. }
+        | AppError::Permanent { message, .. }
+        | AppError::Auth { message, .. } => message,
+        AppError::NotFound { what, .. } => what,
+    }
 }
 
 /// Empty `streamingData`: the track is not available here. Never retried.
@@ -408,6 +453,69 @@ mod tests {
 
         let error = chain.resolve(&cache, "yt:abc").await.expect_err("gone");
         assert!(matches!(error, AppError::Permanent { code: Some(404), .. }));
+    }
+
+    #[tokio::test]
+    async fn missing_format_advances_to_the_next_client() {
+        let db = temp_database().await;
+        let cache = StreamCache::new(db);
+
+        let web_remix = Scripted::new(
+            Client::WebRemix,
+            vec![Err(no_aac_format("yt:abc", "only Opus"))],
+        );
+        let android = Scripted::new(Client::AndroidVr, vec![ok("https://android/audio")]);
+
+        let chain = ResolveChain::new(vec![web_remix.clone(), android.clone()]);
+        let url = chain.resolve(&cache, "yt:abc").await.expect("fallback");
+
+        assert_eq!(url.client, Client::AndroidVr);
+        assert_eq!(web_remix.calls(), 1);
+        assert_eq!(android.calls(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_geo_block_still_stops_the_chain_before_the_format_fallback() {
+        let db = temp_database().await;
+        let cache = StreamCache::new(db);
+
+        let web_remix = Scripted::new(Client::WebRemix, vec![Err(geo_blocked("yt:abc"))]);
+        let android = Scripted::new(Client::AndroidVr, vec![ok("https://android/audio")]);
+
+        let chain = ResolveChain::new(vec![web_remix, android.clone()]);
+        let error = chain.resolve(&cache, "yt:abc").await.expect_err("blocked");
+
+        assert!(matches!(
+            error,
+            AppError::Permanent { code: Some(403), .. }
+        ));
+        assert_eq!(android.calls(), 0);
+    }
+
+    #[tokio::test]
+    async fn every_client_without_aac_is_a_permanent_no_format_error() {
+        let db = temp_database().await;
+        let cache = StreamCache::new(db);
+
+        let web_remix = Scripted::new(
+            Client::WebRemix,
+            vec![Err(no_aac_format("yt:abc", "only Opus"))],
+        );
+        let android = Scripted::new(
+            Client::AndroidVr,
+            vec![Err(no_aac_format("yt:abc", "only Opus"))],
+        );
+
+        let chain = ResolveChain::new(vec![web_remix, android]);
+        let error = chain.resolve(&cache, "yt:abc").await.expect_err("no AAC");
+
+        match error {
+            AppError::Permanent { message, .. } => {
+                assert!(message.contains("no AAC format"), "{message}");
+                assert!(message.contains("yt:abc"), "{message}");
+            }
+            other => panic!("expected a permanent error, got {other:?}"),
+        }
     }
 
     #[test]
