@@ -22,12 +22,12 @@ mod test_support;
 pub use error::{with_retry, AppError, AuthAction, ErrorSource};
 pub use playback::{
     Advance, ChannelFormat, DecodedStream, PlaybackState, Player, PlayerEvent, Previous, Queue,
-    QueueItem, RepeatMode,
+    QueueItem, RepeatMode, StreamRefresher,
 };
 pub use quality::{AnimationLevel, ImageQuality, QualityConfig, QualityTier};
 pub use streaming::{
-    AlbumHit, ArtistHit, CachedStream, Client, MusicSearch, PlaylistHit, ResolveChain, SearchHit,
-    SearchPage, SearchResults, StreamCache, StreamSource, StreamUrl,
+    AlbumHit, ArtistHit, CachedStream, ChainRefresher, Client, MusicSearch, PlaylistHit,
+    ResolveChain, SearchHit, SearchPage, SearchResults, StreamCache, StreamSource, StreamUrl,
 };
 
 

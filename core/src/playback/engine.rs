@@ -23,6 +23,7 @@ use crate::error::{AppError, ErrorSource};
 use crate::playback::convert::{to_stereo, ChannelFormat, RateConverter};
 use crate::playback::decoder::DecodedStream;
 use crate::playback::output::AudioOutput;
+use crate::playback::refresh::StreamRefresher;
 
 /// How long the engine waits for a command before topping the buffer up.
 const TICK: Duration = Duration::from_millis(20);
@@ -38,7 +39,10 @@ const PACKETS_PER_TICK: usize = 64;
 #[derive(Debug)]
 pub enum Command {
     /// Replace the current stream with a resolved URL. Opens paused.
-    Load { url: String },
+    ///
+    /// `track_id` travels with the URL because a refresh needs it and the
+    /// engine holds no resolve chain of its own.
+    Load { track_id: String, url: String },
     Play,
     Pause,
     Seek { position_ms: u64 },
@@ -123,7 +127,10 @@ pub struct Player {
 
 impl Player {
     /// Spawn the engine thread. Nothing is playing until [`Player::load`].
-    pub fn start() -> Result<Self, AppError> {
+    ///
+    /// The refresher is mandatory (DECISION #6): a player cannot exist without
+    /// a way to replace a refused URL, so a future UI cannot forget it.
+    pub fn start(refresher: Arc<dyn StreamRefresher>) -> Result<Self, AppError> {
         let (command_tx, command_rx) = mpsc::channel();
         let (event_tx, event_rx) = mpsc::channel();
         let shared = Arc::new(Shared::new());
@@ -140,6 +147,7 @@ impl Player {
                     events: event_tx,
                     shared: engine_shared,
                     stream: None,
+                    refresher,
                     volume: 1.0,
                     last_progress: Instant::now(),
                 };
@@ -161,10 +169,13 @@ impl Player {
         })
     }
 
-    /// Resolve-to-playback boundary: hand the engine a resolved URL. The
-    /// `Loaded` event follows when the stream is open.
-    pub fn load(&self, url: impl Into<String>) {
-        self.send(Command::Load { url: url.into() });
+    /// Resolve-to-playback boundary: hand the engine the track id and its
+    /// resolved URL. The `Loaded` event follows when the stream is open.
+    pub fn load(&self, track_id: impl Into<String>, url: impl Into<String>) {
+        self.send(Command::Load {
+            track_id: track_id.into(),
+            url: url.into(),
+        });
     }
 
     pub fn play(&self) {
@@ -278,6 +289,7 @@ struct Engine {
     events: Sender<PlayerEvent>,
     shared: Arc<Shared>,
     stream: Option<OpenStream>,
+    refresher: Arc<dyn StreamRefresher>,
     volume: f32,
     last_progress: Instant,
 }
@@ -299,7 +311,7 @@ impl Engine {
 
     fn handle(&mut self, command: Command) {
         match command {
-            Command::Load { url } => self.load(&url),
+            Command::Load { track_id, url } => self.load(&track_id, &url),
             Command::Play => self.set_paused(false),
             Command::Pause => self.set_paused(true),
             Command::Seek { position_ms } => self.seek(position_ms),
@@ -313,7 +325,7 @@ impl Engine {
         }
     }
 
-    fn load(&mut self, url: &str) {
+    fn load(&mut self, track_id: &str, url: &str) {
         self.close();
 
         self.shared.set_state(PlaybackState::Loading);
@@ -321,7 +333,7 @@ impl Engine {
 
         let started = Instant::now();
 
-        let opened = DecodedStream::open(url)
+        let opened = DecodedStream::open(url, track_id, self.refresher.as_ref())
             .and_then(|decoded| AudioOutput::open().map(|output| (decoded, output)));
 
         let (decoded, output) = match opened {
@@ -670,12 +682,31 @@ mod tests {
         }
     }
 
+    struct NoRefresh;
+
+    impl StreamRefresher for NoRefresh {
+        fn refresh(&self, _track_id: &str) -> Result<String, AppError> {
+            Err(AppError::transient(
+                ErrorSource::Playback,
+                "no refresher in this test",
+            ))
+        }
+    }
+
+    struct PointAt(String);
+
+    impl StreamRefresher for PointAt {
+        fn refresh(&self, _track_id: &str) -> Result<String, AppError> {
+            Ok(self.0.clone())
+        }
+    }
+
     #[test]
     fn loading_is_emitted_before_the_download_starts() {
         // Port 9 on loopback refuses immediately, so this exercises the load
         // path (state, event, spool failure) without a network or a device.
-        let player = Player::start().expect("engine starts");
-        player.load("http://127.0.0.1:9/audio");
+        let player = Player::start(Arc::new(NoRefresh)).expect("engine starts");
+        player.load("yt:test", "http://127.0.0.1:9/audio");
 
         let mut seen = Vec::new();
         while let Ok(event) = player.events().recv_timeout(Duration::from_secs(15)) {
@@ -696,6 +727,42 @@ mod tests {
         assert!(
             matches!(seen.last(), Some(PlayerEvent::Failed(_))),
             "an unreachable stream must fail after Loading, got {seen:?}"
+        );
+    }
+
+    #[test]
+    fn a_refused_stream_is_refreshed_and_loads() {
+        // Needs an audio device, like the live probes: `Loaded` is emitted only
+        // once the output stream is open.
+        use crate::test_support::http::{serve, Step};
+        use crate::test_support::wav_bytes;
+
+        let audio = wav_bytes(0.5, 8_000);
+        let dead = serve(audio.clone(), vec![Step::Refuse(403)]);
+        let fresh = serve(audio, vec![Step::Send { limit: None }]);
+
+        let player = Player::start(Arc::new(PointAt(fresh.url.clone()))).expect("engine");
+        player.load("yt:test", dead.url.clone());
+
+        let mut events = Vec::new();
+        let mut loaded = false;
+        while let Ok(event) = player.events().recv_timeout(Duration::from_secs(10)) {
+            let failed = matches!(event, PlayerEvent::Failed(_));
+            if matches!(event, PlayerEvent::Loaded { .. }) {
+                loaded = true;
+                events.push(event);
+                break;
+            }
+            events.push(event);
+            if failed {
+                break;
+            }
+        }
+
+        assert!(loaded, "Loaded must arrive after a refresh: {events:?}");
+        assert!(
+            !events.iter().any(|event| matches!(event, PlayerEvent::Failed(_))),
+            "a refreshed stream must not surface a failure: {events:?}"
         );
     }
 

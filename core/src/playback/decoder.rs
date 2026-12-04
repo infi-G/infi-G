@@ -21,13 +21,16 @@
 //! is a follow-up too (`docs/API_DECISIONS.md` AD-12).
 
 use std::fs::{self, File};
-use std::io;
+use std::io::{self, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use reqwest::blocking::{Client, Response};
 use reqwest::header::RANGE;
+use reqwest::StatusCode;
+
+use crate::playback::refresh::StreamRefresher;
 use symphonia::core::audio::SampleBuffer;
 use symphonia::core::codecs::{Decoder, DecoderOptions};
 use symphonia::core::errors::Error as SymphoniaError;
@@ -43,7 +46,15 @@ use crate::error::{AppError, ErrorSource};
 /// half a gigabyte is a mis-resolved URL, not a track.
 const MAX_SPOOL_BYTES: u64 = 512 << 20;
 
+/// How many times one `Load` may replace a refused URL (DECISION #6).
+///
+/// Two is enough for a URL that died between resolve and the first request, and
+/// for one that dies again during the download. More would hammer the resolvers
+/// during an outage.
+const MAX_REFRESHES: u32 = 2;
+
 /// A spooled download that deletes itself when playback lets go of it.
+#[derive(Debug)]
 struct Spool {
     path: PathBuf,
 }
@@ -70,8 +81,17 @@ impl Drop for Spool {
 
 /// Download `url` into a temp file, one ranged request at a time.
 ///
+/// A 403 or 410 means the URL died: the refresher supplies a new one and the
+/// download continues at the next unwritten byte. If the fresh stream reports a
+/// different total length the bytes cannot be spliced, so the spool restarts
+/// from zero. Every other status is unchanged from before (DECISION #6).
+///
 /// Returns the spool and the number of bytes written.
-fn spool(url: &str) -> Result<(Spool, u64), AppError> {
+fn spool(
+    url: &str,
+    track_id: &str,
+    refresher: &dyn StreamRefresher,
+) -> Result<(Spool, u64), AppError> {
     let client = Client::builder()
         .connect_timeout(Duration::from_secs(10))
         .timeout(Duration::from_secs(60))
@@ -93,23 +113,70 @@ fn spool(url: &str) -> Result<(Spool, u64), AppError> {
 
     let mut written = 0u64;
     let mut total: Option<u64> = None;
+    let mut current = url.to_owned();
+    let mut refreshes = 0u32;
 
     loop {
         let response = client
-            .get(url)
+            .get(&current)
             .header(RANGE, format!("bytes={written}-"))
             .send()
             .map_err(stream_error)?;
 
-        if !response.status().is_success() {
+        let status = response.status();
+
+        if !status.is_success() {
+            if status == StatusCode::FORBIDDEN || status == StatusCode::GONE {
+                if refreshes >= MAX_REFRESHES {
+                    return Err(AppError::transient(
+                        ErrorSource::Playback,
+                        format!(
+                            "stream refused after {MAX_REFRESHES} refreshes for {track_id}"
+                        ),
+                    ));
+                }
+
+                refreshes += 1;
+                tracing::warn!(
+                    target: "playback",
+                    "stream refused ({}) for {track_id} at byte {written}; refresh {refreshes}/{MAX_REFRESHES}",
+                    status.as_u16()
+                );
+
+                // A failure here is passed up unchanged: the engine does not
+                // reclassify, wrap or retry what the resolver said.
+                current = refresher.refresh(track_id)?;
+
+                tracing::info!(
+                    target: "playback",
+                    "refreshed {track_id} after {written} bytes"
+                );
+                continue;
+            }
+
             return Err(AppError::transient(
                 ErrorSource::Playback,
-                format!("the audio stream answered {}", response.status()),
+                format!("the audio stream answered {status}"),
             ));
         }
 
+        let fresh_total = total_len(&response, written);
+
+        if lengths_disagree(total, fresh_total) {
+            // Different bytes behind the URL: appending would splice two
+            // encodings together, so start over. This uses no extra refresh.
+            tracing::info!(
+                target: "playback",
+                "refreshed stream for {track_id} reports a different length ({total:?} -> {fresh_total:?}); restarting at byte 0"
+            );
+            truncate(&mut file)?;
+            written = 0;
+            total = fresh_total;
+            continue;
+        }
+
         if total.is_none() {
-            total = total_len(&response, written);
+            total = fresh_total;
         }
 
         let mut response = response;
@@ -152,6 +219,31 @@ fn spool(url: &str) -> Result<(Spool, u64), AppError> {
     })?;
 
     Ok((spool, written))
+}
+
+/// A known length that the fresh stream does not repeat, or repeats with a
+/// different value, means the bytes are not spliceable.
+fn lengths_disagree(known: Option<u64>, fresh: Option<u64>) -> bool {
+    match (known, fresh) {
+        (Some(old), Some(new)) => old != new,
+        (Some(_), None) => true,
+        (None, _) => false,
+    }
+}
+
+/// Empty the spool and rewind, ready to write from byte 0.
+fn truncate(file: &mut File) -> Result<(), AppError> {
+    file.set_len(0).map_err(spool_write_error)?;
+    file.seek(SeekFrom::Start(0)).map_err(spool_write_error)?;
+    Ok(())
+}
+
+fn spool_write_error(error: io::Error) -> AppError {
+    AppError::permanent(
+        ErrorSource::Playback,
+        format!("cannot write the stream spool: {error}"),
+        None,
+    )
 }
 
 /// `Content-Range: bytes 0-1023/4096` gives the resource length outright;
@@ -206,8 +298,12 @@ pub struct DecodedStream {
 impl DecodedStream {
     /// Spool the resolved URL and open it. Fails when the URL is dead, when
     /// the container is unknown, or when no decoder exists for the codec.
-    pub fn open(url: &str) -> Result<Self, AppError> {
-        let (spool, spooled_bytes) = spool(url)?;
+    pub fn open(
+        url: &str,
+        track_id: &str,
+        refresher: &dyn StreamRefresher,
+    ) -> Result<Self, AppError> {
+        let (spool, spooled_bytes) = spool(url, track_id, refresher)?;
 
         let file = File::open(spool.path()).map_err(|error| {
             AppError::permanent(
@@ -406,6 +502,163 @@ fn decode_error(error: SymphoniaError) -> AppError {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::http::{serve, Step};
+    use std::sync::atomic::AtomicU32;
+    use std::sync::Arc;
+
+    struct ScriptedRefresher {
+        url: String,
+        failure: Option<AppError>,
+        calls: AtomicU32,
+    }
+
+    impl ScriptedRefresher {
+        fn new(url: &str) -> Arc<Self> {
+            Arc::new(Self {
+                url: url.to_owned(),
+                failure: None,
+                calls: AtomicU32::new(0),
+            })
+        }
+
+        fn failing(url: &str, failure: AppError) -> Arc<Self> {
+            Arc::new(Self {
+                url: url.to_owned(),
+                failure: Some(failure),
+                calls: AtomicU32::new(0),
+            })
+        }
+
+        fn calls(&self) -> u32 {
+            self.calls.load(Ordering::SeqCst)
+        }
+    }
+
+    impl StreamRefresher for ScriptedRefresher {
+        fn refresh(&self, _track_id: &str) -> Result<String, AppError> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            match &self.failure {
+                Some(error) => Err(error.clone()),
+                None => Ok(self.url.clone()),
+            }
+        }
+    }
+
+    fn body(len: usize) -> Vec<u8> {
+        (0..len).map(|index| (index % 251) as u8).collect()
+    }
+
+    fn read_spool(spool: &Spool) -> Vec<u8> {
+        fs::read(spool.path()).expect("read spool")
+    }
+
+    #[test]
+    fn a_403_on_the_first_request_refreshes_and_completes() {
+        let audio = body(4_096);
+        let dead = serve(audio.clone(), vec![Step::Refuse(403)]);
+        let fresh = serve(audio.clone(), vec![Step::Send { limit: None }]);
+        let refresher = ScriptedRefresher::new(&fresh.url);
+
+        let (spool, written) = spool(&dead.url, "yt:test", refresher.as_ref()).expect("spool");
+
+        assert_eq!(written, audio.len() as u64);
+        assert_eq!(read_spool(&spool), audio);
+        assert_eq!(refresher.calls(), 1);
+    }
+
+    #[test]
+    fn a_410_after_some_bytes_resumes_at_the_next_unwritten_byte() {
+        let audio = body(4_096);
+        let dead = serve(
+            audio.clone(),
+            vec![Step::Send { limit: Some(100) }, Step::Refuse(410)],
+        );
+        let fresh = serve(audio.clone(), vec![Step::Send { limit: None }]);
+        let refresher = ScriptedRefresher::new(&fresh.url);
+
+        let (spool, written) = spool(&dead.url, "yt:test", refresher.as_ref()).expect("spool");
+
+        assert_eq!(written, audio.len() as u64);
+        assert_eq!(read_spool(&spool), audio, "the spool must be byte-identical");
+        assert_eq!(refresher.calls(), 1);
+        assert_eq!(
+            fresh.ranges.lock().expect("ranges").as_slice(),
+            [fresh.served(100)],
+            "the resume request must ask for the next unwritten byte"
+        );
+    }
+
+    #[test]
+    fn a_different_total_length_restarts_the_spool_without_another_refresh() {
+        let first = body(4_096);
+        let second = body(1_000);
+
+        let dead = serve(
+            first,
+            vec![Step::Send { limit: Some(100) }, Step::Refuse(403)],
+        );
+        let fresh = serve(
+            second.clone(),
+            vec![Step::Send { limit: None }, Step::Send { limit: None }],
+        );
+        let refresher = ScriptedRefresher::new(&fresh.url);
+
+        let (spool, written) = spool(&dead.url, "yt:test", refresher.as_ref()).expect("spool");
+
+        assert_eq!(written, second.len() as u64);
+        assert_eq!(read_spool(&spool), second);
+        assert_eq!(refresher.calls(), 1, "a length change must not refresh again");
+        let ranges = fresh.ranges.lock().expect("ranges");
+        assert_eq!(ranges.len(), 2, "one rejected request, then a restart: {ranges:?}");
+        assert_eq!(ranges[1], fresh.served(0));
+    }
+
+    #[test]
+    fn an_always_refusing_stream_gives_up_after_two_refreshes() {
+        let audio = body(512);
+        let dead = serve(audio, vec![Step::Refuse(403); 6]);
+        let refresher = ScriptedRefresher::new(&dead.url);
+
+        let error = spool(&dead.url, "yt:test", refresher.as_ref()).expect_err("refused");
+
+        assert!(error.is_transient(), "{error:?}");
+        assert!(error.to_string().contains("refused after 2 refreshes"), "{error}");
+        assert_eq!(refresher.calls(), 2);
+    }
+
+    #[test]
+    fn other_statuses_never_refresh() {
+        for code in [404u16, 429, 500, 503] {
+            let dead = serve(body(64), vec![Step::Refuse(code)]);
+            let refresher = ScriptedRefresher::new("http://127.0.0.1:9/never");
+
+            let error = spool(&dead.url, "yt:test", refresher.as_ref()).expect_err("status");
+
+            assert!(error.is_transient(), "{code}: {error:?}");
+            assert!(error.to_string().contains(&code.to_string()), "{code}: {error}");
+            assert_eq!(refresher.calls(), 0, "{code} must not refresh");
+        }
+    }
+
+    #[test]
+    fn a_permanent_refresh_failure_is_passed_up_unchanged() {
+        let dead = serve(body(64), vec![Step::Refuse(403)]);
+        let failure = AppError::permanent(
+            ErrorSource::Streaming,
+            "yt:test is not available in your region",
+            Some(403),
+        );
+        let refresher = ScriptedRefresher::failing(&dead.url, failure.clone());
+
+        let error = spool(&dead.url, "yt:test", refresher.as_ref()).expect_err("permanent");
+
+        assert!(matches!(
+            error,
+            AppError::Permanent { code: Some(403), .. }
+        ));
+        assert_eq!(error.to_string(), failure.to_string());
+        assert_eq!(refresher.calls(), 1, "a permanent error stops the loop");
+    }
 
     #[test]
     fn temp_paths_are_unique_and_hidden_in_the_temp_dir() {

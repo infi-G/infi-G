@@ -83,6 +83,8 @@ cannot run ahead of audible audio.
 | `streaming::innertube` | two InnerTube clients on one session | client identity is per **request**, never by mutating the session (E-006) |
 | `streaming::search` | music suggestions, song search, pagination | hits carry the namespaced id, so a result is immediately queueable and resolvable |
 | `playback::queue` | order, shuffle, repeat, next/previous | pure state: no I/O, no player, reproducible from a seed |
+| `playback::refresh` | `StreamRefresher`: fresh URL for a refused stream | trait only; playback imports nothing from `streaming` |
+| `streaming::refresher` | `ChainRefresher`: sync contract over the async chain | calls `ResolveChain::refresh`, never `resolve`; 20 s deadline |
 | `playback::decoder` | spool + demux + decode to `f32` | spool file is deleted on drop; container/ codec errors are permanent |
 | `playback::convert` | channel folding, rate conversion | same-rate audio bypasses the resampler |
 | `playback::output` | cpal stream, 2 s queue, volume | callback writes silence on underrun instead of blocking |
@@ -132,6 +134,11 @@ PlayerEvent::Ended                             when decoder EOF **and** queue dr
 Seek: silence output → clear queue → reset converter → decoder seeks (local
 file, 0 ms measured) → set position base → resume if it was playing.
 
+The refresher call happens **inside the spool step**, executed by caller-owned
+code through `StreamRefresher`: the engine never touches the network or a
+runtime itself. A refreshed stream resumes at the next unwritten byte; if the
+fresh stream reports a different total length the spool restarts at byte 0.
+
 ---
 
 ## 5. Storage
@@ -177,7 +184,7 @@ This section is the reason this document exists. **Weakening any row requires a
 | --- | --- | --- |
 | Stream resolve | cache → `WEB_REMIX` → `ANDROID_VR` → `yt-dlp` | first three implemented (yt-dlp source not written) |
 | Format (per stream) | AAC/MP4 → Opus/WebM | **narrowed to MP4/AAC**, approved temporary on 2026-12-04; repaid by the candidate list before M4 (#2) |
-| Expired URL mid-playback | `ResolveChain::refresh` (invalidate + resolve) | implemented and tested, **not wired** — issue #6 |
+| Expired URL mid-playback | `ResolveChain::refresh` (invalidate + resolve) | **implemented and wired** (DECISION #6): a 403/410 in the spool refreshes and resumes at the next unwritten byte |
 | Decoder | symphonia → FFmpeg | symphonia only — issues #1, #4 |
 | Lyrics (M5) | YTM → lrc.red → Unison → LRCLIB → lrcmux → plain | not implemented |
 | Metadata (M5) | Deezer → iTunes → MusicBrainz → CAA | not implemented |
@@ -206,6 +213,8 @@ Degradation rules already honoured:
 8. Spool files are deleted when the stream is dropped.
 9. The UI thread never blocks on I/O.
 10. Logging failures are swallowed; they never propagate.
+11. A 403/410 during stream acquisition triggers a refresh through the
+    refresher; the player cannot be constructed without one.
 
 ---
 
@@ -249,7 +258,7 @@ Degradation rules already honoured:
 | 2 | An in-flight download cannot be cancelled (Stop/Load wait for it) | M1.5, before M4 | #3 |
 | 3 | A crash leaves `infi-g-stream-*.m4a` in temp; cleanup only runs on drop | M1.5, before M4 | #3 |
 | 9 | Format chain narrowed to MP4/AAC (approved temporary) | before M4: candidate list + Opus decoder | #2, #4 |
-| 10 | No re-resolve on a 403 during playback | closed by the #6 ruling | #6 |
+| 10 | ~~No re-resolve on a 403 during playback~~ — repaid: mandatory refresher, refresh inside the spool | — | #6 |
 | 4 | ~~`symphonia` MPL-2.0 unconfirmed~~ — repaid: MPL approved for unmodified dependencies, notice shipped | — | #1 |
 | 4 | No automated licence check in CI | the first dependency added after 2026-12-04 (manual re-check) | — |
 | 5 | Output is F32-only | if a device reports an I16 mix format | — |

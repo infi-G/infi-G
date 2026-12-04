@@ -15,6 +15,7 @@
 
 pub mod cache;
 pub mod innertube;
+pub mod refresher;
 pub mod resolve;
 pub mod search;
 
@@ -24,6 +25,7 @@ pub use resolve::{
     geo_blocked, is_missing_format, no_aac_format, now_unix, unavailable, BoxFuture, Client,
     ResolveChain, StreamSource, StreamUrl, NO_FORMAT_MARKER,
 };
+pub use refresher::{ChainRefresher, REFRESH_TIMEOUT};
 pub use search::{
     AlbumHit, ArtistHit, MusicSearch, PlaylistHit, SearchHit, SearchPage, SearchResults,
 };

@@ -7,11 +7,12 @@
 //! Needs network and an audio output device. Prints the playback events; a
 //! moving position proves the sound card consumed decoded frames.
 
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use infi_g_core::db::Database;
 use infi_g_core::playback::{Player, PlayerEvent};
-use infi_g_core::streaming::{InnertubeSource, ResolveChain, StreamCache};
+use infi_g_core::streaming::{ChainRefresher, InnertubeSource, ResolveChain, StreamCache};
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -29,15 +30,21 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let cache = StreamCache::new(db);
 
     let sources = InnertubeSource::sources().await?;
-    let chain = ResolveChain::new(sources);
+    let chain = Arc::new(ResolveChain::new(sources));
     let resolved = chain.resolve(&cache, &track_id).await?;
 
     println!("track:  {track_id}");
     println!("client: {}", resolved.client);
     println!("url:    {} bytes", resolved.url.len());
 
-    let player = Player::start()?;
-    player.load(resolved.url.clone());
+    let refresher = Arc::new(ChainRefresher::new(
+        Arc::clone(&chain),
+        cache.clone(),
+        tokio::runtime::Handle::current(),
+    ));
+
+    let player = Player::start(refresher)?;
+    player.load(track_id.clone(), resolved.url.clone());
     player.play();
 
     let deadline = Instant::now() + Duration::from_secs(seconds);

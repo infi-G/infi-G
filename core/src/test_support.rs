@@ -22,3 +22,142 @@ pub async fn temp_database() -> Database {
 
     Database::connect(&path).await.expect("connect temp database")
 }
+
+/// A real local HTTP server with scripted answers.
+///
+/// No dev-dependency: the stream code under test speaks HTTP, so the test
+/// should too, and a refused request must be a real 403 rather than a mocked
+/// error value.
+pub mod http {
+    use std::collections::VecDeque;
+    use std::io::{Read, Write};
+    use std::net::{TcpListener, TcpStream};
+    use std::sync::{Arc, Mutex};
+
+    /// One scripted answer.
+    #[derive(Clone)]
+    pub enum Step {
+        /// Serve from the requested offset, at most `limit` bytes, then close.
+        Send { limit: Option<usize> },
+        Refuse(u16),
+    }
+
+    /// A running server and the range headers it received.
+    pub struct Server {
+        pub url: String,
+        pub ranges: Arc<Mutex<Vec<String>>>,
+    }
+
+    impl Server {
+        /// The `Range` header line a client sends when resuming at `start`,
+        /// prefix included so it can compare against `ranges` directly.
+        pub fn served(&self, start: usize) -> String {
+            format!("range: bytes={start}-")
+        }
+    }
+
+    /// Serve `body` from a fresh port, answering requests with `steps` in
+    /// order. Requests past the script get a 500.
+    pub fn serve(body: Vec<u8>, steps: Vec<Step>) -> Server {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind test server");
+        let port = listener.local_addr().expect("addr").port();
+        let ranges = Arc::new(Mutex::new(Vec::new()));
+        let steps = Arc::new(Mutex::new(VecDeque::from(steps)));
+        let seen = Arc::clone(&ranges);
+
+        std::thread::spawn(move || {
+            for incoming in listener.incoming() {
+                let Ok(mut stream) = incoming else { break };
+                let request = read_request(&mut stream);
+                let range = request
+                    .lines()
+                    .find(|line| line.to_ascii_lowercase().starts_with("range:"))
+                    .unwrap_or("")
+                    .to_owned();
+                seen.lock().expect("ranges").push(range.clone());
+
+                let start = range
+                    .split('=')
+                    .nth(1)
+                    .and_then(|value| value.trim_end_matches('-').parse::<usize>().ok())
+                    .unwrap_or(0)
+                    .min(body.len());
+
+                let step = steps
+                    .lock()
+                    .expect("steps")
+                    .pop_front()
+                    .unwrap_or(Step::Refuse(500));
+
+                match step {
+                    Step::Refuse(code) => {
+                        let _ = write!(
+                            stream,
+                            "HTTP/1.1 {code} Refused\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                        );
+                    }
+                    Step::Send { limit } => {
+                        let end = (start + limit.unwrap_or(body.len())).min(body.len());
+                        let chunk = &body[start..end];
+                        let _ = write!(
+                            stream,
+                            "HTTP/1.1 206 Partial Content\r\nContent-Length: {}\r\nContent-Range: bytes {}-{}/{}\r\nConnection: close\r\n\r\n",
+                            chunk.len(),
+                            start,
+                            body.len().saturating_sub(1),
+                            body.len()
+                        );
+                        let _ = stream.write_all(chunk);
+                    }
+                }
+            }
+        });
+
+        Server {
+            url: format!("http://127.0.0.1:{port}/audio"),
+            ranges,
+        }
+    }
+
+    fn read_request(stream: &mut TcpStream) -> String {
+        let mut bytes = Vec::new();
+        let mut byte = [0u8; 1];
+        while !bytes.ends_with(b"\r\n\r\n") {
+            match stream.read(&mut byte) {
+                Ok(1) => bytes.push(byte[0]),
+                _ => break,
+            }
+        }
+        String::from_utf8_lossy(&bytes).into_owned()
+    }
+}
+
+/// A minimal 16-bit mono PCM WAV.
+///
+/// The engine test needs a stream the decoder can actually open, without
+/// committing an audio fixture or depending on the `ffmpeg` CLI.
+pub fn wav_bytes(seconds: f32, sample_rate: u32) -> Vec<u8> {
+    let frames = (seconds * sample_rate as f32) as u32;
+    let data_len = frames * 2;
+
+    let mut out = Vec::with_capacity(44 + data_len as usize);
+    out.extend_from_slice(b"RIFF");
+    out.extend_from_slice(&(36 + data_len).to_le_bytes());
+    out.extend_from_slice(b"WAVEfmt ");
+    out.extend_from_slice(&16u32.to_le_bytes());
+    out.extend_from_slice(&1u16.to_le_bytes()); // PCM
+    out.extend_from_slice(&1u16.to_le_bytes()); // mono
+    out.extend_from_slice(&sample_rate.to_le_bytes());
+    out.extend_from_slice(&(sample_rate * 2).to_le_bytes()); // byte rate
+    out.extend_from_slice(&2u16.to_le_bytes()); // block align
+    out.extend_from_slice(&16u16.to_le_bytes()); // bits per sample
+    out.extend_from_slice(b"data");
+    out.extend_from_slice(&data_len.to_le_bytes());
+
+    for frame in 0..frames {
+        let value = ((frame as f32 * 0.02).sin() * 3_000.0) as i16;
+        out.extend_from_slice(&value.to_le_bytes());
+    }
+
+    out
+}

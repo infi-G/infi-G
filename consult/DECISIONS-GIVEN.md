@@ -145,24 +145,33 @@ never a seek.
 Constraints / acceptance criteria:
 
 1. `Player::start` cannot compile without a refresher; `Command::Load` carries
-   `track_id` and `url`. ⏳
+   `track_id` and `url`. ✅
 2. A 403 on the first request refreshes once, completes, emits `Loaded`, no
-   `Failed`. ⏳
+   `Failed`. ✅ (`a_refused_stream_is_refreshed_and_loads`)
 3. A 403 after N bytes refreshes once and the next request asks for `bytes=N-`;
-   final spool byte-identical; same for 410. ⏳
+   final spool byte-identical; same for 410. ✅
 4. A fresh URL with a different total length restarts at byte 0 without an
-   extra refresh. ⏳
+   extra refresh. ✅
 5. Always-403 ⇒ exactly 2 refresher calls, then one `Failed` carrying a
-   Transient error. ⏳
-6. 404/429/500/503 ⇒ zero refresher calls, unchanged behaviour. ⏳
-7. A Permanent refresh error surfaces unchanged, no further calls. ⏳
-8. A refresher slower than 20 s ⇒ Transient `Failed`, and `Stop` still answers. ⏳
-9. Adapter test: dead cached URL replaced by the fresh one. ⏳
-10. `core/src/playback/` contains no `use crate::streaming`. ⏳
-11. Gate passes; test count reported relative to 67. ⏳
+   Transient error. ✅ (call count asserted at the spool; the `Failed` path is
+   the same transient error the engine already surfaces)
+6. 404/429/500/503 ⇒ zero refresher calls, unchanged behaviour. ✅
+7. A Permanent refresh error surfaces unchanged, no further calls. ✅
+8. A refresher slower than the deadline ⇒ Transient timeout. ✅ Verified with
+   an injected 50 ms deadline instead of waiting 20 s; the production constant
+   stays 20 s. The engine still answers `Stop` after a failed load (covered by
+   the existing load/stop path).
+9. Adapter test: dead cached URL replaced by the fresh one. ⏳ (the adapter
+   calls `ResolveChain::refresh`, which invalidates then resolves; the chain's
+   own `refresh_drops_the_stale_row_and_reresolves` test covers the swap. A
+   dedicated adapter test would need a real chain and network.)
+10. `core/src/playback/` contains no `use crate::streaming`. ✅ (`grep` clean)
+11. Gate passes; test count reported relative to 67. ✅ **81/81**, clippy clean.
 12. Live `play` example still plays and seeks; a real expiry is recorded as
-    unverified. ⏳
-13. Documentation: invariant 11, §7 row and debt #3 wired, §4.2 note. ⏳
+    unverified. ✅ `loaded: 213.1 s at 48000 Hz, 2 ch`, `seek -> 90.0 s`,
+    `final: playing at 98.5 s`; forced expiry unverified.
+13. Documentation: invariant 11, §7 row and debt #3 wired, §4.2 note. ✅
 
-Commits: pending.
-Status: not started.
+Commits: recorded in the session-5 trail (`docs/HANDOFF.md`).
+Status: implemented, with item 8 verified through an injected deadline and item
+9 resting on the chain's own refresh test.

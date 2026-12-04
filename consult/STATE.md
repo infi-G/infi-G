@@ -68,8 +68,10 @@ Examples: `resolve` (URL only), `play` (live playback + optional seek), `probe`
 - No UI exists yet, so nothing is verified through Compose or UniFFI.
 - Nothing Android-related has been built (no SDK).
 - yt-dlp fallback source is not implemented; only two InnerTube clients are.
-- A 403 mid-playback is classified, but nothing calls `ResolveChain::refresh`
-  yet — the engine reports the failure and stops (see Q6).
+- A 403/410 during stream acquisition now refreshes through the mandatory
+  refresher (DECISION #6) and resumes at the next unwritten byte. A real URL
+  expiry cannot be forced on demand, so the live path is **unverified**;
+  synthetic 403/410 paths are covered by tests.
 
 ## Decisions already taken (details in `docs/API_DECISIONS.md`)
 
