@@ -81,6 +81,8 @@ cannot run ahead of audible audio.
 | `streaming::cache` | `stream_cache` rows | 4 h trust, 6 h ceiling; expired or unknown client = miss |
 | `streaming::resolve` | `StreamSource`, `ResolveChain`, `refresh` | transient advances, permanent stops; a failed resolve is never cached |
 | `streaming::innertube` | two InnerTube clients on one session | client identity is per **request**, never by mutating the session (E-006) |
+| `streaming::search` | music suggestions, song search, pagination | hits carry the namespaced id, so a result is immediately queueable and resolvable |
+| `playback::queue` | order, shuffle, repeat, next/previous | pure state: no I/O, no player, reproducible from a seed |
 | `playback::decoder` | spool + demux + decode to `f32` | spool file is deleted on drop; container/ codec errors are permanent |
 | `playback::convert` | channel folding, rate conversion | same-rate audio bypasses the resampler |
 | `playback::output` | cpal stream, 2 s queue, volume | callback writes silence on underrun instead of blocking |

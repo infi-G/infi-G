@@ -36,12 +36,17 @@ Done when: `cargo check`, `cargo test`, `cargo clippy -D warnings` pass.
 
 Spec: `1 Streaming Playback`, `10 Final Summary`.
 
-### M2 — Search
+### M2 — Search (in progress)
 
-- Suggestion endpoint + 80 ms debounce + request cancellation.
-- Parallel full search (songs/albums/artists/playlists) and merge.
-- Local FTS fallback when offline; prefix cache.
-- Play straight from the dropdown.
+- Suggestion endpoint + 80 ms debounce + request cancellation. ✅ endpoint
+  (`MusicSearch::suggestions`); debounce and cancellation are UI-side and
+  still open.
+- Parallel full search (songs/albums/artists/playlists) and merge. ✅ songs +
+  music videos merged and deduped, pagination via continuation token; albums,
+  artists and playlists still open.
+- Local FTS fallback when offline; prefix cache. ❌ (FTS5 table + triggers
+  exist, no query yet)
+- Play straight from the dropdown. ❌ (needs the UI shell)
 
 Spec: `4 Search`.
 

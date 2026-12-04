@@ -15,6 +15,67 @@ Related docs:
 
 ---
 
+## 2026-12-04 — Session 4: queue state machine + search (M2, network half)
+
+### Built
+
+- `core/src/playback/queue.rs` — pure queue state machine: `Queue`,
+  `QueueItem`, `RepeatMode` (off/all/one), `Advance`, `Previous`. Encodes
+  repeat-one replays on `Ended` but not on a manual skip, repeat-all wraps,
+  shuffle keeps the current track and is reproducible from a seed, and
+  "previous" within 3 s goes back while later it restarts
+  (`PREVIOUS_WINDOW_MS`). No I/O, no player handle: the caller decides how to
+  load the track it is handed.
+- `core/src/streaming/search.rs` — `MusicSearch` on the shared InnerTube
+  session: `suggestions` (music context), `songs` (first page), `more`
+  (continuation). Results map onto `SearchHit` with the same `yt:<video_id>`
+  id the library stores. Songs and music videos are merged (some tracks exist
+  only under "videos") and deduped by video id. Durations come from
+  `duration_ms`, falling back to parsing `h:mm:ss`.
+- `core/examples/search.rs` — live probe: suggestions, first ten hits,
+  missing-duration count, page 2.
+
+### Verified
+
+- `cargo test` **61/61**, `cargo clippy --all-targets -- -D warnings` clean,
+  `cargo check --all-targets` clean.
+- **Live:** `cargo run --example search -- arijit singh` → 6 suggestions,
+  20 hits, 0 missing durations, continuation `true`, page 2 returns another
+  20 hits. First hit: `Tu Hain Toh Main Hoon (From "Sky Force") — Tanishk
+  Bagchi, Arijit Singh, ... [yt:oyr9_tu_F2U] 04:08`.
+- Queue is covered by 12 unit tests, including the 3 s boundary (2 999 ms goes
+  back, 3 000 ms restarts), full shuffle coverage with no repeats, and
+  shuffle-off restoring list order.
+
+### Bugs found and fixed
+
+- `with_seed(seed | 1)` mapped seeds 42 and 43 onto the same state, so the
+  "different seeds give different orders" test could never pass. Now
+  `seed.max(1)` — only the unusable all-zero state is remapped.
+- `innertube-rs`'s `MusicAlbumRef` exposes `title`, not `name`.
+- The duration parser rejected `1:02:03` because the component guard ran after
+  the counter advanced; caught by its own test, fixed before commit.
+
+### Decisions
+
+- The 80 ms debounce stays in the UI layer: this module answers, the UI decides
+  when to ask, so the throttle cannot drift between desktop and Android.
+- A query shorter than two characters is answered locally with no results
+  rather than spent on a request.
+- Search failures classify as transient (retry / fall back to local FTS), auth
+  for a bot wall, permanent for a refused entity.
+
+### Next
+
+1. Local FTS fallback for search (the FTS5 table and triggers exist, nothing
+   queries them yet), then albums / artists / playlists as separate result
+   groups.
+2. M3 home feed (`browse("FEmusic_home")`).
+
+Still waiting on the Senior Consultant: issues #1–#6. Repo is now public.
+
+---
+
 ## 2026-12-03 — Session 3: Windows playback engine (M1, part 2)
 
 ### Built

@@ -1,7 +1,7 @@
 # INFI-G — State Snapshot for the Senior Consultant
 
-Snapshot: 2026-12-03, end of session 3.
-Repo: `infi-G/infi-G` (private), branch `main`, MIT, no GPL/AGPL code.
+Snapshot: 2026-12-04, end of session 4.
+Repo: `infi-G/infi-G` (**public**), branch `main`, MIT, no GPL/AGPL code.
 Trail: `docs/HANDOFF.md` (sessions, newest first), `docs/BUILD-PLAN.md`
 (milestones), `docs/ERRORS.md` (every real failure + fix), `docs/API_DECISIONS.md`
 (dependency/licence/architecture decisions).
@@ -18,9 +18,9 @@ features (playlist import, scrobbling, private playlists).
 | --- | --- |
 | M0 workspace + core skeleton | complete, verified |
 | M1 streaming resolve + Windows playback | **nearly complete** (open items below) |
-| M2 search | not started |
+| M2 search | **network half built**: suggestions, songs + videos merge, pagination; debounce, local FTS fallback and album/artist/playlist groups open |
 | M3 home feed | not started |
-| M4 library/playlists/queue | not started (queue design unblocked by the engine now emitting `Ended`) |
+| M4 library/playlists/queue | queue state machine done (`playback::queue`, 12 tests); library and playlists not started |
 | M5 lyrics/metadata | not started |
 | M6 downloads/scrobble/settings | not started (FFmpeg CLI already installed for transcode) |
 | M7 Compose desktop shell | not started |
@@ -37,6 +37,8 @@ features (playlist import, scrobbling, private playlists).
 | `core/src/streaming/cache.rs` | `stream_cache`, 4 h TTL, expired = miss, `invalidate`, `prune_expired` |
 | `core/src/streaming/resolve.rs` | `Client::CHAIN`, `StreamSource` trait, `ResolveChain` (cache → WEB_REMIX → ANDROID_VR → yt-dlp), `refresh` for 403 |
 | `core/src/streaming/innertube.rs` | both InnerTube clients on one session, per-request client identity, MP4/AAC filter |
+| `core/src/streaming/search.rs` | `MusicSearch`: music suggestions, song search with continuation, `SearchHit` mapping, duration parsing |
+| `core/src/playback/queue.rs` | `Queue`: order, shuffle (seeded, reproducible), repeat off/all/one, next/previous with the 3 s rule |
 | `core/src/playback/decoder.rs` | spools a resolved URL to a temp file via sequential ranged requests, decodes with symphonia |
 | `core/src/playback/convert.rs` | channel folding + rubato resampler to the device rate |
 | `core/src/playback/output.rs` | cpal/WASAPI stream, 2 s queue, pause via `set_active`, frames-played clock, volume |
@@ -47,7 +49,7 @@ Examples: `resolve` (URL only), `play` (live playback + optional seek), `probe`
 
 ## Verified this session (numbers, not adjectives)
 
-- `cargo check --all-targets` clean; `cargo test` **42/42**; `cargo clippy
+- `cargo check --all-targets` clean; `cargo test` **61/61**; `cargo clippy
   --all-targets -- -D warnings` clean.
 - Live resolve of `dQw4w9WgXcQ` via `web_remix`; range request answers
   `206 Partial Content`.
