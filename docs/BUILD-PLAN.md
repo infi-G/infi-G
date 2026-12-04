@@ -36,6 +36,18 @@ Done when: `cargo check`, `cargo test`, `cargo clippy -D warnings` pass.
 
 Spec: `1 Streaming Playback`, `10 Final Summary`.
 
+### M1.5 — Progressive spooling (before M4)
+
+Approved as the repayment for DECISION #3: spool-then-play ships in M1, and
+these exit criteria close the debt before M4 starts.
+
+- First audio within 2 s of `Load` on the 3.4 MB sample over the link where a
+  full spool takes about 6 s.
+- Stop and Load cancel an in-flight download within 250 ms.
+- Seeks inside the downloaded range stay local.
+- The refresher contract from #6 still holds.
+- Orphan spool files older than 24 h are swept at engine start.
+
 ### M2 — Search (in progress)
 
 - Suggestion endpoint + 80 ms debounce + request cancellation. ✅ endpoint

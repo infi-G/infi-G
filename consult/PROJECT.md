@@ -79,11 +79,13 @@ Done:
 - Play a resolved stream: spool, decode, resample, output, pause, seek, volume.
 - Position/duration events; `Ended` for queue advance.
 
-Not done, and why M1 is not called complete:
+M1 is complete when #2 (format chain) and #6 (refresher) close; #3 is answered
+and no longer blocks it.
 
 - yt-dlp fallback source is not implemented (declared in the chain only).
 - A 403 during playback is reported but not re-resolved — issue **#6**.
-- The whole track is spooled before the first note — issue **#3**.
+- The whole track is spooled before the first note — **accepted for M1**
+  (DECISION #3); progressive spooling is milestone M1.5, due before M4.
 - Only MP4/AAC is requested, so the format fallback is narrow — issue **#2**.
 - No UI, so nothing is verified through Compose.
 
@@ -104,7 +106,7 @@ Not done, and why M1 is not called complete:
 | --- | --- | --- |
 | #1 | **Answered 2026-12-04:** MPL-2.0 approved for unmodified dependencies; allow-list extended; `LICENSES/` ships the text and notice | closed |
 | #2 | Approve or reverse the MP4/AAC narrowing | calling M1 done |
-| #3 | Is spool-then-play acceptable for M1? | calling M1 done |
+| #3 | **Answered 2026-12-04:** spool-then-play approved for M1; M1.5 (progressive spooling) due before M4 | closed; M1 waits on #2 and #6 |
 | #4 | Which Opus/WebM backend, and may the build need libclang? | format fallback |
 | #5 | Where do authoritative ARCHITECTURE/PROJECT live? | review process |
 | #6 | Who owns the 403-during-playback re-resolve? | M4 queue work |

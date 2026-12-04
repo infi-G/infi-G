@@ -99,9 +99,15 @@ Examples: `resolve` (URL only), `play` (live playback + optional seek), `probe`
 
 ## Debt register (repayment trigger in brackets)
 
-1. Tracks are fully spooled before the first note (progressive spooling).
-2. Format chain narrowed to MP4/AAC (FFmpeg backend or an Opus decoder).
-3. No re-resolve on a 403 during playback (Q6).
+1. First note waits for the full spool (trigger: **M1.5, before M4**).
+2. An in-flight download cannot be cancelled; Stop/Load wait for it (trigger:
+   **M1.5, before M4**).
+3. A crash leaves `infi-g-stream-*.m4a` in temp, because cleanup runs only on
+   drop (trigger: **M1.5, before M4**).
+3a. Format chain narrowed to MP4/AAC, approved temporary on 2026-12-04;
+   repaid by the candidate list + #4 Opus decoder **before M4**.
+3b. No re-resolve on a 403 during playback (closed by the #6 ruling, wiring in
+   progress).
 4. ~~`ARCHITECTURE.md` does not exist~~ — **repaid**: `consult/ARCHITECTURE.md`
    and `consult/PROJECT.md` are the only authoritative copies (DECISION #5).
 5. Output is F32-only; devices that expose I16 mix formats are rejected with a

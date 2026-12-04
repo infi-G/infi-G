@@ -319,6 +319,8 @@ impl Engine {
         self.shared.set_state(PlaybackState::Loading);
         self.emit(PlayerEvent::State(PlaybackState::Loading));
 
+        let started = Instant::now();
+
         let opened = DecodedStream::open(url)
             .and_then(|decoded| AudioOutput::open().map(|output| (decoded, output)));
 
@@ -352,6 +354,15 @@ impl Engine {
         self.shared
             .position_frames
             .store(0, Ordering::Relaxed);
+
+        // Spooling is the M1 path, so the load cost is logged rather than
+        // guessed: it is the debt that M1.5 repays (DECISION #3).
+        tracing::info!(
+            target: "playback",
+            "loaded in {} ms, {} bytes spooled",
+            started.elapsed().as_millis(),
+            decoded.spooled_bytes
+        );
 
         self.emit(PlayerEvent::Loaded {
             duration_ms,
@@ -657,6 +668,35 @@ mod tests {
         ] {
             assert_eq!(PlaybackState::from_code(state.code()), state);
         }
+    }
+
+    #[test]
+    fn loading_is_emitted_before_the_download_starts() {
+        // Port 9 on loopback refuses immediately, so this exercises the load
+        // path (state, event, spool failure) without a network or a device.
+        let player = Player::start().expect("engine starts");
+        player.load("http://127.0.0.1:9/audio");
+
+        let mut seen = Vec::new();
+        while let Ok(event) = player.events().recv_timeout(Duration::from_secs(15)) {
+            let done = matches!(event, PlayerEvent::Failed(_));
+            seen.push(event);
+            if done {
+                break;
+            }
+        }
+
+        assert!(
+            matches!(
+                seen.first(),
+                Some(PlayerEvent::State(PlaybackState::Loading))
+            ),
+            "the first event must be Loading, got {seen:?}"
+        );
+        assert!(
+            matches!(seen.last(), Some(PlayerEvent::Failed(_))),
+            "an unreachable stream must fail after Loading, got {seen:?}"
+        );
     }
 
     #[test]

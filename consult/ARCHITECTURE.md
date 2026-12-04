@@ -182,7 +182,7 @@ This section is the reason this document exists. **Weakening any row requires a
 | Lyrics (M5) | YTM → lrc.red → Unison → LRCLIB → lrcmux → plain | not implemented |
 | Metadata (M5) | Deezer → iTunes → MusicBrainz → CAA | not implemented |
 | Artwork quality | tier default → explicit override → 250 px fallback | policy in `quality`, no renderer yet |
-| Playback path | spool → decode → output | single path, no fallback by design today (Q3) |
+| Playback path | spool → decode → output | single path; spool-then-play approved for M1 (DECISION #3), progressive spooling is M1.5 |
 
 Degradation rules already honoured:
 
@@ -245,11 +245,13 @@ Degradation rules already honoured:
 
 | # | Debt | Repayment trigger | Issue |
 | --- | --- | --- | --- |
-| 1 | Whole track spooled before playback | progressive spooling before M4 | #3 |
-| 2 | Format chain narrowed to MP4/AAC | an Opus-capable backend | #2, #4 |
-| 3 | No re-resolve on a 403 during playback | before M4 ships | #6 |
+| 1 | First note waits for the full spool | M1.5, before M4 | #3 |
+| 2 | An in-flight download cannot be cancelled (Stop/Load wait for it) | M1.5, before M4 | #3 |
+| 3 | A crash leaves `infi-g-stream-*.m4a` in temp; cleanup only runs on drop | M1.5, before M4 | #3 |
+| 9 | Format chain narrowed to MP4/AAC (approved temporary) | before M4: candidate list + Opus decoder | #2, #4 |
+| 10 | No re-resolve on a 403 during playback | closed by the #6 ruling | #6 |
 | 4 | ~~`symphonia` MPL-2.0 unconfirmed~~ — repaid: MPL approved for unmodified dependencies, notice shipped | — | #1 |
-| 8 | No automated licence check in CI | the first dependency added after 2026-12-04 (manual re-check) | — |
+| 4 | No automated licence check in CI | the first dependency added after 2026-12-04 (manual re-check) | — |
 | 5 | Output is F32-only | if a device reports an I16 mix format | — |
 | 6 | No UI/FFI layer, so nothing is verified end-to-end through Compose | M7 | — |
 | 7 | Android untestable (no SDK on the build machine) | M8 | E-002 |

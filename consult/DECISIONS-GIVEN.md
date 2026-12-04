@@ -63,19 +63,19 @@ calling M1 complete; M1 stays open until #6 is implemented and #2 signed off.
 
 Constraints / acceptance criteria:
 
-1. `consult/STATE.md` and `consult/ARCHITECTURE.md` §11 list debt items (first
-   note latency, uncancellable download, orphan spool files) with the trigger
-   "M1.5, before M4". ⏳
-2. `docs/BUILD-PLAN.md` gains M1.5 with the five exit criteria. ⏳
+1. `consult/STATE.md` and `consult/ARCHITECTURE.md` §11 list the three debt
+   items with the trigger "M1.5, before M4". ✅
+2. `docs/BUILD-PLAN.md` gains M1.5 with the five exit criteria, unedited. ✅
 3. The engine logs Load→Loaded milliseconds and bytes spooled at info, target
-   `playback`. ⏳
-4. A test asserts `Loading` is emitted before the download starts. ⏳
-5. `MAX_SPOOL_BYTES` stays 512 MiB. ⏳
+   `playback`. ✅
+4. A test asserts `Loading` is emitted before the download starts. ✅
+   (`loading_is_emitted_before_the_download_starts`, against a refusing port)
+5. `MAX_SPOOL_BYTES` unchanged at 512 MiB. ✅
 6. `consult/PROJECT.md` §7/§9 record #3 answered and that M1 completes when #2
-   and #6 close. ⏳
+   and #6 close. ✅
 
-Commits: pending.
-Status: in progress.
+Commits: recorded in the session-5 trail (`docs/HANDOFF.md`).
+Status: implemented. Test count 68/68.
 
 ---
 
