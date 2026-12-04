@@ -44,8 +44,9 @@ Spec: `1 Streaming Playback`, `10 Final Summary`.
 - Parallel full search (songs/albums/artists/playlists) and merge. ✅ songs +
   music videos merged and deduped, pagination via continuation token; albums,
   artists and playlists still open.
-- Local FTS fallback when offline; prefix cache. ❌ (FTS5 table + triggers
-  exist, no query yet)
+- Local FTS fallback when offline; prefix cache. ✅ query (`db::search_local`,
+  quoted tokens, prefix on the final token, bm25 ranking); ❌ not yet wired
+  into the search chain, no prefix cache.
 - Play straight from the dropdown. ❌ (needs the UI shell)
 
 Spec: `4 Search`.

@@ -32,6 +32,11 @@ Related docs:
   id the library stores. Songs and music videos are merged (some tracks exist
   only under "videos") and deduped by video id. Durations come from
   `duration_ms`, falling back to parsing `h:mm:ss`.
+- `core/src/db/search.rs` — `search_local`: FTS5 `MATCH` over `tracks_fts`
+  joined back to `tracks`, ranked by `bm25`, returning the same `SearchHit`
+  shape as the network search. Tokens are quoted before they reach FTS5, so a
+  query containing `"`, `*`, `OR`, `NEAR` or `-` is data, not syntax; only the
+  final token is a prefix match, which is what makes as-you-type search cheap.
 - `core/examples/search.rs` — live probe: suggestions, first ten hits,
   missing-duration count, page 2.
 
@@ -67,9 +72,9 @@ Related docs:
 
 ### Next
 
-1. Local FTS fallback for search (the FTS5 table and triggers exist, nothing
-   queries them yet), then albums / artists / playlists as separate result
-   groups.
+1. Wire the local FTS query into the search chain (it exists and is tested;
+   nothing calls it on a network failure yet), then albums / artists /
+   playlists as separate result groups.
 2. M3 home feed (`browse("FEmusic_home")`).
 
 Still waiting on the Senior Consultant: issues #1–#6. Repo is now public.
