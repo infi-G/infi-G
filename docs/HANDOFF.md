@@ -16,6 +16,73 @@ Related docs:
 
 ---
 
+## 2026-12-04 — Session 5: the consultant's five DECISIONs
+
+Five rulings arrived in chat (issues #1–#6). #4 is not started; everything
+else is implemented, recorded in `consult/DECISIONS-GIVEN.md`, and pushed.
+
+### #1 — licence (+5)
+
+- `LICENSES/MPL-2.0.txt` (official text) and `LICENSES/NOTICE`, built from
+  `Cargo.lock`: the 14 `symphonia*` crates, all resolved at **0.5.5**, each
+  with its declared source URL.
+- Allow-list amended: Unicode-3.0, Zlib, CDLA-Permissive-2.0 added; MPL-2.0 for
+  unmodified dependencies only. Audit record (method, date, counts, MIT/Apache
+  election) in `API_DECISIONS.md`; no `symphonia*` crate is vendored or patched.
+- `consult/README.md` opens with the bare-name mapping and the same-commit rule;
+  HANDOFF, README and AGENTS each link it once. `PLAYBOOK.md` untouched.
+
+### #2 — format chain
+
+- Proved by probe before coding: an unmatchable container answers
+  `NotFound("No streaming format matching the specified filter was found")`,
+  **not** `Format` — so a missing AAC used to become a permanent 404 and stop
+  the chain before `ANDROID_VR` was asked.
+- A format-mismatch `NotFound` is now transient with the `no AAC format`
+  marker, so the chain advances; when every client lacks AAC the chain returns
+  a permanent error naming the format and the track id. Geo-blocks, removals
+  and every other status are unchanged.
+- `missing_audio_format_is_permanent` was replaced (assertion had to change) and
+  the change is stated in the commit; new tests keep 404 permanent.
+
+### #3 — spool record
+
+The engine logs `loaded in X ms, N bytes spooled` (target `playback`), a test
+proves `Loading` precedes the download, and M1.5 exists in `BUILD-PLAN.md` with
+its five exit criteria. Three debt rows carry "M1.5, before M4".
+
+### #6 — refresher
+
+- `playback::refresh::StreamRefresher` (sync, Send + Sync, URL only).
+  `Player::start` takes it as a mandatory `Arc`; `Command::Load` carries the
+  track id.
+- The spool refreshes on 403/410 only, resumes at the next unwritten byte, and
+  restarts at byte 0 when the fresh stream's total length differs. Cap: 2
+  refreshes per load, then a transient "refused after 2 refreshes".
+- `streaming::refresher::ChainRefresher` calls `ResolveChain::refresh`, never
+  `resolve`, with a 20 s deadline turned into a transient timeout.
+- Tests use a real local HTTP server (`test_support::http`, no dev-dependency)
+  plus a generated WAV for the engine's `Loaded` test.
+
+### Verified
+
+- `cargo test` **81/81**, `cargo clippy --all-targets -- -D warnings` clean,
+  `cargo check --all-targets` clean.
+- Live: `loaded: 213.1 s at 48000 Hz, 2 ch`, `seek -> 90.0 s`, `final: playing
+  at 98.5 s`. A real URL expiry cannot be forced, so that path is unverified.
+- `core/src/playback` imports nothing from `crate::streaming`.
+
+### Open
+
+- **#4 (Opus) is not started.** It needs the `opus-decoder` wrapper, a
+  generated fixture, and an RMS/sample-count conformance gate against the
+  `ffmpeg` CLI — the next task, and the one that repays the #2 narrowing.
+- New issue **#7**: `resolve` reports "all N sources failed" as Permanent even
+  when every source failed transiently; filed, not changed (DECISION #6 note 14).
+- Commits: `ce96aea` (#1/#5), `ddc4a43` (#3), `eb4495e` (#2), `923bd38` (#6).
+
+---
+
 ## 2026-12-04 — Session 4: queue state machine + search (M2, network half)
 
 ### Built

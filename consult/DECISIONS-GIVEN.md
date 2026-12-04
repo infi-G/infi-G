@@ -24,7 +24,7 @@ Constraints / acceptance criteria:
 6. No `symphonia*` crate is vendored or patched. ✅ (the only `[patch]` is
    `innertube-rs`)
 
-Commits: recorded in the session-5 trail (`docs/HANDOFF.md`).
+Commits: `ce96aea` (#1 and #5), `eb4495e` (#2), `ddc4a43` (#3), `923bd38` (#6); the session entry in `docs/HANDOFF.md` lists them by task.
 Status: implemented.
 
 ---
@@ -57,7 +57,7 @@ Proven by probe (deleted after use): an unmatchable container returns
 `NotFound("No streaming format matching the specified filter was found")`, which
 previously became a permanent 404 and stopped the chain.
 
-Commits: recorded in the session-5 trail (`docs/HANDOFF.md`).
+Commits: `ce96aea` (#1 and #5), `eb4495e` (#2), `ddc4a43` (#3), `923bd38` (#6); the session entry in `docs/HANDOFF.md` lists them by task.
 Status: implemented. The candidate-list chain (option 2) still waits for #4.
 
 ---
@@ -81,7 +81,7 @@ Constraints / acceptance criteria:
 6. `consult/PROJECT.md` §7/§9 record #3 answered and that M1 completes when #2
    and #6 close. ✅
 
-Commits: recorded in the session-5 trail (`docs/HANDOFF.md`).
+Commits: `ce96aea` (#1 and #5), `eb4495e` (#2), `ddc4a43` (#3), `923bd38` (#6); the session entry in `docs/HANDOFF.md` lists them by task.
 Status: implemented. Test count 68/68.
 
 ---
@@ -172,6 +172,6 @@ Constraints / acceptance criteria:
     `final: playing at 98.5 s`; forced expiry unverified.
 13. Documentation: invariant 11, §7 row and debt #3 wired, §4.2 note. ✅
 
-Commits: recorded in the session-5 trail (`docs/HANDOFF.md`).
+Commits: `ce96aea` (#1 and #5), `eb4495e` (#2), `ddc4a43` (#3), `923bd38` (#6); the session entry in `docs/HANDOFF.md` lists them by task.
 Status: implemented, with item 8 verified through an injected deadline and item
 9 resting on the chain's own refresh test.
