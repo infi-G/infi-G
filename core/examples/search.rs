@@ -63,5 +63,48 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         println!("page 2:      {} hits", next.hits.len());
     }
 
+    let results = search.all(&query).await?;
+    println!(
+        "all groups:  songs {}, albums {}, artists {}, playlists {} (continuation: {})",
+        results.songs.len(),
+        results.albums.len(),
+        results.artists.len(),
+        results.playlists.len(),
+        results.continuation.is_some()
+    );
+    if let Some(album) = results.albums.first() {
+        println!(
+            "  album:     {} — {} ({}, {} tracks) [{}]",
+            album.title,
+            album.artist.as_deref().unwrap_or("unknown artist"),
+            album.year.as_deref().unwrap_or("year unknown"),
+            album
+                .track_count
+                .map(|n| n.to_string())
+                .unwrap_or_else(|| "?".to_owned()),
+            album.browse_id
+        );
+    }
+    if let Some(artist) = results.artists.first() {
+        println!(
+            "  artist:    {} ({}) [{}]",
+            artist.name,
+            artist.subscribers.as_deref().unwrap_or("subscribers unknown"),
+            artist.browse_id
+        );
+    }
+    if let Some(playlist) = results.playlists.first() {
+        println!(
+            "  playlist:  {} — {} ({} tracks) [{}]",
+            playlist.title,
+            playlist.author.as_deref().unwrap_or("unknown author"),
+            playlist
+                .track_count
+                .map(|n| n.to_string())
+                .unwrap_or_else(|| "?".to_owned()),
+            playlist.browse_id
+        );
+    }
+
     Ok(())
 }

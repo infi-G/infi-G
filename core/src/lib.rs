@@ -26,8 +26,8 @@ pub use playback::{
 };
 pub use quality::{AnimationLevel, ImageQuality, QualityConfig, QualityTier};
 pub use streaming::{
-    CachedStream, Client, MusicSearch, ResolveChain, SearchHit, SearchPage, StreamCache,
-    StreamSource, StreamUrl,
+    AlbumHit, ArtistHit, CachedStream, Client, MusicSearch, PlaylistHit, ResolveChain, SearchHit,
+    SearchPage, SearchResults, StreamCache, StreamSource, StreamUrl,
 };
 
 

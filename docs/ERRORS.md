@@ -196,6 +196,35 @@ decoder and the output queue; same-rate tracks bypass it entirely.
 
 ---
 
+## E-010 — Four-group search overflowed the stack
+
+- **Status:** fixed
+- **Area:** rust / network
+- **Symptom:** `MusicSearch::all("arijit singh")` aborted with
+  `thread 'main' (15668) has overflowed its stack` on the first live run,
+  after the same four filters had each succeeded sequentially.
+- **Cause:** `tokio::join!` inside one `async fn` polls all four futures on the
+  caller's stack. Each music search response is a large, deeply nested JSON
+  document, and four parsers nested on the 1 MB main-thread stack overflowed.
+  The probe showed the other wrong assumption too: an **unfiltered** music
+  search returns songs only (`albums 0, artists 0, playlists 0`), so the four
+  groups really are four requests.
+- **Fix:** every group runs in its own `tokio::spawn` task (`spawn_group`) and
+  the handles are joined; error classification happens inside the task, and a
+  task panic becomes a transient `search task failed` error instead of a
+  silently empty group.
+- **Verified:** live probe now prints
+  `all groups: songs 20, albums 20, artists 15, playlists 20 (continuation: true)`
+  with no overflow; `cargo test` 67/67 and clippy clean.
+- **Rule:** concurrency multiplies stack depth, not just CPU. Fan out response
+  parsers into tasks, and check the shape of an API answer instead of assuming
+  it returns everything in one document.
+- **Limitation observed:** `innertube-rs` leaves `year`, `track_count` and
+  `subscribers` as `None` for these cards, so the model keeps them optional
+  rather than filling them from a second request.
+
+---
+
 ## Template
 
 ```text

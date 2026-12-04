@@ -41,9 +41,9 @@ Spec: `1 Streaming Playback`, `10 Final Summary`.
 - Suggestion endpoint + 80 ms debounce + request cancellation. ✅ endpoint
   (`MusicSearch::suggestions`); debounce and cancellation are UI-side and
   still open.
-- Parallel full search (songs/albums/artists/playlists) and merge. ✅ songs +
-  music videos merged and deduped, pagination via continuation token; albums,
-  artists and playlists still open.
+- Parallel full search (songs/albums/artists/playlists) and merge. ✅ four
+  tasks merged into `SearchResults`; songs + music videos deduped; pagination
+  via continuation token. Live: 20 / 20 / 15 / 20.
 - Local FTS fallback when offline; prefix cache. ✅ query (`db::search_local`,
   quoted tokens, prefix on the final token, bm25 ranking); ❌ not yet wired
   into the search chain, no prefix cache.

@@ -23,4 +23,6 @@ pub use innertube::InnertubeSource;
 pub use resolve::{
     geo_blocked, now_unix, unavailable, BoxFuture, Client, ResolveChain, StreamSource, StreamUrl,
 };
-pub use search::{MusicSearch, SearchHit, SearchPage};
+pub use search::{
+    AlbumHit, ArtistHit, MusicSearch, PlaylistHit, SearchHit, SearchPage, SearchResults,
+};

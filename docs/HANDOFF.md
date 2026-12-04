@@ -32,6 +32,11 @@ Related docs:
   id the library stores. Songs and music videos are merged (some tracks exist
   only under "videos") and deduped by video id. Durations come from
   `duration_ms`, falling back to parsing `h:mm:ss`.
+- `MusicSearch::all` — songs, albums, artists and playlists fetched as four
+  concurrent tasks and merged into `SearchResults`. Measured: an unfiltered
+  music search returns songs only, so the four groups are four requests.
+  Songs are primary (their failure fails the call); a secondary group degrades
+  to empty. Live: 20 songs / 20 albums / 15 artists / 20 playlists.
 - `core/src/db/search.rs` — `search_local`: FTS5 `MATCH` over `tracks_fts`
   joined back to `tracks`, ranked by `bm25`, returning the same `SearchHit`
   shape as the network search. Tokens are quoted before they reach FTS5, so a
@@ -60,6 +65,10 @@ Related docs:
 - `innertube-rs`'s `MusicAlbumRef` exposes `title`, not `name`.
 - The duration parser rejected `1:02:03` because the component guard ran after
   the counter advanced; caught by its own test, fixed before commit.
+- `tokio::join!` over four search parsers overflowed the 1 MB stack
+  (`ERRORS.md` E-010). Each group now runs in its own task.
+- Assumed one unfiltered request would return all four groups; live it returns
+  songs only. The four filters are now four requests.
 
 ### Decisions
 
@@ -73,8 +82,8 @@ Related docs:
 ### Next
 
 1. Wire the local FTS query into the search chain (it exists and is tested;
-   nothing calls it on a network failure yet), then albums / artists /
-   playlists as separate result groups.
+   nothing calls it on a network failure yet), then the album / artist /
+   playlist *pages* behind the browse ids `all()` now returns.
 2. M3 home feed (`browse("FEmusic_home")`).
 
 Still waiting on the Senior Consultant: issues #1–#6. Repo is now public.

@@ -13,7 +13,10 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 use innertube_rs::error::InnertubeError;
-use innertube_rs::models::music::{MusicSearchFilter, MusicTrackItem};
+use innertube_rs::models::music::{
+    MusicAlbumItem, MusicArtistItem, MusicPlaylistItem, MusicSearchFilter, MusicSearchResults,
+    MusicTrackItem,
+};
 use innertube_rs::Innertube;
 
 use crate::error::{AppError, AuthAction, ErrorSource};
@@ -37,6 +40,50 @@ pub struct SearchHit {
 pub struct SearchPage {
     pub hits: Vec<SearchHit>,
     /// Token for [`MusicSearch::more`]; `None` means the last page.
+    pub continuation: Option<String>,
+}
+
+/// An album result. `browse_id` (`MPREb_…`) opens the album page; it is not a
+/// playable track id.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct AlbumHit {
+    pub browse_id: String,
+    pub title: String,
+    pub artist: Option<String>,
+    pub year: Option<String>,
+    pub thumbnail: Option<String>,
+    pub track_count: Option<u32>,
+}
+
+/// An artist result. `browse_id` (`UC…` / `MPLA…`) opens the artist page.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ArtistHit {
+    pub browse_id: String,
+    pub name: String,
+    pub subscribers: Option<String>,
+    pub thumbnail: Option<String>,
+}
+
+/// A playlist result. `browse_id` opens the playlist page.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct PlaylistHit {
+    pub browse_id: String,
+    pub title: String,
+    pub author: Option<String>,
+    pub description: Option<String>,
+    pub track_count: Option<u32>,
+    pub thumbnail: Option<String>,
+    pub owned: bool,
+}
+
+/// Every group the search screen shows at once.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct SearchResults {
+    pub songs: Vec<SearchHit>,
+    pub albums: Vec<AlbumHit>,
+    pub artists: Vec<ArtistHit>,
+    pub playlists: Vec<PlaylistHit>,
+    /// Token for [`MusicSearch::more_all`].
     pub continuation: Option<String>,
 }
 
@@ -86,6 +133,51 @@ impl MusicSearch {
         Ok(page_of(result.songs, result.videos, result.continuation_token))
     }
 
+    /// First page of every group: songs, albums, artists and playlists.
+    ///
+    /// Measured, not assumed: an unfiltered music search returns songs only
+    /// (albums, artists and playlists came back empty in the live probe), so
+    /// the four filters are requested separately and merged.
+    ///
+    /// Each group runs in its own task. Four response parsers polled on one
+    /// stack overflowed a 1 MB thread in the probe (`docs/ERRORS.md` E-010),
+    /// so the requests are concurrent across the runtime rather than nested.
+    ///
+    /// Songs are the primary group: if they fail, the call fails. A missing
+    /// secondary group degrades to empty instead of taking the screen down.
+    pub async fn all(&self, query: &str) -> Result<SearchResults, AppError> {
+        let Some(query) = normalise_query(query) else {
+            return Ok(SearchResults::default());
+        };
+
+        let songs = spawn_group(&self.session, &query, MusicSearchFilter::Songs);
+        let albums = spawn_group(&self.session, &query, MusicSearchFilter::Albums);
+        let artists = spawn_group(&self.session, &query, MusicSearchFilter::Artists);
+        let playlists = spawn_group(&self.session, &query, MusicSearchFilter::Playlists);
+
+        let (songs, albums, artists, playlists) = tokio::join!(songs, albums, artists, playlists);
+
+        let songs = joined(songs)?;
+        let continuation = songs.continuation_token.filter(|token| !token.is_empty());
+
+        let mut song_hits: Vec<SearchHit> = songs.songs.into_iter().map(to_hit).collect();
+        song_hits.extend(songs.videos.into_iter().map(to_hit));
+
+        Ok(SearchResults {
+            songs: dedupe(song_hits),
+            albums: joined(albums)
+                .map(|page| page.albums.into_iter().map(to_album).collect())
+                .unwrap_or_default(),
+            artists: joined(artists)
+                .map(|page| page.artists.into_iter().map(to_artist).collect())
+                .unwrap_or_default(),
+            playlists: joined(playlists)
+                .map(|page| page.playlists.into_iter().map(to_playlist).collect())
+                .unwrap_or_default(),
+            continuation,
+        })
+    }
+
     /// Next page, using the token from the previous [`SearchPage`].
     pub async fn more(&self, query: &str, continuation: &str) -> Result<SearchPage, AppError> {
         let Some(query) = normalise_query(query) else {
@@ -106,6 +198,81 @@ impl MusicSearch {
             .map_err(|error| classify_search(&query, error))?;
 
         Ok(page_of(result.songs, result.videos, result.continuation_token))
+    }
+}
+
+fn spawn_group(
+    session: &Arc<Innertube>,
+    query: &str,
+    filter: MusicSearchFilter,
+) -> tokio::task::JoinHandle<Result<MusicSearchResults, AppError>> {
+    let session = Arc::clone(session);
+    let query = query.to_owned();
+
+    tokio::spawn(async move {
+        session
+            .search_music(&query, Some(filter))
+            .await
+            .map_err(|error| classify_search(&query, error))
+    })
+}
+
+/// Await a group task, turning a panic into a classified error instead of a
+/// silent empty group.
+fn joined(
+    result: Result<Result<MusicSearchResults, AppError>, tokio::task::JoinError>,
+) -> Result<MusicSearchResults, AppError> {
+    match result {
+        Ok(inner) => inner,
+        Err(error) => Err(AppError::transient(
+            ErrorSource::Streaming,
+            format!("search task failed: {error}"),
+        )),
+    }
+}
+
+fn to_album(item: MusicAlbumItem) -> AlbumHit {
+    let fallback = item
+        .artists
+        .iter()
+        .map(|artist| artist.name.as_str())
+        .collect::<Vec<_>>()
+        .join(", ");
+
+    AlbumHit {
+        browse_id: item.browse_id,
+        title: item.title,
+        artist: item.artist.or({
+            if fallback.is_empty() {
+                None
+            } else {
+                Some(fallback)
+            }
+        }),
+        year: item.year,
+        thumbnail: item.thumbnail,
+        track_count: item.track_count,
+    }
+}
+
+fn to_artist(item: MusicArtistItem) -> ArtistHit {
+    ArtistHit {
+        browse_id: item.browse_id,
+        name: item.name,
+        subscribers: item.subscribers,
+        thumbnail: item.thumbnail,
+    }
+}
+
+fn to_playlist(item: MusicPlaylistItem) -> PlaylistHit {
+    PlaylistHit {
+        browse_id: item.browse_id,
+        title: item.title,
+        author: item.author,
+        description: item.description,
+        track_count: item.track_count,
+        thumbnail: item.thumbnail,
+        owned: item.owned,
     }
 }
 
@@ -283,6 +450,16 @@ mod tests {
         assert_eq!(deduped.len(), 2);
         assert_eq!(deduped[0].title, "Song");
         assert_eq!(deduped[1].title, "Other");
+    }
+
+    #[test]
+    fn empty_results_have_no_groups() {
+        let results = SearchResults::default();
+        assert!(results.songs.is_empty());
+        assert!(results.albums.is_empty());
+        assert!(results.artists.is_empty());
+        assert!(results.playlists.is_empty());
+        assert!(results.continuation.is_none());
     }
 
     #[test]
