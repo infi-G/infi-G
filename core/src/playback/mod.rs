@@ -12,6 +12,9 @@
 //!   sample queue it drains.
 //! - [`engine`] — the thread that owns decoder and output, and answers
 //!   commands with [`PlayerEvent`]s.
+//! - [`queue`] — the play order: shuffle, repeat, next, and the 3-second
+//!   previous rule. Pure state, so it is testable without a network or a
+//!   sound card.
 //!
 //! Decoding is pure Rust (symphonia), so the core builds with no native
 //! toolchain. The LGPL FFmpeg shared build is vendored in `vendor/ffmpeg`
@@ -22,8 +25,10 @@ pub mod convert;
 pub mod decoder;
 pub mod engine;
 pub mod output;
+pub mod queue;
 
 pub use convert::{to_stereo, ChannelFormat, RateConverter};
 pub use decoder::DecodedStream;
 pub use engine::{Player, PlayerEvent, PlaybackState};
 pub use output::AudioOutput;
+pub use queue::{Advance, Previous, Queue, QueueItem, RepeatMode, PREVIOUS_WINDOW_MS};
