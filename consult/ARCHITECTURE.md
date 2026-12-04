@@ -211,13 +211,17 @@ Degradation rules already honoured:
 
 ## 9. Dependency and licence boundaries
 
-- Allowed: MIT / Apache-2.0 / ISC / BSD / Unlicense.
+- Allowed: MIT, Apache-2.0, ISC, BSD-2-Clause, BSD-3-Clause, Unlicense,
+  Unicode-3.0, Zlib, CDLA-Permissive-2.0.
+- MPL-2.0: unmodified dependencies only, with the full text and a notice in
+  `LICENSES/` (DECISION #1, 2026-12-04). Modifying or vendoring an MPL crate
+  needs a new DECISION.
 - LGPL: dynamic link only, with a notice (`LICENSES/`).
 - GPL/AGPL: study only, no code.
 - Current non-trivial dependencies: `innertube-rs` 0.12.0 (vendored, MIT, one
   local patch), `sqlx`, `tokio`, `serde`, `chrono`, `thiserror`, `tracing`,
-  `moka`, `reqwest`, `cpal` (Apache-2.0), `rubato` (MIT), `symphonia`
-  (**MPL-2.0** — issue #1).
+  `moka`, `reqwest`, `cpal` (Apache-2.0), `rubato` (MIT), `symphonia` 0.5.5
+  (**MPL-2.0**, approved unmodified; notice in `LICENSES/NOTICE`).
 - `vendor/ffmpeg` is a local, gitignored LGPL shared build; it is not linked
   yet (issues #1, #4).
 
@@ -244,7 +248,8 @@ Degradation rules already honoured:
 | 1 | Whole track spooled before playback | progressive spooling before M4 | #3 |
 | 2 | Format chain narrowed to MP4/AAC | an Opus-capable backend | #2, #4 |
 | 3 | No re-resolve on a 403 during playback | before M4 ships | #6 |
-| 4 | `symphonia` MPL-2.0 unconfirmed | before any public release | #1 |
+| 4 | ~~`symphonia` MPL-2.0 unconfirmed~~ — repaid: MPL approved for unmodified dependencies, notice shipped | — | #1 |
+| 8 | No automated licence check in CI | the first dependency added after 2026-12-04 (manual re-check) | — |
 | 5 | Output is F32-only | if a device reports an I16 mix format | — |
 | 6 | No UI/FFI layer, so nothing is verified end-to-end through Compose | M7 | — |
 | 7 | Android untestable (no SDK on the build machine) | M8 | E-002 |

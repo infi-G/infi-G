@@ -1,9 +1,19 @@
 # infi-G — Dependency & License Decisions
 
 Rule from the spec: check the license **before** adding a dependency.
-MIT / Apache-2.0 / ISC / BSD / Unlicense can be used and copied from.
-LGPL may be linked dynamically only, with a notice in `LICENSES/`.
-GPL / AGPL: study only, never copy code.
+
+Amended allow-list (owner's DECISION on issue #1, 2026-12-04):
+
+- Usable and copyable: MIT, Apache-2.0, ISC, BSD-2-Clause, BSD-3-Clause,
+  Unlicense, Unicode-3.0, Zlib, CDLA-Permissive-2.0.
+- MPL-2.0: **unmodified dependencies only** — full text and notice in
+  `LICENSES/`. Modifying or vendoring an MPL crate starts new MPL obligations
+  and needs a fresh DECISION.
+- LGPL: dynamic link only, with a notice.
+- GPL / AGPL: study only, never copy code.
+
+Every new registry crate added after 2026-12-04 has its declared licence
+checked against this list **in the same commit** that adds it.
 
 ---
 
@@ -13,7 +23,7 @@ GPL / AGPL: study only, never copy code.
 | --- | --- |
 | Project name | infi-G (spec codename: "Nanobeats") |
 | Licence | MIT |
-| Repo | `infi-G/infi-G` (private until the user says otherwise) |
+| Repo | `infi-G/infi-G` (public since 2026-12-04) |
 | Core language | Rust (stable, MSVC toolchain on Windows) |
 | UI | Compose Multiplatform (desktop + Android) |
 | Bridge plan | UniFFI for calls, local event channel for playback events |
@@ -31,7 +41,8 @@ GPL / AGPL: study only, never copy code.
 | `thiserror` | MIT/Apache-2.0 | error display |
 | `tracing` | MIT | structured logging for libraries |
 | `innertube-rs` 0.12.0 (**vendored**, `vendor/innertube-rs`) | MIT | spec pin; one local patch adds `.http1_only()` to its reqwest builder (E-005). License file kept in the vendor dir |
-| `symphonia` 0.5.4 | **MPL-2.0** | decode AAC/ALAC/FLAC/MP3/Vorbis/PCM from MP4, ADTS, Ogg, MKV, WAV. File-level copyleft only: used unmodified as a dependency, no code copied. See the licence note below |
+| `symphonia` 0.5.5 (lock) | **MPL-2.0**, approved unmodified | decode AAC/ALAC/FLAC/MP3/Vorbis/PCM from MP4, ADTS, Ogg, MKV, WAV. File-level copyleft: used unmodified, no code copied; notice + full text in `LICENSES/` |
+| `opus-decoder` =0.1.1 | MIT OR Apache-2.0 | pure-Rust Opus decoder for the WebM fallback (DECISION #4). Pinned; wrapped in-house |
 | `cpal` 0.15.3 | Apache-2.0 | output stream; WASAPI on Windows without hand-written COM |
 | `rubato` 0.15 | MIT | sample-rate conversion to the device mix rate (E-008) |
 
@@ -56,7 +67,7 @@ GPL / AGPL: study only, never copy code.
 | Decode engine for M1 | **symphonia (pure Rust)** | `ffmpeg-sys-next` runs bindgen at build time and needs libclang, which is not installed; a ~700 MB LLVM download is not worth blocking the player. Pure Rust also means no DLLs to ship, so the build works on a clean machine |
 | Audio output | **cpal 0.15 (WASAPI backend)** | MIT/Apache, plays through the Windows mixer in shared mode, and needs no unsafe COM code from us |
 | Stream input | **spool the track to a temp file, then decode from disk** | the MP4 demuxer needs the whole index before it can name a track, and each demuxer seek cost an HTTP round trip; spooling turns opening into one sequential pass and makes every later seek local (E-009) |
-| Container preference | **MP4/AAC only** (`FormatFilter.container = "mp4"`, `format = "mp4"`) | AAC is the one codec the current decoder definitely plays. Opus is available again once the FFmpeg backend lands |
+| Container preference | **MP4/AAC only, temporary** (`FormatFilter.container = "mp4"`, `format = "mp4"`) | AAC is the codec the decoder plays today. Approved as an explicit narrowing by the owner on 2026-12-04; expires **before M4 starts**, when the candidate-list fix (#2) and the Opus decoder (#4) land. See the container note below |
 
 ## Decided 2026-12-03
 
@@ -78,10 +89,34 @@ GPL / AGPL: study only, never copy code.
 
 ## Notes
 
+## Container note (issue #2, temporary)
+
+The MP4/AAC filter is an approved, temporary narrowing, not the design. It
+stays only until the format chain returns a candidate list (AAC first, Opus
+second) and an Opus decoder exists — both due before M4 starts. The debt row in
+`consult/STATE.md` carries that trigger.
+
+## Licence audit (2026-12-04)
+
+- **Method:** licences declared on crates.io, read per crate/version, for the
+  registry crates in `Cargo.lock` (417 packages, 14 of them `symphonia*`).
+- **Counts outside the original allow-list:** MPL-2.0 14, Unicode-3.0 21,
+  Zlib 3, CDLA-Permissive-2.0 1.
+- **Dual-licensed crates:** the MIT/Apache-2.0 option is elected (including
+  `r-efi`).
+- **MPL-2.0 crates:** `symphonia`, `symphonia-bundle-flac`,
+  `symphonia-bundle-mp3`, `symphonia-codec-aac`, `symphonia-codec-alac`,
+  `symphonia-codec-pcm`, `symphonia-codec-vorbis`, `symphonia-core`,
+  `symphonia-format-isomp4`, `symphonia-format-mkv`, `symphonia-format-ogg`,
+  `symphonia-format-riff`, `symphonia-metadata`, `symphonia-utils-xiph` — all
+  resolved at **0.5.5** by `Cargo.lock`, all used unmodified. `LICENSES/NOTICE`
+  lists each with its source URL.
+- No `symphonia*` crate is vendored and none appears in a `[patch]` section;
+  the only patch is `innertube-rs`.
+
+## Notes
+
 - FFmpeg must be dynamically linked (LGPL) and shipped with a notice; see
-  spec `27d. The LGPL Compliance Notice`.
-- `symphonia` is MPL-2.0, which the spec's allow-list does not name. It is not
-  GPL/AGPL, it is linked (not copied) unmodified, and MPL's file-level
-  copyleft does not reach our MIT code. **Flagged for the user to confirm**;
-  the LGPL FFmpeg backend is the alternative if MPL is unacceptable.
+  spec `27d. The LGPL Compliance Notice`. Nothing links FFmpeg today.
+- `LICENSES/` holds the full MPL-2.0 text and `NOTICE`.
 - No dependency is added without an entry in this file.

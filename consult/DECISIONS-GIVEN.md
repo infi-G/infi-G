@@ -3,17 +3,159 @@
 Every `DECISION` from the Senior Consultant, the commits that implemented it,
 and the acceptance-criteria checklist. Newest first.
 
-Format:
+---
 
-```text
-## #<issue> — <title>
-Decision: <the ruling, quoted or summarised in one sentence>
+## #1 — MPL-2.0 for `symphonia`, and the licence allow-list amendment
+
+Decision: MPL-2.0 is approved for **unmodified** dependencies only. Unicode-3.0,
+Zlib and CDLA-Permissive-2.0 join the allow-list. The MPL text and a notice live
+in a new root `LICENSES/`.
+
 Constraints / acceptance criteria:
-  1. ...
-Commits: <sha> <subject>
-Status: implemented | partially implemented (<reason>) | superseded by #<n>
-```
+
+1. `LICENSES/` contains the full MPL-2.0 text and a `NOTICE` file. ✅
+2. `NOTICE` lists the 14 MPL crates with versions from `Cargo.lock` and their
+   declared source URL. ✅ (all resolved at **0.5.5**, not 0.5.4 — noted)
+3. `docs/API_DECISIONS.md` carries the amended allow-list. ✅
+4. The "flagged for the user to confirm" note is replaced by the decision and
+   the audit record (method, date, counts, dual-licence election). ✅
+5. `consult/ARCHITECTURE.md` §9 and debt row 4, `consult/PROJECT.md` §4 and §9,
+   and `consult/STATE.md` match. ✅
+6. No `symphonia*` crate is vendored or patched. ✅ (the only `[patch]` is
+   `innertube-rs`)
+
+Commits: recorded in the session-5 trail (`docs/HANDOFF.md`).
+Status: implemented.
 
 ---
 
-_Nothing yet. Open consultations are issues #1–#6._
+## #2 — Temporary MP4/AAC-only narrowing of the format fallback
+
+Decision: approve option 1 as an explicit temporary narrowing, with a hard
+repayment trigger — before M4 starts, implement the candidate-list format chain
+(AAC first, Opus second) using the #4 Opus decoder. The narrowing may not go live
+without the chain fix.
+
+Constraints / acceptance criteria:
+
+1. A test proves the chain advances past a client that reports no AAC, while
+   403/404 still stop it. ⏳
+2. When every client lacks AAC, `ResolveChain::resolve` returns a Permanent
+   error whose message contains "no AAC format" and the track id. ⏳
+3. No existing test is edited or deleted except `missing_audio_format_is_permanent`
+   (any change stated in the commit message). ⏳
+4. `consult/STATE.md`, `consult/ARCHITECTURE.md` §7/§11 and `consult/PROJECT.md`
+   §7/§9 record the approval, its expiry and its repayment. ⏳
+5. `docs/API_DECISIONS.md` "Container preference" says temporary and links the
+   decision. ✅
+6. Gate passes; test count reported. ⏳
+
+Commits: pending.
+Status: in progress.
+
+---
+
+## #3 — Spool-then-play as the M1 playback path
+
+Decision: spool-then-play is approved for M1. Progressive spooling becomes
+milestone **M1.5**, which must be complete before M4 starts. #3 does not block
+calling M1 complete; M1 stays open until #6 is implemented and #2 signed off.
+
+Constraints / acceptance criteria:
+
+1. `consult/STATE.md` and `consult/ARCHITECTURE.md` §11 list debt items (first
+   note latency, uncancellable download, orphan spool files) with the trigger
+   "M1.5, before M4". ⏳
+2. `docs/BUILD-PLAN.md` gains M1.5 with the five exit criteria. ⏳
+3. The engine logs Load→Loaded milliseconds and bytes spooled at info, target
+   `playback`. ⏳
+4. A test asserts `Loading` is emitted before the download starts. ⏳
+5. `MAX_SPOOL_BYTES` stays 512 MiB. ⏳
+6. `consult/PROJECT.md` §7/§9 record #3 answered and that M1 completes when #2
+   and #6 close. ⏳
+
+Commits: pending.
+Status: in progress.
+
+---
+
+## #4 — Opus/WebM decode backend, no libclang
+
+Decision: do not link FFmpeg and do not require libclang. Keep Symphonia's
+Matroska demuxer and add `opus-decoder` pinned to `=0.1.1` behind an in-house
+wrapper, gated by the conformance test. If the gate fails, stop and file a new
+consultation.
+
+Constraints / acceptance criteria:
+
+1. `opus-decoder = "=0.1.1"` in workspace deps; licence and its own dependency
+   licences recorded in `docs/API_DECISIONS.md`, all within the amended list. ⏳
+2. No new build requirement (no LLVM, libclang or cmake). ⏳
+3. Synthetic fixture ≤ 200 KB generated with the `ffmpeg` CLI, decoded through
+   `DecodedStream::open` served by a local range server. ⏳
+4. Against `ffmpeg` at 48 kHz stereo f32: sample count within 20 ms after
+   pre-skip, RMS difference ≤ -60 dBFS. ⏳
+5. Seek to 90 s exact to the millisecond; first 80 ms matches the reference. ⏳
+6. Decode ≥ 10× realtime; measured number reported. ⏳
+7. One real YouTube Opus/WebM stream plays with correct duration. ⏳
+8. AAC path and all tests still pass; count reported. ⏳
+9. `ARCHITECTURE.md` §7 decoder row and §9 updated, FFmpeg entry kept. ⏳
+
+Commits: pending.
+Status: not started.
+
+---
+
+## #5 — Where the authoritative ARCHITECTURE.md and PROJECT.md live
+
+Decision: `consult/ARCHITECTURE.md` and `consult/PROJECT.md` are the only
+authoritative copies. `docs/` stays the session trail. No mirror anywhere. The
+bare names in `PLAYBOOK.md` map to paths.
+
+Constraints / acceptance criteria:
+
+1. `consult/README.md` states the only-copies rule and the path mapping. ✅
+2. `docs/HANDOFF.md`, root `README.md` and `AGENTS.md` each link
+   `consult/README.md` in one line. ✅
+3. `git ls-files` lists exactly two paths named ARCHITECTURE.md / PROJECT.md. ✅
+4. `consult/PLAYBOOK.md` unchanged. ✅
+5. `consult/STATE.md` no longer says the repo is private or that
+   ARCHITECTURE.md is missing. ✅
+6. `consult/README.md` carries the same-commit rule. ✅
+
+Commits: recorded in the session-5 trail.
+Status: implemented.
+
+---
+
+## #6 — Who owns the re-resolve when a stream URL is refused
+
+Decision: option 1 with two corrections. `Player::start` **requires** a
+`StreamRefresher`; the refresher returns only a fresh URL, and the engine owns
+resume — continuing the download at the next unwritten byte, never restarting,
+never a seek.
+
+Constraints / acceptance criteria:
+
+1. `Player::start` cannot compile without a refresher; `Command::Load` carries
+   `track_id` and `url`. ⏳
+2. A 403 on the first request refreshes once, completes, emits `Loaded`, no
+   `Failed`. ⏳
+3. A 403 after N bytes refreshes once and the next request asks for `bytes=N-`;
+   final spool byte-identical; same for 410. ⏳
+4. A fresh URL with a different total length restarts at byte 0 without an
+   extra refresh. ⏳
+5. Always-403 ⇒ exactly 2 refresher calls, then one `Failed` carrying a
+   Transient error. ⏳
+6. 404/429/500/503 ⇒ zero refresher calls, unchanged behaviour. ⏳
+7. A Permanent refresh error surfaces unchanged, no further calls. ⏳
+8. A refresher slower than 20 s ⇒ Transient `Failed`, and `Stop` still answers. ⏳
+9. Adapter test: dead cached URL replaced by the fresh one. ⏳
+10. `core/src/playback/` contains no `use crate::streaming`. ⏳
+11. Gate passes; test count reported relative to 67. ⏳
+12. Live `play` example still plays and seeks; a real expiry is recorded as
+    unverified. ⏳
+13. Documentation: invariant 11, §7 row and debt #3 wired, §4.2 note. ⏳
+
+Commits: pending.
+Status: not started.

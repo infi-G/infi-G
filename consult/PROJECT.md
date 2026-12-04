@@ -37,7 +37,7 @@ Working names: repository `infi-G/infi-G`, display name **Infi-G**, identifier
 
 | Constraint | Meaning |
 | --- | --- |
-| Licence | MIT project; MIT/Apache/ISC/BSD/Unlicense dependencies; LGPL only dynamically with a notice; GPL/AGPL study-only |
+| Licence | MIT project; MIT/Apache/ISC/BSD-2/BSD-3/Unlicense/Unicode-3.0/Zlib/CDLA-Permissive-2.0 dependencies; MPL-2.0 only unmodified with a notice; LGPL only dynamically with a notice; GPL/AGPL study-only |
 | Local-first | SQLite on disk, caches with explicit TTL, nothing leaves the machine except API calls the feature needs |
 | Guest mode | 100 % functional without login |
 | Platforms | Windows first, Android second (no Android SDK on the build machine today) |
@@ -102,7 +102,7 @@ Not done, and why M1 is not called complete:
 
 | Issue | Question | Blocking |
 | --- | --- | --- |
-| #1 | Is MPL-2.0 acceptable (symphonia)? | public release, licence file |
+| #1 | **Answered 2026-12-04:** MPL-2.0 approved for unmodified dependencies; allow-list extended; `LICENSES/` ships the text and notice | closed |
 | #2 | Approve or reverse the MP4/AAC narrowing | calling M1 done |
 | #3 | Is spool-then-play acceptable for M1? | calling M1 done |
 | #4 | Which Opus/WebM backend, and may the build need libclang? | format fallback |

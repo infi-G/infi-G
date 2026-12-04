@@ -1,0 +1,30 @@
+infi-G — third-party licence notice
+========================================
+
+Components whose licence is not MIT, and therefore need an entry here.
+Full licence texts live in this directory.
+
+MPL-2.0 components (used unmodified; no files were changed)
+------------------------------------------------------------
+
+The project does not modify these crates. Under MPL-2.0 §3.2 the source of
+each component is available from the URL below, at the listed version.
+
+- symphonia 0.5.5 (MPL-2.0) — https://github.com/pdeljanov/Symphonia
+- symphonia-bundle-flac 0.5.5 (MPL-2.0) — https://github.com/pdeljanov/Symphonia
+- symphonia-bundle-mp3 0.5.5 (MPL-2.0) — https://github.com/pdeljanov/Symphonia
+- symphonia-codec-aac 0.5.5 (MPL-2.0) — https://github.com/pdeljanov/Symphonia
+- symphonia-codec-alac 0.5.5 (MPL-2.0) — https://github.com/pdeljanov/Symphonia
+- symphonia-codec-pcm 0.5.5 (MPL-2.0) — https://github.com/pdeljanov/Symphonia
+- symphonia-codec-vorbis 0.5.5 (MPL-2.0) — https://github.com/pdeljanov/Symphonia
+- symphonia-core 0.5.5 (MPL-2.0) — https://github.com/pdeljanov/Symphonia
+- symphonia-format-isomp4 0.5.5 (MPL-2.0) — https://github.com/pdeljanov/Symphonia
+- symphonia-format-mkv 0.5.5 (MPL-2.0) — https://github.com/pdeljanov/Symphonia
+- symphonia-format-ogg 0.5.5 (MPL-2.0) — https://github.com/pdeljanov/Symphonia
+- symphonia-format-riff 0.5.5 (MPL-2.0) — https://github.com/pdeljanov/Symphonia
+- symphonia-metadata 0.5.5 (MPL-2.0) — https://github.com/pdeljanov/Symphonia
+- symphonia-utils-xiph 0.5.5 (MPL-2.0) — https://github.com/pdeljanov/Symphonia
+
+MPL-2.0 text: see LICENSES/MPL-2.0.txt
+
+Questions about this notice: https://github.com/infi-G/infi-G/issues

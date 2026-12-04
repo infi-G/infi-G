@@ -102,7 +102,7 @@ Examples: `resolve` (URL only), `play` (live playback + optional seek), `probe`
 1. Tracks are fully spooled before the first note (progressive spooling).
 2. Format chain narrowed to MP4/AAC (FFmpeg backend or an Opus decoder).
 3. No re-resolve on a 403 during playback (Q6).
-4. `ARCHITECTURE.md` does not exist; the fallback chain has no single source of
-   truth in the repo (Q5).
+4. ~~`ARCHITECTURE.md` does not exist~~ — **repaid**: `consult/ARCHITECTURE.md`
+   and `consult/PROJECT.md` are the only authoritative copies (DECISION #5).
 5. Output is F32-only; devices that expose I16 mix formats are rejected with a
    clear error.

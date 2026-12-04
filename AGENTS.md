@@ -10,6 +10,7 @@ infi-G: Rust core + Compose Multiplatform, MIT-licensed dependencies only.
 | `docs/BUILD-PLAN.md` | Milestones M0–M8 and the spec section each maps to. |
 | `docs/ERRORS.md` | Every real error and its fix. Append before moving on. |
 | `docs/API_DECISIONS.md` | Dependency + licence decisions. Add an entry before adding a dependency. |
+| `consult/README.md` | Senior Consultant channel: the mandate, the authoritative `ARCHITECTURE.md` / `PROJECT.md`, the state snapshot and the decisions given. |
 
 Workflow per feature: research (design-inspiration + Exa + GitHub + Context7),
 spec, implement, verify, commit. Verification gate for core:

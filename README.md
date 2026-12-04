@@ -3,8 +3,8 @@
 A free, open-source music player for Windows and Android. Rust core +
 Compose Multiplatform UI. MIT licensed, no accounts required.
 
-**Status:** early. Core skeleton only (storage, errors, quality tiers, logs).
-No playback yet.
+**Status:** early. Core has resolve, Windows playback, queue and search; no UI
+shell yet. Review channel: [`consult/README.md`](consult/README.md).
 
 ## Layout
 
@@ -30,3 +30,6 @@ cargo test
 - `docs/BUILD-PLAN.md` — milestones M0–M8.
 - `docs/ERRORS.md` — errors and their fixes.
 - `docs/API_DECISIONS.md` — dependencies and licences.
+- `consult/README.md` — Senior Consultant channel: authoritative architecture,
+  project definition, state, and the decisions given.
+- `LICENSES/` — third-party notices.

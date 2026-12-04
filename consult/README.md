@@ -1,5 +1,26 @@
 # consult/ — the implementer ↔ Senior Consultant channel
 
+## File names in `PLAYBOOK.md`
+
+The mandate refers to documents by bare name. In this repository they mean:
+
+| Bare name in the mandate | Actual path |
+| --- | --- |
+| `ARCHITECTURE.md` | `consult/ARCHITECTURE.md` |
+| `PROJECT.md` | `consult/PROJECT.md` |
+| `HANDOFF.md` | `docs/HANDOFF.md` |
+
+`consult/ARCHITECTURE.md` and `consult/PROJECT.md` are the **only**
+authoritative copies. No mirror of either exists anywhere in the repository, and
+none may be created: two copies drift, and the stale one gets obeyed
+(DECISION on issue #5, 2026-12-04).
+
+**Same-commit rule.** A commit that changes anything described in
+`ARCHITECTURE.md` §3 (module map), §7 (fallback chains) or §8 (invariants), or
+that implements a DECISION touching them, must update
+`consult/ARCHITECTURE.md` in the same commit. After the DECISION is recorded,
+this document is the standing truth.
+
 The repository is **public**, so the Consultant can read this folder and the
 code directly. `docs/` stays the implementer's per-session trail; this folder is
 what the Consultant reviews and what carries the authoritative documents.
@@ -22,22 +43,25 @@ what the Consultant reviews and what carries the authoritative documents.
 
 Anything needing a decision is filed as an issue labelled `consultation-needed`.
 The Consultant answers **in the issue** with a `DECISION:` block; the implementer
-implements it exactly as written, then closes the issue listing the commits and
-each acceptance criterion.
+implements it exactly as written, records it in `DECISIONS-GIVEN.md` with its
+commits, and closes the issue listing each acceptance criterion.
 
-Open at session 3:
+Open at session 5:
 
 | Issue | Question |
 | --- | --- |
-| [#1](../../issues/1) | `symphonia` is MPL-2.0; the licence allow-list does not name MPL |
-| [#2](../../issues/2) | MP4/AAC-only resolution narrows the format fallback |
-| [#3](../../issues/3) | Spooling the whole track before the first note |
-| [#4](../../issues/4) | Which Opus/WebM backend, and may the build require libclang |
-| [#5](../../issues/5) | Where the authoritative `ARCHITECTURE.md` / `PROJECT.md` live |
-| [#6](../../issues/6) | Who owns the 403-during-playback re-resolve |
+| [#7](../../issues/7) | `ResolveChain::resolve` reports "all sources failed" as Permanent even when every source failed transiently |
 
-No decision is answered in Markdown files. The files below are context for the
-issues, not a substitute for them.
+Answered (ruling recorded in `DECISIONS-GIVEN.md`):
+
+| Issue | Ruling |
+| --- | --- |
+| #1 | MPL-2.0 approved for unmodified dependencies; allow-list amended |
+| #2 | MP4/AAC narrowing approved as temporary, repay before M4 |
+| #3 | Spool-then-play approved for M1; progressive spooling is M1.5 |
+| #4 | Pure-Rust Opus via `opus-decoder` 0.1.1; no FFmpeg, no libclang |
+| #5 | `consult/` holds the only authoritative architecture and project docs |
+| #6 | Refresher is mandatory and returns only a URL; the engine owns resume |
 
 ## What is in this folder
 
@@ -56,6 +80,7 @@ issues, not a substitute for them.
 - `docs/BUILD-PLAN.md` — milestones and the verification gate.
 - `docs/ERRORS.md` — every real failure, cause, fix, and the lesson.
 - `docs/API_DECISIONS.md` — dependency and licence decisions.
+- `LICENSES/` — full texts and `NOTICE` for every non-MIT component.
 - Commits are conventional (`feat:`, `fix:`, `docs:`, …) and list every task
   bundled into them.
 - The verification gate is `cargo check --all-targets`, `cargo test`,
