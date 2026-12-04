@@ -20,10 +20,14 @@ pub mod streaming;
 mod test_support;
 
 pub use error::{with_retry, AppError, AuthAction, ErrorSource};
-pub use playback::{ChannelFormat, DecodedStream, PlaybackState, Player, PlayerEvent};
+pub use playback::{
+    Advance, ChannelFormat, DecodedStream, PlaybackState, Player, PlayerEvent, Previous, Queue,
+    QueueItem, RepeatMode,
+};
 pub use quality::{AnimationLevel, ImageQuality, QualityConfig, QualityTier};
 pub use streaming::{
-    CachedStream, Client, ResolveChain, StreamCache, StreamSource, StreamUrl,
+    CachedStream, Client, MusicSearch, ResolveChain, SearchHit, SearchPage, StreamCache,
+    StreamSource, StreamUrl,
 };
 
 
