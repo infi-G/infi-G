@@ -1,0 +1,105 @@
+# INFI-G — State Snapshot for the Senior Consultant
+
+Snapshot: 2026-12-03, end of session 3.
+Repo: `infi-G/infi-G` (private), branch `main`, MIT, no GPL/AGPL code.
+Trail: `docs/HANDOFF.md` (sessions, newest first), `docs/BUILD-PLAN.md`
+(milestones), `docs/ERRORS.md` (every real failure + fix), `docs/API_DECISIONS.md`
+(dependency/licence/architecture decisions).
+
+## What the product is
+
+A free, open-source music player: Windows first, Android second. Rust core +
+Compose Multiplatform UI. Guest mode must be fully functional; login only adds
+features (playlist import, scrobbling, private playlists).
+
+## Position
+
+| Milestone | Status |
+| --- | --- |
+| M0 workspace + core skeleton | complete, verified |
+| M1 streaming resolve + Windows playback | **nearly complete** (open items below) |
+| M2 search | not started |
+| M3 home feed | not started |
+| M4 library/playlists/queue | not started (queue design unblocked by the engine now emitting `Ended`) |
+| M5 lyrics/metadata | not started |
+| M6 downloads/scrobble/settings | not started (FFmpeg CLI already installed for transcode) |
+| M7 Compose desktop shell | not started |
+| M8 Android | not started — **no Android SDK on this machine** (`ANDROID_HOME` empty) |
+
+## What exists in code
+
+| Path | Contents |
+| --- | --- |
+| `core/src/error.rs` | four-way classification (transient / permanent / auth / not-found), `with_retry` retries only transient |
+| `core/src/quality.rs` | four quality tiers, overrides, `detect_tier(ram_gb, cores, has_gpu)` |
+| `core/src/logging.rs` | rotating logs, `errors.log` mirror, crash dumps, panic hook |
+| `core/src/db/` + `migrations/0001_initial.sql` | dual SQLite pools (1 writer, N readers), full schema incl. FTS5 |
+| `core/src/streaming/cache.rs` | `stream_cache`, 4 h TTL, expired = miss, `invalidate`, `prune_expired` |
+| `core/src/streaming/resolve.rs` | `Client::CHAIN`, `StreamSource` trait, `ResolveChain` (cache → WEB_REMIX → ANDROID_VR → yt-dlp), `refresh` for 403 |
+| `core/src/streaming/innertube.rs` | both InnerTube clients on one session, per-request client identity, MP4/AAC filter |
+| `core/src/playback/decoder.rs` | spools a resolved URL to a temp file via sequential ranged requests, decodes with symphonia |
+| `core/src/playback/convert.rs` | channel folding + rubato resampler to the device rate |
+| `core/src/playback/output.rs` | cpal/WASAPI stream, 2 s queue, pause via `set_active`, frames-played clock, volume |
+| `core/src/playback/engine.rs` | `Player` handle + engine thread: commands in, events out, exact seeks, 250 ms progress |
+
+Examples: `resolve` (URL only), `play` (live playback + optional seek), `probe`
+(session error chain).
+
+## Verified this session (numbers, not adjectives)
+
+- `cargo check --all-targets` clean; `cargo test` **42/42**; `cargo clippy
+  --all-targets -- -D warnings` clean.
+- Live resolve of `dQw4w9WgXcQ` via `web_remix`; range request answers
+  `206 Partial Content`.
+- Live playback: `loaded: 213.1 s at 48000 Hz, 2 ch`; position 1.0 → 10.0 s over
+  ~11 s wall clock.
+- Live seek: `seek -> 90.0 s` lands exactly, playback continues in time.
+- Decode throughput 81× realtime; seek 0 ms (local spool).
+- Output clock 1.00–1.01× realtime; resampler unit test: 400 ms of 44.1 kHz →
+  ~19 200 frames at 48 kHz.
+
+## Not verified (say so, do not imply otherwise)
+
+- **No human has heard the output.** The evidence is the frames-played clock and
+  the absence of stream errors; the audio device exists (48 kHz, 2 ch).
+- No UI exists yet, so nothing is verified through Compose or UniFFI.
+- Nothing Android-related has been built (no SDK).
+- yt-dlp fallback source is not implemented; only two InnerTube clients are.
+- A 403 mid-playback is classified, but nothing calls `ResolveChain::refresh`
+  yet — the engine reports the failure and stops (see Q6).
+
+## Decisions already taken (details in `docs/API_DECISIONS.md`)
+
+1. Windows first; Android after the desktop player works.
+2. Naming: display `Infi-G`, identifier `infi-G` (crate, `infi-g.log`).
+3. Streaming resolver: `innertube-rs` 0.12.0, vendored, one local patch
+   (`.http1_only()`) because YouTube resets HTTP/2 from non-browser clients.
+4. Decode: **symphonia** (pure Rust) now; FFmpeg LGPL shared build vendored in
+   gitignored `vendor/ffmpeg` for a later backend. **MPL-2.0 licence question
+   is open — Q1.**
+5. Output: **cpal 0.15** (WASAPI shared mode), resampling done in-house.
+6. Stream input: **spool to temp file, decode from disk** (demuxer needs the
+   index; network seeks were ~200 ms each).
+7. Format preference: **MP4/AAC only** — this narrows the format fallback, so
+   it is escalated in **Q2**.
+
+## Fallback chains as they exist today
+
+- **Resolve** (implemented): cache hit → `WEB_REMIX` → `ANDROID_VR` → `yt-dlp`
+  (declared, not implemented). Transient failures advance, permanent ones stop.
+- **Playback** (implemented, no chain yet): the engine has one path — spool,
+  decode, output. There is no fallback if the decoder rejects a format; it
+  reports a permanent error. Q2/Q4 decide whether that is acceptable.
+- **Lyrics / metadata / home** (not implemented; chains described only in the
+  project notes): YTM → lrc.red → Unison → LRCLIB → lrcmux → plain, and
+  Deezer → iTunes → MusicBrainz → CAA.
+
+## Debt register (repayment trigger in brackets)
+
+1. Tracks are fully spooled before the first note (progressive spooling).
+2. Format chain narrowed to MP4/AAC (FFmpeg backend or an Opus decoder).
+3. No re-resolve on a 403 during playback (Q6).
+4. `ARCHITECTURE.md` does not exist; the fallback chain has no single source of
+   truth in the repo (Q5).
+5. Output is F32-only; devices that expose I16 mix formats are rejected with a
+   clear error.
