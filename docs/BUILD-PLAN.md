@@ -24,13 +24,15 @@ Done when: `cargo check`, `cargo test`, `cargo clippy -D warnings` pass.
 
 ### M1 — Streaming resolve + Windows playback (in progress)
 
-- `innertube-rs` client chain: `WEB_REMIX` → `ANDROID_VR`. *(chain + cache
-  done; concrete network clients still to wire)*
+- `innertube-rs` client chain: `WEB_REMIX` → `ANDROID_VR`. ✅
 - `stream_cache` read/write with TTL; 403 mid-playback re-resolve. ✅
-- Audio engine on Windows (decision recorded in `API_DECISIONS.md`).
-- Position/duration events to the UI.
+- Audio engine on Windows: symphonia decode + cpal/WASAPI output, spooled
+  stream input, resampling to the device rate. ✅
+- Position/duration events (`PlayerEvent`), seek, pause, volume. ✅
 - Error paths: geo-block, removed track, network drop, expired URL. ✅
-  (classification done in `streaming::resolve`)
+- Still open in M1: yt-dlp fallback source; re-resolve on a 403 *during*
+  playback (the engine reports the failure, nothing calls `refresh` yet);
+  progressive spooling so playback does not wait for the whole file.
 
 Spec: `1 Streaming Playback`, `10 Final Summary`.
 

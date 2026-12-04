@@ -13,6 +13,66 @@ Related docs:
 
 ---
 
+## 2026-12-03 — Session 3: Windows playback engine (M1, part 2)
+
+### Built
+
+- `core/src/playback/decoder.rs` — `DecodedStream`: spools a resolved URL to a
+  temp file with sequential ranged requests (reopening whenever the CDN ends a
+  body, until the `Content-Range` total is reached), then demuxes/decodes it
+  with symphonia. Temp file deletes itself on drop. Public
+  `sample_rate` / `channels` / `duration_ms` / `spooled_bytes`.
+- `core/src/playback/convert.rs` — `ChannelFormat` + `to_stereo` (mono, stereo,
+  surround → front pair) and `RateConverter` (rubato FFT resampler, bypassed
+  when the rates match).
+- `core/src/playback/output.rs` — `AudioOutput`: cpal/WASAPI shared-mode
+  stream, 2 s sample queue, `set_active` for pause without stopping the
+  stream, atomic frames-played counter, volume. F32-only, documented.
+- `core/src/playback/engine.rs` — `Player` handle + engine thread: `Command`
+  (load/play/pause/seek/stop/volume) in, `PlayerEvent`
+  (loaded/state/progress/ended/failed) out, `PlaybackState` and a
+  lock-free `Shared` block (state, position, duration, rate). 20 ms pump,
+  250 ms progress ticks, 2 s buffer, exact seeks (buffer cleared while the
+  output is silenced, then the decoder seeks).
+- `core/src/streaming/innertube.rs` — both clients now request **MP4/AAC**
+  (`container = "mp4"`, `format = "mp4"`): Opus resolves fine but the current
+  decoder cannot play it.
+- `core/examples/play.rs` — live smoke test: resolve → play → optional seek.
+
+### Verified
+
+- `cargo check --all-targets`, `cargo test` **42/42**, `cargo clippy
+  --all-targets -- -D warnings` clean.
+- **Live:** `cargo run --example play -- dQw4w9WgXcQ 14` → `loaded: 213.1 s at
+  48000 Hz, 2 ch`, position advancing in realtime 1.0 → 10.0 s.
+- **Live seek:** `... -- dQw4w9WgXcQ 12 90000` → `seek -> 90.0 s`, position
+  resumes at 90.0 s and keeps time. Local decode is 81× realtime, seek 0 ms.
+- Output clock measured at 1.00–1.01× realtime; resampler test converts 400 ms
+  of 44.1 kHz to ~19 200 frames.
+- Three real bugs found and fixed in the process: `ERRORS.md` E-007 (FFmpeg
+  needs libclang → symphonia), E-008 (cpal does not let Windows resample),
+  E-009 (CDN truncates bodies, demuxer seeks cost a round trip → spool).
+
+### Decisions
+
+- Decode with **symphonia** now; the LGPL FFmpeg shared build sits in
+  gitignored `vendor/ffmpeg` for the Opus/WebM backend and M6 transcoding
+  (`API_DECISIONS.md` session 3 table). **symphonia is MPL-2.0 — flagged for
+  the user to confirm**, since the spec's allow-list does not name MPL.
+- Audio output is **cpal 0.15** (WASAPI shared mode), not hand-written COM.
+- Tracks are **spooled then decoded from disk**, not streamed randomly: the
+  demuxer needs the index and network seeks are ~200 ms each.
+
+### Next
+
+1. Queue state machine (shuffle, prev 3 s rule, `Ended` → scrobble) on top of
+   `PlayerEvent::Ended`.
+2. Progressive spooling (play while downloading) so the first note does not
+   wait for the whole file.
+3. yt-dlp fallback source, then M2 search.
+
+---
+
 ## 2026-12-03 — Session 2: stream resolve chain + URL cache (M1, part 1)
 
 ### Built

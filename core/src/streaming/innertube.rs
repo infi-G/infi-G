@@ -24,6 +24,9 @@ use crate::streaming::resolve::{geo_blocked, unavailable, BoxFuture, Client, Str
 /// InnerTube alias whose context is YouTube Music (`WEB_REMIX`).
 const YTMUSIC_ALIAS: &str = "YTMUSIC";
 
+/// Container the decoder can actually play today: MP4 carrying AAC.
+const AUDIO_CONTAINER: &str = "mp4";
+
 /// One client identity on a shared session.
 pub struct InnertubeSource {
     client: Client,
@@ -74,13 +77,18 @@ impl InnertubeSource {
         }
     }
 
-    /// Audio-only, highest quality. No container preference: Opus and AAC both
-    /// play, and forcing one needlessly narrows the format list.
+    /// Audio-only, highest quality, MP4/AAC.
+    ///
+    /// The decode engine is pure Rust (symphonia) and has no Opus codec, so an
+    /// `audio/webm` URL would resolve fine and then fail to decode. AAC in MP4
+    /// (itag 140/139/141) is served for every YouTube Music track. Opus
+    /// becomes selectable again when the FFmpeg backend lands — see
+    /// `docs/ERRORS.md` E-008 and `docs/API_DECISIONS.md` AD-12.
     fn filter() -> FormatFilter {
         FormatFilter {
             format_type: FormatType::AudioOnly,
             quality: QualityPreference::Highest,
-            container: None,
+            container: Some(AUDIO_CONTAINER.to_owned()),
         }
     }
 }
@@ -105,7 +113,9 @@ impl StreamSource for InnertubeSource {
                         itag: None,
                         quality: None,
                         format_type: Some(FormatType::AudioOnly),
-                        format: None,
+                        // `choose_format` compares this against the mime
+                        // type, so this keeps the fallback on AAC too.
+                        format: Some(AUDIO_CONTAINER.to_owned()),
                         codec: None,
                         language: None,
                     };

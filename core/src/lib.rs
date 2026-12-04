@@ -12,6 +12,7 @@
 pub mod db;
 pub mod error;
 pub mod logging;
+pub mod playback;
 pub mod quality;
 pub mod streaming;
 
@@ -19,6 +20,7 @@ pub mod streaming;
 mod test_support;
 
 pub use error::{with_retry, AppError, AuthAction, ErrorSource};
+pub use playback::{ChannelFormat, DecodedStream, PlaybackState, Player, PlayerEvent};
 pub use quality::{AnimationLevel, ImageQuality, QualityConfig, QualityTier};
 pub use streaming::{
     CachedStream, Client, ResolveChain, StreamCache, StreamSource, StreamUrl,

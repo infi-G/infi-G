@@ -1,0 +1,669 @@
+//! The playback thread.
+//!
+//! Spec: `1 Streaming Playback` → "Playback pipeline",
+//! `10 Final Summary` → position/duration events, seeking.
+//!
+//! [`Player`] is the only handle the UI needs. It owns two channels: commands
+//! in, events out, plus a small block of atomics the UI can read without
+//! waiting (position, duration, state). Every blocking or `!Send` thing — the
+//! HTTP source, the decoder, the `cpal` stream — lives on the engine thread.
+//!
+//! ```text
+//! UI ── Command ──▶ engine ──▶ decoder ──▶ RateConverter ──▶ AudioOutput
+//! UI ◀─ PlayerEvent ── engine                          ◀── frames played
+//! ```
+
+use std::sync::atomic::{AtomicU32, AtomicU64, AtomicU8, Ordering};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::sync::Arc;
+use std::thread;
+use std::time::{Duration, Instant};
+
+use crate::error::{AppError, ErrorSource};
+use crate::playback::convert::{to_stereo, ChannelFormat, RateConverter};
+use crate::playback::decoder::DecodedStream;
+use crate::playback::output::AudioOutput;
+
+/// How long the engine waits for a command before topping the buffer up.
+const TICK: Duration = Duration::from_millis(20);
+
+/// How often the UI hears about the position.
+const PROGRESS_EVERY: Duration = Duration::from_millis(250);
+
+/// Packets decoded per tick before yielding to commands.
+const PACKETS_PER_TICK: usize = 64;
+
+/// A request from the UI. Sending is non-blocking: loading a track never
+/// stalls the frame that starts it.
+#[derive(Debug)]
+pub enum Command {
+    /// Replace the current stream with a resolved URL. Opens paused.
+    Load { url: String },
+    Play,
+    Pause,
+    Seek { position_ms: u64 },
+    Stop,
+    SetVolume { volume: f32 },
+}
+
+/// What the UI learns from the engine.
+#[derive(Debug, Clone)]
+pub enum PlayerEvent {
+    /// The stream opened: show the duration and the progress bar.
+    Loaded {
+        duration_ms: u64,
+        sample_rate: u32,
+        channels: u16,
+    },
+    /// Playing / paused / ended / failed.
+    State(PlaybackState),
+    /// Position tick, every 250 ms while a track is loaded.
+    Progress {
+        position_ms: u64,
+        duration_ms: u64,
+    },
+    /// The track played to its end: advance the queue here.
+    Ended,
+    /// Playback stopped. Carries the classified error for the UI's banner.
+    Failed(AppError),
+}
+
+/// Playback state, readable from any thread.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PlaybackState {
+    Idle,
+    Loading,
+    Playing,
+    Paused,
+    Ended,
+    Failed,
+}
+
+impl PlaybackState {
+    const fn code(self) -> u8 {
+        match self {
+            PlaybackState::Idle => 0,
+            PlaybackState::Loading => 1,
+            PlaybackState::Playing => 2,
+            PlaybackState::Paused => 3,
+            PlaybackState::Ended => 4,
+            PlaybackState::Failed => 5,
+        }
+    }
+
+    const fn from_code(code: u8) -> Self {
+        match code {
+            1 => PlaybackState::Loading,
+            2 => PlaybackState::Playing,
+            3 => PlaybackState::Paused,
+            4 => PlaybackState::Ended,
+            5 => PlaybackState::Failed,
+            _ => PlaybackState::Idle,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            PlaybackState::Idle => "idle",
+            PlaybackState::Loading => "loading",
+            PlaybackState::Playing => "playing",
+            PlaybackState::Paused => "paused",
+            PlaybackState::Ended => "ended",
+            PlaybackState::Failed => "failed",
+        }
+    }
+}
+
+/// The UI handle for playback.
+pub struct Player {
+    commands: Sender<Command>,
+    events: Receiver<PlayerEvent>,
+    shared: Arc<Shared>,
+}
+
+impl Player {
+    /// Spawn the engine thread. Nothing is playing until [`Player::load`].
+    pub fn start() -> Result<Self, AppError> {
+        let (command_tx, command_rx) = mpsc::channel();
+        let (event_tx, event_rx) = mpsc::channel();
+        let shared = Arc::new(Shared::new());
+
+        let engine_shared = Arc::clone(&shared);
+
+        // The `cpal` stream is deliberately `!Send`, so the engine is built
+        // *inside* the thread that owns it.
+        thread::Builder::new()
+            .name("audio-engine".to_owned())
+            .spawn(move || {
+                let engine = Engine {
+                    commands: command_rx,
+                    events: event_tx,
+                    shared: engine_shared,
+                    stream: None,
+                    volume: 1.0,
+                    last_progress: Instant::now(),
+                };
+
+                engine.run();
+            })
+            .map_err(|error| {
+                AppError::permanent(
+                    ErrorSource::Playback,
+                    format!("cannot start the audio engine: {error}"),
+                    None,
+                )
+            })?;
+
+        Ok(Self {
+            commands: command_tx,
+            events: event_rx,
+            shared,
+        })
+    }
+
+    /// Resolve-to-playback boundary: hand the engine a resolved URL. The
+    /// `Loaded` event follows when the stream is open.
+    pub fn load(&self, url: impl Into<String>) {
+        self.send(Command::Load { url: url.into() });
+    }
+
+    pub fn play(&self) {
+        self.send(Command::Play);
+    }
+
+    pub fn pause(&self) {
+        self.send(Command::Pause);
+    }
+
+    pub fn seek(&self, position_ms: u64) {
+        self.send(Command::Seek { position_ms });
+    }
+
+    pub fn stop(&self) {
+        self.send(Command::Stop);
+    }
+
+    pub fn set_volume(&self, volume: f32) {
+        self.send(Command::SetVolume { volume });
+    }
+
+    pub fn state(&self) -> PlaybackState {
+        self.shared.state()
+    }
+
+    pub fn position_ms(&self) -> u64 {
+        self.shared.position_ms()
+    }
+
+    pub fn duration_ms(&self) -> u64 {
+        self.shared.duration_ms.load(Ordering::Relaxed)
+    }
+
+    /// Non-blocking event poll, for the UI's frame loop.
+    pub fn poll(&self) -> Option<PlayerEvent> {
+        self.events.try_recv().ok()
+    }
+
+    /// Blocking receiver, for tests and background consumers.
+    pub fn events(&self) -> &Receiver<PlayerEvent> {
+        &self.events
+    }
+
+    fn send(&self, command: Command) {
+        if self.commands.send(command).is_err() {
+            tracing::warn!(
+                target: "playback",
+                "the audio engine is gone; command dropped"
+            );
+        }
+    }
+}
+
+/// Atomics the UI reads and the engine writes.
+struct Shared {
+    state: AtomicU8,
+    position_frames: AtomicU64,
+    duration_ms: AtomicU64,
+    sample_rate: AtomicU32,
+}
+
+impl Shared {
+    fn new() -> Self {
+        Self {
+            state: AtomicU8::new(PlaybackState::Idle.code()),
+            position_frames: AtomicU64::new(0),
+            duration_ms: AtomicU64::new(0),
+            sample_rate: AtomicU32::new(48_000),
+        }
+    }
+
+    fn state(&self) -> PlaybackState {
+        PlaybackState::from_code(self.state.load(Ordering::Relaxed))
+    }
+
+    fn set_state(&self, state: PlaybackState) {
+        self.state.store(state.code(), Ordering::Relaxed);
+    }
+
+    fn position_ms(&self) -> u64 {
+        let rate = u64::from(self.sample_rate.load(Ordering::Relaxed));
+        if rate == 0 {
+            return 0;
+        }
+        self.position_frames
+            .load(Ordering::Relaxed)
+            .saturating_mul(1000)
+            / rate
+    }
+}
+
+/// One open track: decoder, output and the state in between.
+struct OpenStream {
+    decoded: DecodedStream,
+    output: AudioOutput,
+    converter: RateConverter,
+    /// Converted samples the output queue has not accepted yet.
+    pending: Vec<f32>,
+    paused: bool,
+    /// Frames to drop after a seek, at the source rate, so the position is
+    /// exact even though the demuxer seeks to the start of a packet.
+    skip_source_frames: usize,
+    eof: bool,
+    /// Frames before this stream's first sample (0, or the seek target).
+    base_frames: u64,
+}
+
+struct Engine {
+    commands: Receiver<Command>,
+    events: Sender<PlayerEvent>,
+    shared: Arc<Shared>,
+    stream: Option<OpenStream>,
+    volume: f32,
+    last_progress: Instant,
+}
+
+impl Engine {
+    fn run(mut self) {
+        loop {
+            match self.commands.recv_timeout(TICK) {
+                Ok(command) => self.handle(command),
+                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => break,
+            }
+
+            self.maintain();
+        }
+
+        self.close();
+    }
+
+    fn handle(&mut self, command: Command) {
+        match command {
+            Command::Load { url } => self.load(&url),
+            Command::Play => self.set_paused(false),
+            Command::Pause => self.set_paused(true),
+            Command::Seek { position_ms } => self.seek(position_ms),
+            Command::Stop => self.stop(),
+            Command::SetVolume { volume } => {
+                self.volume = volume.clamp(0.0, 1.0);
+                if let Some(stream) = &self.stream {
+                    stream.output.set_volume(self.volume);
+                }
+            }
+        }
+    }
+
+    fn load(&mut self, url: &str) {
+        self.close();
+
+        self.shared.set_state(PlaybackState::Loading);
+        self.emit(PlayerEvent::State(PlaybackState::Loading));
+
+        let opened = DecodedStream::open(url)
+            .and_then(|decoded| AudioOutput::open().map(|output| (decoded, output)));
+
+        let (decoded, output) = match opened {
+            Ok(pair) => pair,
+            Err(error) => {
+                self.fail(error);
+                return;
+            }
+        };
+
+        let converter = match RateConverter::new(decoded.sample_rate, output.sample_rate()) {
+            Ok(converter) => converter,
+            Err(error) => {
+                self.fail(error);
+                return;
+            }
+        };
+
+        output.set_volume(self.volume);
+        output.set_active(false);
+
+        let duration_ms = decoded.duration_ms;
+
+        self.shared
+            .sample_rate
+            .store(output.sample_rate(), Ordering::Relaxed);
+        self.shared
+            .duration_ms
+            .store(duration_ms, Ordering::Relaxed);
+        self.shared
+            .position_frames
+            .store(0, Ordering::Relaxed);
+
+        self.emit(PlayerEvent::Loaded {
+            duration_ms,
+            sample_rate: output.sample_rate(),
+            channels: output.channels(),
+        });
+
+        self.stream = Some(OpenStream {
+            decoded,
+            output,
+            converter,
+            pending: Vec::new(),
+            paused: true,
+            skip_source_frames: 0,
+            eof: false,
+            base_frames: 0,
+        });
+
+        self.shared.set_state(PlaybackState::Paused);
+        self.emit(PlayerEvent::State(PlaybackState::Paused));
+    }
+
+    fn set_paused(&mut self, paused: bool) {
+        let state = {
+            let Some(stream) = self.stream.as_mut() else {
+                return;
+            };
+
+            if stream.paused == paused {
+                return;
+            }
+
+            stream.paused = paused;
+            stream.output.set_active(!paused);
+
+            if paused {
+                PlaybackState::Paused
+            } else {
+                PlaybackState::Playing
+            }
+        };
+
+        self.shared.set_state(state);
+        self.emit(PlayerEvent::State(state));
+        self.emit(PlayerEvent::Progress {
+            position_ms: self.shared.position_ms(),
+            duration_ms: self.shared.duration_ms.load(Ordering::Relaxed),
+        });
+    }
+
+    fn seek(&mut self, position_ms: u64) {
+        let duration = self.shared.duration_ms.load(Ordering::Relaxed);
+        let target = if duration > 0 {
+            position_ms.min(duration)
+        } else {
+            position_ms
+        };
+
+        let Some(stream) = self.stream.as_mut() else {
+            return;
+        };
+
+        let rate = u64::from(stream.output.sample_rate());
+        let base = target.saturating_mul(rate) / 1000;
+
+        // Silence the output before touching the ring buffer, so the position
+        // counter cannot advance past the new target.
+        stream.output.set_active(false);
+        stream.output.clear();
+        stream.pending.clear();
+        stream.converter.reset();
+        stream.skip_source_frames = 0;
+        stream.eof = false;
+        stream.base_frames = base;
+
+        let outcome = stream.decoded.seek(target);
+
+        match outcome {
+            Ok(()) => {
+                self.shared
+                    .position_frames
+                    .store(base, Ordering::Relaxed);
+
+                let resume = !stream.paused;
+                stream.output.set_active(resume);
+
+                self.emit(PlayerEvent::Progress {
+                    position_ms: target,
+                    duration_ms: duration,
+                });
+            }
+            Err(error) => {
+                stream.output.set_active(false);
+                self.fail(error);
+            }
+        }
+    }
+
+    fn stop(&mut self) {
+        self.close();
+        self.shared.position_frames.store(0, Ordering::Relaxed);
+        self.shared.duration_ms.store(0, Ordering::Relaxed);
+        self.shared.set_state(PlaybackState::Idle);
+        self.emit(PlayerEvent::State(PlaybackState::Idle));
+    }
+
+    fn maintain(&mut self) {
+        self.fill();
+
+        if self.stream.is_some() {
+            let frames = self.position_frames();
+            self.shared
+                .position_frames
+                .store(frames, Ordering::Relaxed);
+        }
+
+        if self.last_progress.elapsed() >= PROGRESS_EVERY {
+            self.last_progress = Instant::now();
+
+            let state = self.shared.state();
+            if matches!(state, PlaybackState::Playing | PlaybackState::Paused) {
+                self.emit(PlayerEvent::Progress {
+                    position_ms: self.shared.position_ms(),
+                    duration_ms: self.shared.duration_ms.load(Ordering::Relaxed),
+                });
+            }
+        }
+
+        if self.finished() {
+            let duration = self.shared.duration_ms.load(Ordering::Relaxed);
+
+            if let Some(stream) = self.stream.as_mut() {
+                stream.output.set_active(false);
+            }
+
+            self.shared.set_state(PlaybackState::Ended);
+            self.emit(PlayerEvent::Progress {
+                position_ms: duration,
+                duration_ms: duration,
+            });
+            self.emit(PlayerEvent::State(PlaybackState::Ended));
+            self.emit(PlayerEvent::Ended);
+        }
+    }
+
+    /// Top the output queue up from the decoder.
+    fn fill(&mut self) {
+        let Some(mut stream) = self.stream.take() else {
+            return;
+        };
+
+        let mut failure = None;
+
+        if !stream.paused {
+            let capacity = stream.output.capacity_samples();
+            let mut packets = 0;
+
+            while stream.output.queued_samples() < capacity && packets < PACKETS_PER_TICK {
+                if !stream.pending.is_empty() {
+                    let accepted = stream.output.push(&stream.pending);
+                    stream.pending.drain(..accepted);
+
+                    if !stream.pending.is_empty() {
+                        break;
+                    }
+
+                    continue;
+                }
+
+                if stream.eof {
+                    break;
+                }
+
+                match stream.decoded.next_packet() {
+                    Ok(Some(samples)) => {
+                        let format = ChannelFormat::from_count(stream.decoded.channels);
+                        let stereo = to_stereo(&samples, format);
+                        let stereo = skip_frames(stereo, &mut stream.skip_source_frames);
+                        stream.pending = stream.converter.process(&stereo);
+                        packets += 1;
+                    }
+                    Ok(None) => stream.eof = true,
+                    Err(error) => {
+                        failure = Some(error);
+                        break;
+                    }
+                }
+            }
+        }
+
+        if let Some(error) = failure {
+            stream.output.set_active(false);
+            self.stream = Some(stream);
+            self.fail(error);
+            return;
+        }
+
+        self.stream = Some(stream);
+    }
+
+    fn position_frames(&self) -> u64 {
+        match &self.stream {
+            Some(stream) => stream.base_frames + stream.output.frames_played(),
+            None => 0,
+        }
+    }
+
+    /// True once the decoder finished and the output queue drained.
+    fn finished(&self) -> bool {
+        if self.shared.state() == PlaybackState::Ended {
+            return false;
+        }
+
+        match &self.stream {
+            Some(stream) => {
+                !stream.paused
+                    && stream.eof
+                    && stream.pending.is_empty()
+                    && stream.output.queued_samples() == 0
+            }
+            None => false,
+        }
+    }
+
+    fn close(&mut self) {
+        if let Some(stream) = self.stream.take() {
+            stream.output.set_active(false);
+            stream.output.clear();
+        }
+    }
+
+    fn fail(&mut self, error: AppError) {
+        tracing::warn!(target: "playback", "playback failed: {error}");
+
+        self.close();
+        self.shared.set_state(PlaybackState::Failed);
+        self.emit(PlayerEvent::State(PlaybackState::Failed));
+        self.emit(PlayerEvent::Failed(error));
+    }
+
+    fn emit(&self, event: PlayerEvent) {
+        if self.events.send(event).is_err() {
+            tracing::debug!(target: "playback", "no listener is left for playback events");
+        }
+    }
+}
+
+/// Drop leading stereo frames after a seek.
+fn skip_frames(samples: Vec<f32>, remaining: &mut usize) -> Vec<f32> {
+    if *remaining == 0 {
+        return samples;
+    }
+
+    let frames = samples.len() / 2;
+
+    if frames <= *remaining {
+        *remaining -= frames;
+        return Vec::new();
+    }
+
+    let drop = *remaining * 2;
+    *remaining = 0;
+
+    samples[drop..].to_vec()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn skip_frames_drops_whole_frames() {
+        let mut remaining = 3;
+        assert_eq!(skip_frames(vec![0.0, 0.0, 1.0, 1.0], &mut remaining), Vec::<f32>::new());
+        assert_eq!(remaining, 1);
+
+        let mut remaining = 1;
+        assert_eq!(
+            skip_frames(vec![0.0, 0.0, 1.0, 1.0], &mut remaining),
+            vec![1.0, 1.0]
+        );
+        assert_eq!(remaining, 0);
+    }
+
+    #[test]
+    fn skip_frames_is_a_pass_through_without_pending_skips() {
+        let mut remaining = 0;
+        assert_eq!(
+            skip_frames(vec![0.5, 0.5], &mut remaining),
+            vec![0.5, 0.5]
+        );
+    }
+
+    #[test]
+    fn states_round_trip_through_the_shared_byte() {
+        for state in [
+            PlaybackState::Idle,
+            PlaybackState::Loading,
+            PlaybackState::Playing,
+            PlaybackState::Paused,
+            PlaybackState::Ended,
+            PlaybackState::Failed,
+        ] {
+            assert_eq!(PlaybackState::from_code(state.code()), state);
+        }
+    }
+
+    #[test]
+    fn shared_position_converts_frames_to_milliseconds() {
+        let shared = Shared::new();
+        shared.sample_rate.store(48_000, Ordering::Relaxed);
+        shared.position_frames.store(24_000, Ordering::Relaxed);
+        assert_eq!(shared.position_ms(), 500);
+    }
+}

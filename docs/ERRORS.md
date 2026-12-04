@@ -113,7 +113,7 @@ Status values: `open`, `fixed`, `workaround`, `wontfix`.
 
 ## E-007 — `ffmpeg-next` cannot build: no FFmpeg development libraries
 
-- **Status:** open
+- **Status:** workaround (decode switched to symphonia; FFmpeg kept for later)
 - **Area:** playback / build
 - **Symptom:** only the `ffmpeg` CLI exists
   (`.../WinGet/Links/ffmpeg`); `FFMPEG_DIR` and `FFMPEG_ROOT` are unset, there
@@ -125,11 +125,74 @@ Status values: `open`, `fixed`, `workaround`, `wontfix`.
 - **Fix plan:** fetch an LGPL **shared** FFmpeg build (headers + `lib` +
   `bin`) into `vendor/ffmpeg` (gitignored), set `FFMPEG_DIR` for the build, ship
   the DLLs next to the exe with the notice from `LICENSES/`.
-- **Rule:** never claim the playback engine works until a range request decodes
-  through it; the stream URL check only proves resolution.
-
 - **Rule:** never name a `thiserror` field `source` unless it is a real wrapped
   error.
+
+### E-007 update (session 3)
+
+The LGPL **shared** FFmpeg 9.1 build was fetched from BtbN's GitHub releases
+(`ffmpeg-n9.1-latest-win64-lgpl-shared-9.1.zip`, 82 MB) and unpacked to the
+gitignored `vendor/ffmpeg` (it ships `include/`, `*.lib` import libraries and
+the DLLs). That removed the header/library problem but not the next one:
+`ffmpeg-sys-next` generates its bindings with **bindgen**, so the build needs
+`libclang`, and there is no LLVM on this machine.
+
+Decision: do not block M1 on a ~700 MB LLVM install. Decode with **symphonia**
+(pure Rust); keep the FFmpeg build and the plan for the Opus/WebM backend and
+the M6 transcode step, where the `ffmpeg` CLI is already installed.
+
+---
+
+## E-008 — 44.1 kHz track on a 48 kHz WASAPI device needs our own resampling
+
+- **Status:** fixed
+- **Area:** playback
+- **Symptom:** the track announces 44 100 Hz, the device mix format is
+  48 000 Hz.
+- **Cause:** `cpal` 0.15.3's WASAPI backend initialises a shared-mode stream
+  with `AUDCLNT_STREAMFLAGS_EVENTCALLBACK` only; it does **not** set
+  `AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM`, so the stream must match the device
+  mix format exactly and Windows will not convert for us.
+- **Fix:** `playback::convert::RateConverter` (rubato `FftFixedInOut`, 1024-frame
+  chunks converted to 1029 → 1120 frames at 44.1 → 48 kHz) runs between the
+decoder and the output queue; same-rate tracks bypass it entirely.
+- **Verified:** unit test renders 400 ms of 44.1 kHz input to ~19 200 frames
+  (±300); the output clock measures 1.00–1.01× realtime against wall time.
+
+---
+
+## E-009 — Playback froze ~1.3 s in, and opening a track took tens of seconds
+
+- **Status:** fixed
+- **Area:** playback / network
+- **Symptom:** the first live run resolved and started, printed
+  `at 1.1 s`, then stopped advancing (`final: playing at 1.3 s` after 12 s).
+  A later probe showed `DecodedStream::open` taking 20–60 s for a 3.4 MB
+  track, and a seek taking 1.8–7 s.
+- **Cause (three, found in this order):**
+  1. The CDN **ends the response body after roughly a second of audio**.
+     Treating that close as end of stream stopped the track at the buffer
+     edge — exactly the 1.3 s freeze.
+  2. `HttpSource::seek` refused `SeekFrom::End`, so the MP4 demuxer could not
+     jump to its index and read the whole file instead.
+  3. Every demuxer seek opened a new range request (~200 ms each), and MP4
+     box skipping alone seeks every ~80 KiB, so opening scanned the file in
+     dozens of round trips.
+- **Fix:** the stream is **spooled** to a temp file by sequential ranged
+  requests — reopened from the current byte while the `Content-Range` total is
+  not reached — and decoded from disk. The spool deletes itself when the
+  stream is dropped.
+- **Verified:** decode 81× realtime, `seek` 0 ms, live playback 10 s of audio
+  in 11 s of wall clock, and a mid-run `seek -> 90.0 s` landing exactly and
+  continuing at realtime (`cargo run --example play -- <id> 12 90000`).
+- **Also learned:** a `reqwest::blocking` client must not be created, used or
+  dropped inside a tokio runtime context — it panics with
+  `Cannot drop a runtime in a context where blocking is not allowed`. The
+  engine owns the blocking client on its own thread, which is why playback is
+  unaffected; only an async example hit it.
+- **Rule:** never assume a 200/206 body is complete; check the resource length.
+- **Follow-up:** play while downloading (progressive spooling) so a 90 s
+  spool does not delay the first note.
 
 ---
 

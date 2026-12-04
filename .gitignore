@@ -7,6 +7,10 @@ mcp.json
 /target
 **/*.rs.bk
 
+# Local LGPL FFmpeg shared build (headers, import libs, DLLs).
+# Re-fetched on demand; see docs/ERRORS.md E-007.
+vendor/ffmpeg/
+
 # Gradle / Kotlin / Android
 .gradle/
 build/

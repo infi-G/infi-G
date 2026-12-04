@@ -8,11 +8,15 @@ rust-version.workspace = true
 
 [dependencies]
 chrono.workspace = true
+cpal.workspace = true
 innertube-rs.workspace = true
 moka.workspace = true
+reqwest.workspace = true
+rubato.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sqlx.workspace = true
+symphonia.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
 tracing.workspace = true
