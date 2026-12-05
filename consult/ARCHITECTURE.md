@@ -194,7 +194,8 @@ This section is the reason this document exists. **Weakening any row requires a
 Degradation rules already honoured:
 
 - A permanent resolve error stops the chain (no wasted retries).
-- An expired URL is a cache miss, not a track failure — once #6 is answered.
+- An expired URL is a cache miss, not a track failure: the mandatory refresher
+  replaces it (DECISION #6), and a refresh that fails is reported transiently.
 - Artwork failures must fall back to the next size, never to a blank card.
 
 ---

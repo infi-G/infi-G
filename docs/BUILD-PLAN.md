@@ -30,9 +30,11 @@ Done when: `cargo check`, `cargo test`, `cargo clippy -D warnings` pass.
   stream input, resampling to the device rate. ✅
 - Position/duration events (`PlayerEvent`), seek, pause, volume. ✅
 - Error paths: geo-block, removed track, network drop, expired URL. ✅
-- Still open in M1: yt-dlp fallback source; re-resolve on a 403 *during*
-  playback (the engine reports the failure, nothing calls `refresh` yet);
-  progressive spooling so playback does not wait for the whole file.
+- Re-resolve on a 403 *during* playback: **implemented** (DECISION #6) — the
+  engine's mandatory refresher invalidates and re-resolves, then resumes at the
+  next unwritten byte.
+- Still open in M1: yt-dlp fallback source; progressive spooling so playback
+  does not wait for the whole file (M1.5).
 
 Spec: `1 Streaming Playback`, `10 Final Summary`.
 

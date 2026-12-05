@@ -83,7 +83,10 @@ M1 is complete when #2 (format chain) and #6 (refresher) close; #3 is answered
 and no longer blocks it.
 
 - yt-dlp fallback source is not implemented (declared in the chain only).
-- A 403 during playback is reported but not re-resolved — issue **#6**.
+- A 403/410 during playback refreshes through the mandatory `StreamRefresher`
+  (DECISION #6): 403/410 only, at most two refreshes, resuming at the next
+  unwritten byte. A real URL expiry cannot be forced, so the live path is
+  unverified; synthetic 403/410 tests cover it.
 - The whole track is spooled before the first note — **accepted for M1**
   (DECISION #3); progressive spooling is milestone M1.5, due before M4.
 - Only MP4/AAC is requested, so the format fallback is narrow — **approved
@@ -108,9 +111,9 @@ and no longer blocks it.
 | #1 | **Answered 2026-12-04:** MPL-2.0 approved for unmodified dependencies; allow-list extended; `LICENSES/` ships the text and notice | closed |
 | #2 | **Answered 2026-12-04:** narrowing approved as temporary; chain must not fail on "no AAC" from one client | closed |
 | #3 | **Answered 2026-12-04:** spool-then-play approved for M1; M1.5 (progressive spooling) due before M4 | closed; M1 waits on #2 and #6 |
-| #4 | Which Opus/WebM backend, and may the build need libclang? | format fallback |
-| #5 | Where do authoritative ARCHITECTURE/PROJECT live? | review process |
-| #6 | Who owns the 403-during-playback re-resolve? | M4 queue work |
+| #4 | **Answered 2026-12-05:** pure-Rust `opus-decoder`, no FFmpeg, no libclang; implementation pending the #6/#2 follow-up | format fallback |
+| #5 | **Answered 2026-12-05:** `consult/ARCHITECTURE.md` and `consult/PROJECT.md` are the only authoritative copies; `docs/` is the session trail | closed |
+| #6 | **Answered 2026-12-05:** the engine owns the refresh through a mandatory `StreamRefresher`; it returns a URL only, 403/410 only, cap 2 | follow-up evidence under review |
 
 ## 10. How work is done
 

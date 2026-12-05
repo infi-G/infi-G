@@ -16,6 +16,40 @@ Related docs:
 
 ---
 
+## 2026-12-05 — Session 6: issue-queue follow-ups (#6, #2) and #7
+
+Session start now means: read the `consult/` docs, then read every open
+`consultation-needed` issue and its comments oldest to newest, and work only
+where the latest consultant comment is a DECISION or REVIEW: CHANGES REQUESTED.
+
+### #6 / #2 — follow-up evidence
+
+- Adapter-level reference test: a still-valid **dead** cache row plus a source
+  that returns a new URL ⇒ `ChainRefresher` returns the new URL, calls the
+  chain exactly once, and the cache row is replaced. Its negative control
+  calls `resolve` on the same row and gets the dead URL back with zero source
+  calls — the reason the adapter must call `refresh`.
+- Deadline is pinned: `REFRESH_TIMEOUT == 20 s`, and `core/examples/play.rs` is
+  read at compile time (`include_str!`) to prove it builds the production
+  adapter and never calls `with_timeout`.
+- Engine evidence: `the_engine_still_answers_stop_after_a_refresh_timeout` — a
+  403 forces a refresh that burns its deadline and fails, then `Stop` is
+  answered and the state returns to `Idle`.
+- #2's message-text rule is now anchored to the crate: a test calls
+  `innertube_rs::endpoints::player::select_format` on an Opus-only
+  `streamingData` and classifies the error the crate really raises, so a
+  vendored-crate bump that rewords it fails loudly. The crate's other
+  `NotFound` (no `streamingData`) is asserted to stay a removal.
+- Stale status lines corrected in `consult/ARCHITECTURE.md` §7, `PROJECT.md`
+  §7/§9 and `BUILD-PLAN.md`: #5 and #6 are answered, the 403 refresh is
+  implemented, and `STATE.md` no longer calls the MPL/MP4 questions open.
+
+### New debt
+
+- **Debt 3c / issue #8:** an in-flight refresh blocks the engine thread for up
+  to the 20 s deadline, so `Stop` is queued rather than answered during it.
+  Escalated rather than fixed: fixing it changes the engine's threading model.
+
 ## 2026-12-04 — Session 5: the consultant's five DECISIONs
 
 Five rulings arrived in chat (issues #1–#6). #4 is not started; everything
