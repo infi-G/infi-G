@@ -217,6 +217,60 @@ mod tests {
         );
     }
 
+    /// DECISION #7: an exhausted chain is transient, and the engine must carry
+    /// that same error through unchanged.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_exhausted_chain_reaches_the_engine_as_transient() {
+        use crate::playback::{Player, PlayerEvent};
+        use crate::test_support::http::{serve, Step};
+        use crate::test_support::wav_bytes;
+
+        let db = temp_database().await;
+        let cache = StreamCache::new(db);
+        let source = Scripted::new(vec![]);
+        let chain = Arc::new(ResolveChain::new(vec![source.clone()]));
+        let refresher = Arc::new(ChainRefresher::new(
+            chain,
+            cache,
+            tokio::runtime::Handle::current(),
+        ));
+
+        // Caller side: every source failed transiently, so the adapter hands
+        // back a transient error naming the attempts.
+        let error = refresher.refresh("yt:abc").expect_err("exhausted chain");
+        let message = match error {
+            AppError::Transient { message, .. } => message,
+            other => panic!("an exhausted chain must be transient, got {other:?}"),
+        };
+        assert!(
+            message.starts_with("all 1 sources failed for yt:abc"),
+            "{message}"
+        );
+
+        // Engine side: a 403 forces the refresh, the refresh fails transiently,
+        // and `Failed` carries it unchanged.
+        let dead = serve(wav_bytes(0.2, 8_000), vec![Step::Refuse(403)]);
+        let player = Player::start(refresher).expect("engine starts");
+        player.load("yt:abc", dead.url.clone());
+
+        let mut failed = None;
+        while let Ok(event) = player.events().recv_timeout(Duration::from_secs(10)) {
+            if let PlayerEvent::Failed(error) = event {
+                failed = Some(error);
+                break;
+            }
+        }
+
+        let failed = failed.expect("a refusal with no fresh URL must fail");
+        match failed {
+            AppError::Transient { message, .. } => assert!(
+                message.starts_with("all 1 sources failed for yt:abc"),
+                "the engine must not reclassify the chain error: {message}"
+            ),
+            other => panic!("the Failed event must carry the transient error, got {other:?}"),
+        }
+    }
+
     /// The deadline is a product decision (DECISION #6), so the value itself is
     /// pinned, and the smoke probe must use the production adapter unchanged.
     #[test]

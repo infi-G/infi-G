@@ -178,3 +178,57 @@ Commits: `ce96aea` (#1 and #5), `eb4495e` (#2), `ddc4a43` (#3), `923bd38` (#6); 
 Status: implemented and accepted for review; the follow-up commit `b3920df`
 closes items 8 and 9 with dedicated tests. Known gap escalated as issue #8
 (Stop is queued, not answered, while a refresh is in flight).
+
+---
+
+## #7 — Terminal classification when every source fails
+
+Decision: approve option 2 with one correction. After the source loop,
+classify from **all** recorded failures, not the last one. If every source
+failed with a missing-format result, return the Permanent "no AAC format"
+error exactly as #2 defines it. In every other case return a Transient error
+whose message starts with `all N sources failed for <track id>` and then lists
+each client with its own failure. `resolve` returns it directly: no retry inside
+`resolve`, none inside `ChainRefresher`, no fifth error class.
+
+Owner sign-off: **2026-12-05** (chat), overriding the streaming spec rule
+"All sources failed is Permanent" and `ARCHITECTURE.md` §4.1 as it stood.
+
+Constraints / acceptance criteria:
+
+1. All sources transient ⇒ Transient; message starts
+   `all 3 sources failed for yt:abc`, names each client and reason; each source
+   called exactly once; cache empty. ✅
+   (`every_source_failing_transiently_is_a_transient_error`)
+2. `WEB_REMIX` transient + `ANDROID_VR` no-AAC ⇒ Transient, in both orders. ✅
+   (`a_timeout_beside_a_missing_format_stays_transient`,
+   `a_missing_format_beside_a_timeout_stays_transient`)
+3. Every client no-AAC ⇒ Permanent with "no AAC format" and the track id. ✅
+   (`every_client_without_aac_is_a_permanent_no_format_error`, unedited)
+4. `permanent_error_stops_the_chain`, `empty_streaming_data_is_permanent`,
+   `a_geo_block_still_stops_the_chain_before_the_format_fallback` and
+   `every_client_without_aac_is_a_permanent_no_format_error` pass unedited. ✅
+5. `all_transient_failures_become_a_permanent_error` replaced; the commit
+   states that its assertion changed and why. ✅
+6. A chain that fails transiently on every source reaches the caller through
+   `ChainRefresher` as Transient, and the engine's `Failed` event carries that
+   same error unchanged. ✅ (`an_exhausted_chain_reaches_the_engine_as_transient`)
+7. No `with_retry` in `resolve.rs` or `refresher.rs`. ✅ (grep returns nothing)
+8. Gate passes; test count reported. ✅ **90/90**.
+9. `ARCHITECTURE.md` §4.1 and the `resolve.rs` module diagram describe the new
+   rule; the override is recorded here with the sign-off date. ✅
+
+Notes honoured: `failures` records `(client, error)` for every source; the
+missing-format fact is computed once over the list; `geo_blocked`,
+`unavailable`, `no_aac_format`, `NO_FORMAT_MARKER` and the "no stream sources
+configured" Permanent error are untouched; permanent errors still return from
+the loop immediately.
+
+Commits: one commit for the implementation, its tests and these docs together
+(the SHA is listed in the `## IMPLEMENTATION REPORT` on issue #7).
+Status: implemented, awaiting `## REVIEW` on issue #7.
+
+Debt: the mixed-case "no AAC" test uses the real marker, so if the marker ever
+moves into the error type the tests move with it. `AppError` still has four
+variants; the repayment trigger is the first change to the FFI error envelope
+(M7).

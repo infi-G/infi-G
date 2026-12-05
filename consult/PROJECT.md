@@ -114,6 +114,8 @@ and no longer blocks it.
 | #4 | **Answered 2026-12-05:** pure-Rust `opus-decoder`, no FFmpeg, no libclang; implementation pending the #6/#2 follow-up | format fallback |
 | #5 | **Answered 2026-12-05:** `consult/ARCHITECTURE.md` and `consult/PROJECT.md` are the only authoritative copies; `docs/` is the session trail | closed |
 | #6 | **Answered 2026-12-05:** the engine owns the refresh through a mandatory `StreamRefresher`; it returns a URL only, 403/410 only, cap 2 | follow-up evidence under review |
+| #7 | **Answered 2026-12-05:** an exhausted chain is Transient unless every client lacked AAC; classified from all failures, no retry inside the chain | under review |
+| #8 | `Stop` is queued, not answered, while a refresh is in flight (up to 20 s) | open — needs a ruling on the waiting mechanism |
 
 ## 10. How work is done
 

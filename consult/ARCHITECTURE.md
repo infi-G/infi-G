@@ -79,7 +79,7 @@ cannot run ahead of audible audio.
 | `logging` | rotating `infi-g.log`, `errors.log` mirror, crash dumps, panic hook | logging never panics and never takes the app down |
 | `db` | dual SQLite pools + embedded migrations | one writer; readers are read-only; WAL |
 | `streaming::cache` | `stream_cache` rows | 4 h trust, 6 h ceiling; expired or unknown client = miss |
-| `streaming::resolve` | `StreamSource`, `ResolveChain`, `refresh` | transient advances, permanent stops; a failed resolve is never cached |
+| `streaming::resolve` | `StreamSource`, `ResolveChain`, `refresh` | transient advances, permanent stops; an exhausted chain is transient unless every client lacked AAC (DECISION #7); a failed resolve is never cached |
 | `streaming::innertube` | two InnerTube clients on one session | client identity is per **request**, never by mutating the session (E-006) |
 | `streaming::search` | music suggestions, song search, pagination | hits carry the namespaced id, so a result is immediately queueable and resolvable |
 | `playback::queue` | order, shuffle, repeat, next/previous | pure state: no I/O, no player, reproducible from a seed |
@@ -104,8 +104,22 @@ track id
    ├─ WEB_REMIX  (MP4/AAC)   transient? → next   permanent? → stop
    ├─ ANDROID_VR (MP4/AAC)   transient? → next   permanent? → stop
    └─ yt-dlp sidecar         declared in Client::CHAIN, not implemented yet
-                              (all transient → permanent "all N sources failed")
+
+terminal classification (DECISION #7), from ALL recorded failures:
+   every failure was "no AAC" ──▶ permanent "no AAC format for <track id>"
+   otherwise ─────────────────▶ transient "all N sources failed for <track id>: …"
 ```
+
+A permanent error (geo-block, removal, auth) returns from the loop immediately,
+so it never reaches the terminal block. A transient terminal error is returned
+directly: `resolve` retries nothing, and `ChainRefresher` retries nothing, so a
+caller's backoff is the only repetition and one `resolve` call asks each source
+at most once. The `all N sources failed` prefix is stable because the owner's
+risk table detects IP blocking by it.
+
+This overrides the streaming spec's "All sources failed is Permanent" rule with
+owner sign-off on 2026-12-05 (see `DECISIONS-GIVEN.md` §7): an outage must read
+as "Retrying", not as "this track is unavailable".
 
 Cache write happens only on success, always `now + 4 h` (≤ 6 h spec ceiling).
 

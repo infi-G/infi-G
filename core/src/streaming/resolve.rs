@@ -5,14 +5,22 @@
 //! ```text
 //! cache hit (not expired) ──────────────────────────────▶ return (0 ms)
 //! WEB_REMIX ── ok ▶ cache (4 h TTL) ───────────────────▶ return
-//!           └ transient ▶ next source
+//!           └ transient (recorded, then) ▶ next source
 //!           └ permanent (403 / geo-block / removed) ──▶ return error
 //! ANDROID_VR ─ same rules
-//! yt-dlp ───── all sources failed ──▶ permanent "All sources failed"
+//! yt-dlp ───── every source failed ─┬─ every failure was "no AAC" ─▶ permanent
+//!                                   └─ otherwise ─────────────────▶ transient
 //! ```
 //!
 //! Only transient failures move to the next source. A permanent one stops the
 //! chain: retrying a geo-block wastes the user's time and earns a ban.
+//!
+//! The terminal error is classified from **all** recorded failures, not the last
+//! one (DECISION #7). Every client lacking AAC is permanent, because the track
+//! exists and nothing would change on a retry. Anything else — a timeout, a 503,
+//! a reset — is transient, because an outage must read as "Retrying" and not as
+//! "this track is unavailable". `resolve` never retries by itself: one call asks
+//! each source at most once, so a caller's backoff owns the repetition.
 
 use std::fmt;
 use std::future::Future;
@@ -139,7 +147,10 @@ impl ResolveChain {
             ));
         }
 
-        let mut last_failure = None;
+        // Every transient failure is kept with the client that produced it, so
+        // the terminal error can be classified from the whole list rather than
+        // from whichever source happened to run last (DECISION #7).
+        let mut failures: Vec<(Client, AppError)> = Vec::new();
 
         for source in &self.sources {
             match source.resolve(track_id).await {
@@ -149,12 +160,17 @@ impl ResolveChain {
                         .await?;
                     return Ok(cached.into());
                 }
-                Err(error) if error.is_transient() => last_failure = Some(error),
+                Err(error) if error.is_transient() => {
+                    failures.push((source.client(), error));
+                }
                 Err(error) => return Err(error),
             }
         }
 
-        if last_failure.as_ref().is_some_and(is_missing_format) {
+        if failures
+            .iter()
+            .all(|(_, error)| is_missing_format(error))
+        {
             // Every client answered, none of them with AAC. The track exists,
             // so this is permanent for now — and the message names the format
             // debt, not a region or a removal.
@@ -168,17 +184,22 @@ impl ResolveChain {
             ));
         }
 
-        let detail = last_failure
-            .map(|error| error.to_string())
-            .unwrap_or_else(|| "no attempt was made".to_owned());
+        let detail = failures
+            .iter()
+            .map(|(client, error)| format!("{client}: {error}"))
+            .collect::<Vec<_>>()
+            .join("; ");
 
-        Err(AppError::permanent(
+        // No source answered. A failure that was not "no AAC" may be a network
+        // outage, so this is transient: the retry path and a later load can
+        // still succeed. The prefix is stable on purpose — the owner's risk
+        // table detects IP blocking by "all N sources failed".
+        Err(AppError::transient(
             ErrorSource::Streaming,
             format!(
                 "all {} sources failed for {track_id}: {detail}",
                 self.sources.len()
             ),
-            None,
         ))
     }
 
@@ -411,8 +432,11 @@ mod tests {
         assert_eq!(web_remix.calls(), 2);
     }
 
+    /// Replaces `all_transient_failures_become_a_permanent_error`, whose
+    /// assertion was the bug DECISION #7 corrects: an outage used to read as a
+    /// dead track.
     #[tokio::test]
-    async fn all_transient_failures_become_a_permanent_error() {
+    async fn every_source_failing_transiently_is_a_transient_error() {
         let db = temp_database().await;
         let cache = StreamCache::new(db);
 
@@ -420,18 +444,35 @@ mod tests {
         let android = Scripted::new(Client::AndroidVr, vec![transient("503")]);
         let ytdlp = Scripted::new(Client::YtDlp, vec![transient("reset")]);
 
-        let chain = ResolveChain::new(vec![web_remix, android, ytdlp]);
+        let chain = ResolveChain::new(vec![web_remix.clone(), android.clone(), ytdlp.clone()]);
         let error = chain
             .resolve(&cache, "yt:abc")
             .await
             .expect_err("all failed");
 
-        match error {
-            AppError::Permanent { message, .. } => {
-                assert!(message.contains("all 3 sources failed"), "{message}");
-            }
-            other => panic!("expected a permanent error, got {other:?}"),
+        let message = match error {
+            AppError::Transient { message, .. } => message,
+            other => panic!("an outage must be transient, got {other:?}"),
+        };
+
+        assert!(
+            message.starts_with("all 3 sources failed for yt:abc"),
+            "the risk table detects IP blocking by this prefix: {message}"
+        );
+        for (client, reason) in [
+            ("web_remix", "timeout"),
+            ("android_vr", "503"),
+            ("ytdlp", "reset"),
+        ] {
+            assert!(message.contains(client), "{client} missing: {message}");
+            assert!(message.contains(reason), "{reason} missing: {message}");
         }
+
+        // One call per source: the chain never retries on its own, so a caller's
+        // backoff is the only repetition.
+        assert_eq!(web_remix.calls(), 1);
+        assert_eq!(android.calls(), 1);
+        assert_eq!(ytdlp.calls(), 1);
 
         assert!(
             cache
@@ -441,6 +482,56 @@ mod tests {
                 .is_none(),
             "a failed resolve must not be cached"
         );
+    }
+
+    /// A timeout from the first client must not be overwritten by the last
+    /// client's "no AAC": not every failure lacked the format, so a retry may
+    /// still succeed (DECISION #7).
+    #[tokio::test]
+    async fn a_timeout_beside_a_missing_format_stays_transient() {
+        let db = temp_database().await;
+        let cache = StreamCache::new(db);
+
+        let web_remix = Scripted::new(Client::WebRemix, vec![transient("timeout")]);
+        let android = Scripted::new(
+            Client::AndroidVr,
+            vec![Err(no_aac_format("yt:abc", "only Opus"))],
+        );
+
+        let chain = ResolveChain::new(vec![web_remix.clone(), android.clone()]);
+        let error = chain.resolve(&cache, "yt:abc").await.expect_err("mixed");
+
+        match error {
+            AppError::Transient { message, .. } => assert!(
+                message.starts_with("all 2 sources failed for yt:abc"),
+                "{message}"
+            ),
+            other => panic!("one timeout is enough to stay transient, got {other:?}"),
+        }
+
+        assert_eq!(web_remix.calls(), 1);
+        assert_eq!(android.calls(), 1);
+    }
+
+    /// The same pair in the opposite order: the no-AAC failure comes first, so
+    /// the classification must not depend on which source ran last.
+    #[tokio::test]
+    async fn a_missing_format_beside_a_timeout_stays_transient() {
+        let db = temp_database().await;
+        let cache = StreamCache::new(db);
+
+        let web_remix = Scripted::new(
+            Client::WebRemix,
+            vec![Err(no_aac_format("yt:abc", "only Opus"))],
+        );
+        let android = Scripted::new(Client::AndroidVr, vec![transient("503")]);
+
+        let chain = ResolveChain::new(vec![web_remix.clone(), android.clone()]);
+        let error = chain.resolve(&cache, "yt:abc").await.expect_err("mixed");
+
+        assert!(error.is_transient(), "{error:?}");
+        assert_eq!(web_remix.calls(), 1);
+        assert_eq!(android.calls(), 1);
     }
 
     #[tokio::test]

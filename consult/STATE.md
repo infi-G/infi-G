@@ -50,7 +50,7 @@ Examples: `resolve` (URL only), `play` (live playback + optional seek), `probe`
 
 ## Verified this session (numbers, not adjectives)
 
-- `cargo check --all-targets` clean; `cargo test` **87/87**; `cargo clippy
+- `cargo check --all-targets` clean; `cargo test` **90/90**; `cargo clippy
   --all-targets -- -D warnings` clean.
 - Live resolve of `dQw4w9WgXcQ` via `web_remix`; range request answers
   `206 Partial Content`.
@@ -68,6 +68,10 @@ Examples: `resolve` (URL only), `play` (live playback + optional seek), `probe`
   (`the_production_deadline_is_twenty_seconds_and_the_probe_uses_it`).
 - The engine still answers Stop after a refresh failure
   (`the_engine_still_answers_stop_after_a_refresh_timeout`).
+- Exhausted chain: every source failing transiently is a **Transient** error
+  (DECISION #7), in both mixed orders, with each source called once; the engine
+  carries that same error into `Failed`
+  (`an_exhausted_chain_reaches_the_engine_as_transient`).
 
 ## Not verified (say so, do not imply otherwise)
 

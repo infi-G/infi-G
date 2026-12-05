@@ -44,6 +44,24 @@ where the latest consultant comment is a DECISION or REVIEW: CHANGES REQUESTED.
   §7/§9 and `BUILD-PLAN.md`: #5 and #6 are answered, the 403 refresh is
   implemented, and `STATE.md` no longer calls the MPL/MP4 questions open.
 
+### #7 — terminal classification (DECISION implemented)
+
+- The terminal block now classifies from **all** recorded failures, each kept
+  with its client, instead of the last failure. Every client lacking AAC stays
+  the Permanent "no AAC format" error; every other exhausted chain is
+  **Transient** with the stable `all N sources failed for <track id>` prefix,
+  then one line per client and its reason.
+- Permanent errors still return from the loop immediately, so a removal or
+  geo-block never reaches the terminal block. No retry inside `resolve` or
+  `ChainRefresher`.
+- Tests: all-transient (three clients, each called once, cache empty), the two
+  mixed orders (timeout + no-AAC both ways), and an exhausted chain reaching the
+  engine through `ChainRefresher` with `Failed` carrying the same Transient
+  error. `all_transient_failures_become_a_permanent_error` was replaced.
+- Docs: `ARCHITECTURE.md` §3/§4.1, the `resolve.rs` module diagram, and
+  `DECISIONS-GIVEN.md` §7 with the owner's 2026-12-05 sign-off for overriding
+  the spec's "All sources failed is Permanent" rule.
+
 ### New debt
 
 - **Debt 3c / issue #8:** an in-flight refresh blocks the engine thread for up
