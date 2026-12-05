@@ -159,12 +159,14 @@ Constraints / acceptance criteria:
 7. A Permanent refresh error surfaces unchanged, no further calls. ✅
 8. A refresher slower than the deadline ⇒ Transient timeout. ✅ Verified with
    an injected 50 ms deadline instead of waiting 20 s; the production constant
-   stays 20 s. The engine still answers `Stop` after a failed load (covered by
-   the existing load/stop path).
-9. Adapter test: dead cached URL replaced by the fresh one. ⏳ (the adapter
-   calls `ResolveChain::refresh`, which invalidates then resolves; the chain's
-   own `refresh_drops_the_stale_row_and_reresolves` test covers the swap. A
-   dedicated adapter test would need a real chain and network.)
+   stays 20 s, and `the_production_deadline_is_twenty_seconds_and_the_probe_uses_it`
+   pins it. `the_engine_still_answers_stop_after_a_refresh_timeout` proves the
+   engine answers `Stop` once a refresh burns its deadline and fails (but not
+   *during* the wait — issue #8).
+9. Adapter test: dead cached URL replaced by the fresh one. ✅
+   `the_adapter_returns_the_refreshed_url_and_replaces_the_dead_row` (dead row
+   + scripted source: fresh URL returned, chain asked once, row replaced) with
+   the negative control `resolving_instead_of_refreshing_returns_the_dead_url`.
 10. `core/src/playback/` contains no `use crate::streaming`. ✅ (`grep` clean)
 11. Gate passes; test count reported relative to 67. ✅ **81/81**, clippy clean.
 12. Live `play` example still plays and seeks; a real expiry is recorded as
@@ -173,5 +175,6 @@ Constraints / acceptance criteria:
 13. Documentation: invariant 11, §7 row and debt #3 wired, §4.2 note. ✅
 
 Commits: `ce96aea` (#1 and #5), `eb4495e` (#2), `ddc4a43` (#3), `923bd38` (#6); the session entry in `docs/HANDOFF.md` lists them by task.
-Status: implemented, with item 8 verified through an injected deadline and item
-9 resting on the chain's own refresh test.
+Status: implemented and accepted for review; the follow-up commit `b3920df`
+closes items 8 and 9 with dedicated tests. Known gap escalated as issue #8
+(Stop is queued, not answered, while a refresh is in flight).
