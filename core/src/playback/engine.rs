@@ -701,6 +701,20 @@ mod tests {
         }
     }
 
+    /// Stands in for a refresher that runs into its deadline: it blocks for a
+    /// while, then answers transiently, exactly like `ChainRefresher`.
+    struct SlowRefusal(Duration);
+
+    impl StreamRefresher for SlowRefusal {
+        fn refresh(&self, track_id: &str) -> Result<String, AppError> {
+            thread::sleep(self.0);
+            Err(AppError::transient(
+                ErrorSource::Streaming,
+                format!("refresh timed out after 20 ms for {track_id}"),
+            ))
+        }
+    }
+
     #[test]
     fn loading_is_emitted_before_the_download_starts() {
         // Port 9 on loopback refuses immediately, so this exercises the load
@@ -764,6 +778,48 @@ mod tests {
             !events.iter().any(|event| matches!(event, PlayerEvent::Failed(_))),
             "a refreshed stream must not surface a failure: {events:?}"
         );
+    }
+
+    #[test]
+    fn the_engine_still_answers_stop_after_a_refresh_timeout() {
+        // A 403 makes the decoder refresh; the refresher then burns its whole
+        // (shortened) deadline and fails. The engine must be back at its
+        // command loop afterwards, ready to answer Stop.
+        use crate::test_support::http::{serve, Step};
+        use crate::test_support::wav_bytes;
+
+        let dead = serve(wav_bytes(0.2, 8_000), vec![Step::Refuse(403)]);
+
+        let player = Player::start(Arc::new(SlowRefusal(Duration::from_millis(300))))
+            .expect("engine starts");
+        player.load("yt:test", dead.url.clone());
+
+        let mut failed = false;
+        while let Ok(event) = player.events().recv_timeout(Duration::from_secs(10)) {
+            if matches!(event, PlayerEvent::Failed(_)) {
+                failed = true;
+                break;
+            }
+        }
+
+        assert!(failed, "a refresh that errors must surface as Failed");
+        assert_eq!(player.state(), PlaybackState::Failed);
+
+        player.stop();
+
+        let mut idle = false;
+        while let Ok(event) = player.events().recv_timeout(Duration::from_secs(2)) {
+            if matches!(event, PlayerEvent::State(PlaybackState::Idle)) {
+                idle = true;
+                break;
+            }
+        }
+
+        assert!(
+            idle,
+            "Stop must be answered once the refresh deadline has passed"
+        );
+        assert_eq!(player.state(), PlaybackState::Idle);
     }
 
     #[test]

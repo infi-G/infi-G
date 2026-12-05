@@ -50,7 +50,7 @@ Examples: `resolve` (URL only), `play` (live playback + optional seek), `probe`
 
 ## Verified this session (numbers, not adjectives)
 
-- `cargo check --all-targets` clean; `cargo test` **61/61**; `cargo clippy
+- `cargo check --all-targets` clean; `cargo test` **87/87**; `cargo clippy
   --all-targets -- -D warnings` clean.
 - Live resolve of `dQw4w9WgXcQ` via `web_remix`; range request answers
   `206 Partial Content`.
@@ -60,6 +60,14 @@ Examples: `resolve` (URL only), `play` (live playback + optional seek), `probe`
 - Decode throughput 81× realtime; seek 0 ms (local spool).
 - Output clock 1.00–1.01× realtime; resampler unit test: 400 ms of 44.1 kHz →
   ~19 200 frames at 48 kHz.
+- Refresher adapter: a still-valid dead cache row is replaced by exactly one
+  chain call (`the_adapter_returns_the_refreshed_url_and_replaces_the_dead_row`),
+  and `resolve` on the same row returns the dead URL without touching the
+  source (`resolving_instead_of_refreshing_returns_the_dead_url`).
+- Deadline pinned at 20 s and the smoke probe uses it
+  (`the_production_deadline_is_twenty_seconds_and_the_probe_uses_it`).
+- The engine still answers Stop after a refresh failure
+  (`the_engine_still_answers_stop_after_a_refresh_timeout`).
 
 ## Not verified (say so, do not imply otherwise)
 
@@ -80,13 +88,15 @@ Examples: `resolve` (URL only), `play` (live playback + optional seek), `probe`
 3. Streaming resolver: `innertube-rs` 0.12.0, vendored, one local patch
    (`.http1_only()`) because YouTube resets HTTP/2 from non-browser clients.
 4. Decode: **symphonia** (pure Rust) now; FFmpeg LGPL shared build vendored in
-   gitignored `vendor/ffmpeg` for a later backend. **MPL-2.0 licence question
-   is open — Q1.**
+   gitignored `vendor/ffmpeg` for a later backend. MPL-2.0 is allow-listed for
+   unmodified symphonia only, with `LICENSES/MPL-2.0.txt` and `LICENSES/NOTICE`
+   (DECISION #1); Opus will come from the pure-Rust `opus-decoder` crate.
 5. Output: **cpal 0.15** (WASAPI shared mode), resampling done in-house.
 6. Stream input: **spool to temp file, decode from disk** (demuxer needs the
    index; network seeks were ~200 ms each).
-7. Format preference: **MP4/AAC only** — this narrows the format fallback, so
-   it is escalated in **Q2**.
+7. Format preference: **MP4/AAC only**, approved as a temporary narrowing on
+   2026-12-05 (DECISION #2) and repaid by the candidate list + Opus decoder
+   before M4.
 
 ## Fallback chains as they exist today
 
@@ -108,8 +118,11 @@ Examples: `resolve` (URL only), `play` (live playback + optional seek), `probe`
    drop (trigger: **M1.5, before M4**).
 3a. Format chain narrowed to MP4/AAC, approved temporary on 2026-12-04;
    repaid by the candidate list + #4 Opus decoder **before M4**.
-3b. No re-resolve on a 403 during playback (closed by the #6 ruling, wiring in
-   progress).
+3b. ~~No re-resolve on a 403 during playback~~ — **repaid** (DECISION #6):
+   `StreamRefresher` is mandatory on `Player::start`, 403/410 only, at most two
+   refreshes. Not yet exercised against a real expiry (see above).
+3c. An in-flight refresh blocks the engine thread for up to 20 s, so Stop is
+   queued rather than answered during it (issue #8).
 4. ~~`ARCHITECTURE.md` does not exist~~ — **repaid**: `consult/ARCHITECTURE.md`
    and `consult/PROJECT.md` are the only authoritative copies (DECISION #5).
 5. Output is F32-only; devices that expose I16 mix formats are rejected with a

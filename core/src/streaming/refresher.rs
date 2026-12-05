@@ -80,8 +80,47 @@ impl StreamRefresher for ChainRefresher {
 mod tests {
     use super::*;
     use crate::streaming::cache::StreamCache;
-    use crate::streaming::resolve::{BoxFuture, Client, StreamSource};
+    use crate::streaming::resolve::{now_unix, BoxFuture, Client, StreamSource};
     use crate::test_support::temp_database;
+    use std::collections::VecDeque;
+    use std::sync::atomic::{AtomicU32, Ordering};
+    use std::sync::Mutex;
+
+    /// A source with canned URLs, recording how often it was asked.
+    struct Scripted {
+        urls: Mutex<VecDeque<String>>,
+        calls: AtomicU32,
+    }
+
+    impl Scripted {
+        fn new(urls: Vec<&str>) -> Arc<Self> {
+            Arc::new(Self {
+                urls: Mutex::new(urls.into_iter().map(str::to_owned).collect()),
+                calls: AtomicU32::new(0),
+            })
+        }
+
+        fn calls(&self) -> u32 {
+            self.calls.load(Ordering::SeqCst)
+        }
+    }
+
+    impl StreamSource for Scripted {
+        fn client(&self) -> Client {
+            Client::WebRemix
+        }
+
+        fn resolve<'a>(&'a self, _track_id: &'a str) -> BoxFuture<'a, Result<String, AppError>> {
+            Box::pin(async move {
+                self.calls.fetch_add(1, Ordering::SeqCst);
+                self.urls
+                    .lock()
+                    .expect("lock")
+                    .pop_front()
+                    .ok_or_else(|| AppError::transient(ErrorSource::Streaming, "exhausted"))
+            })
+        }
+    }
 
     /// A source that never answers in time.
     struct Hanging;
@@ -113,5 +152,85 @@ mod tests {
         let error = refresher.refresh("yt:test").expect_err("timeout");
         assert!(error.is_transient(), "{error:?}");
         assert!(error.to_string().contains("timed out"), "{error}");
+    }
+
+    // Multi-threaded, like the app: the adapter blocks its caller while the
+    // refresh runs on a runtime worker, so a current-thread runtime would
+    // deadlock until the deadline.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_adapter_returns_the_refreshed_url_and_replaces_the_dead_row() {
+        let db = temp_database().await;
+        let cache = StreamCache::new(db);
+        let now = now_unix();
+        cache
+            .put("yt:abc", "https://dead", Client::WebRemix, now)
+            .await
+            .expect("seed a still-valid dead row");
+
+        let source = Scripted::new(vec!["https://fresh"]);
+        let chain = Arc::new(ResolveChain::new(vec![source.clone()]));
+        let refresher =
+            ChainRefresher::new(chain, cache.clone(), tokio::runtime::Handle::current());
+
+        let url = refresher.refresh("yt:abc").expect("refresh");
+
+        assert_eq!(url, "https://fresh", "the adapter must hand back the new URL");
+        assert_eq!(
+            source.calls(),
+            1,
+            "one refresh must ask the chain exactly once"
+        );
+
+        let row = cache
+            .get("yt:abc", now)
+            .await
+            .expect("get")
+            .expect("row must survive");
+        assert_eq!(
+            row.url, "https://fresh",
+            "the dead row must be replaced, not kept"
+        );
+    }
+
+    /// Negative control: the cache row is honoured by `resolve`, which is why
+    /// the adapter must call `refresh`.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn resolving_instead_of_refreshing_returns_the_dead_url() {
+        let db = temp_database().await;
+        let cache = StreamCache::new(db);
+        let now = now_unix();
+        cache
+            .put("yt:abc", "https://dead", Client::WebRemix, now)
+            .await
+            .expect("seed a still-valid dead row");
+
+        let source = Scripted::new(vec!["https://fresh"]);
+        let chain = ResolveChain::new(vec![source.clone()]);
+
+        let resolved = chain.resolve(&cache, "yt:abc").await.expect("resolve");
+
+        assert_eq!(resolved.url, "https://dead");
+        assert_eq!(
+            source.calls(),
+            0,
+            "a still-valid cache row must keep the source untouched"
+        );
+    }
+
+    /// The deadline is a product decision (DECISION #6), so the value itself is
+    /// pinned, and the smoke probe must use the production adapter unchanged.
+    #[test]
+    fn the_production_deadline_is_twenty_seconds_and_the_probe_uses_it() {
+        assert_eq!(REFRESH_TIMEOUT, Duration::from_secs(20));
+
+        let probe = include_str!("../../examples/play.rs");
+        assert!(
+            probe.contains("ChainRefresher::new("),
+            "core/examples/play.rs must build the production refresher"
+        );
+        assert!(
+            !probe.contains("with_timeout"),
+            "core/examples/play.rs must not shorten the production deadline"
+        );
     }
 }

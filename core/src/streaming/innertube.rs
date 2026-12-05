@@ -191,6 +191,16 @@ pub fn classify(track_id: &str, error: InnertubeError) -> AppError {
 /// container answers
 /// `NotFound("No streaming format matching the specified filter was found")`
 /// (DECISION #2), not `Format`.
+///
+/// The two are told apart by **message text**, because `InnertubeError::NotFound`
+/// carries no code and its sibling `Format` is not the variant the crate raises
+/// here. That makes the wording of a vendored dependency load-bearing, so
+/// [`tests::the_vendored_crate_still_produces_the_format_mismatch_not_found`]
+/// builds the error through `innertube_rs::endpoints::player::select_format`
+/// rather than re-typing the string: an `innertube-rs` bump that changes the
+/// text fails that test instead of silently reclassifying a format mismatch as
+/// "track removed". The format half is also narrower than the removal half on
+/// purpose — a message that mentions both still counts as a mismatch.
 fn classify_not_found(track_id: &str, message: String) -> AppError {
     if is_format_mismatch(&message) {
         no_aac_format(track_id, &message)
@@ -303,6 +313,88 @@ mod tests {
         let error = classify("yt:abc", InnertubeError::Format("no audio".into()));
         assert!(error.is_transient());
         assert!(error.to_string().contains("no AAC format"));
+    }
+
+    /// Ask the vendored crate for the error, so this fails when a crate bump
+    /// changes how it words "no format matched the filter".
+    #[test]
+    fn the_vendored_crate_still_produces_the_format_mismatch_not_found() {
+        use innertube_rs::endpoints::player::select_format;
+        use innertube_rs::models::format::{FormatFilter, FormatType, QualityPreference};
+        use innertube_rs::models::video::PlayerResponse;
+
+        // Opus only: the MP4 filter has nothing to match, which is the exact
+        // situation DECISION #2 covers.
+        let response: PlayerResponse = serde_json::from_str(
+            r#"{
+                "playabilityStatus": { "status": "OK" },
+                "streamingData": {
+                    "adaptiveFormats": [
+                        {
+                            "itag": 251,
+                            "mimeType": "audio/webm; codecs=\"opus\"",
+                            "bitrate": 128000
+                        }
+                    ]
+                }
+            }"#,
+        )
+        .expect("player response parses");
+
+        let filter = FormatFilter {
+            format_type: FormatType::AudioOnly,
+            quality: QualityPreference::Highest,
+            container: Some("mp4".to_owned()),
+        };
+
+        let real = select_format(&response, &filter).expect_err("no MP4 format");
+        let message = match &real {
+            InnertubeError::NotFound(message) => message.clone(),
+            other => panic!("expected the crate's NotFound, got {other:?}"),
+        };
+
+        assert!(
+            is_format_mismatch(&message),
+            "innertube-rs no longer words the mismatch as expected: {message}"
+        );
+
+        let classified = classify("yt:abc", real);
+        assert!(classified.is_transient(), "{classified:?}");
+        assert!(
+            classified.to_string().contains("no AAC format"),
+            "{classified}"
+        );
+    }
+
+    /// The crate's other `NotFound` (no `streamingData` at all) must stay a
+    /// removed track, not a format mismatch.
+    #[test]
+    fn a_player_response_without_streaming_data_is_not_a_format_mismatch() {
+        use innertube_rs::endpoints::player::select_format;
+        use innertube_rs::models::format::{FormatFilter, FormatType, QualityPreference};
+        use innertube_rs::models::video::PlayerResponse;
+
+        let response: PlayerResponse =
+            serde_json::from_str(r#"{ "playabilityStatus": { "status": "ERROR" } }"#)
+                .expect("player response parses");
+
+        let filter = FormatFilter {
+            format_type: FormatType::AudioOnly,
+            quality: QualityPreference::Highest,
+            container: Some("mp4".to_owned()),
+        };
+
+        let real = select_format(&response, &filter).expect_err("no streamingData");
+        let message = match &real {
+            InnertubeError::NotFound(message) => message.clone(),
+            other => panic!("expected the crate's NotFound, got {other:?}"),
+        };
+
+        assert!(!is_format_mismatch(&message), "{message}");
+        assert!(matches!(
+            classify("yt:abc", real),
+            AppError::Permanent { code: Some(404), .. }
+        ));
     }
 
     #[test]
