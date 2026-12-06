@@ -257,6 +257,31 @@ decoder and the output queue; same-rate tracks bypass it entirely.
 
 ---
 
+## E-012 — Every file looks modified, but nothing changed (CRLF phantom diff)
+
+- Status: fixed
+- Area: tooling
+- Symptom: `git status` lists 35 modified files on a clean checkout; each one
+  shows the same number of insertions and deletions (e.g. 181/181), and
+  `git diff` appears to rewrite the whole file.
+- Cause: the Windows checkout wrote CRLF into every text file while the blobs in
+  the index hold LF. With neither `.gitattributes` nor `core.autocrlf` set, git
+  compares bytes and reports every file as changed. `git diff
+  --ignore-all-space` still shows them, because CR is not covered by that flag;
+  `--ignore-cr-at-eol` removes the diff. `--name-only` keeps listing them even
+  with the ignore flag, which makes the count look worse than the diff.
+- Fix: `git config core.autocrlf true` in that clone. This normalises on add and
+  checkout; nothing in the working tree is rewritten and no file content
+  changes. Do not `git add -A` or make a "recovery" commit before doing this —
+  it would rewrite line endings for every tracked file.
+- Verified: after the config change `git status --porcelain` returns 0 lines;
+  `tr -d '\r'` on the working file and `git show HEAD:<file>` are byte-identical
+  for every flagged file.
+- Rule: when a dirty tree shows equal insertions and deletions per file, check
+  line endings before believing it is work.
+
+---
+
 ## Template
 
 ```text

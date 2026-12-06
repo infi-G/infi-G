@@ -104,6 +104,11 @@ Compose.
    spawns each group on a larger stack. Keep that shape.
 10. **Windows console** mangles UTF-8 output (`§`, `—` show as `?`); the files
     are fine, the terminal is not.
+11. **E-012 — a CRLF checkout looks dirty but is not.** If `git status` lists
+    every file as modified with equal insertions and deletions, the worktree is
+    CRLF and the index is LF. Fix with `git config core.autocrlf true`; do not
+    commit the "changes". `--ignore-cr-at-eol` proves it; `--name-only` keeps
+    listing the files, so do not trust that count.
 
 ## 6. Never touch
 

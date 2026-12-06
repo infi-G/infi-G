@@ -12,13 +12,13 @@ is next, and what is blocking.
 | --- | --- |
 | Agent | **deepseek-opencode** — deepseek-main handed over at its usage limit |
 | Date and time | 2026-12-06 15:50 |
-| Issue and decision | #8 DECISION, M1.5 first item: the loader thread is **implemented and committed** (`1223caa`). Not yet reported on the issue, not yet verified live against YouTube |
-| Last green commit and test count | `1223caa`; **101** tests (96 lib, 1 loader cancellation, 3 Opus conformance, 1 Opus throughput); clippy clean |
+| Issue and decision | #8 DECISION, M1.5 first item: loader thread **implemented, reported and verified live** (`1223caa`; report posted 2026-12-06). The live run exposed a separate play-during-load defect, escalated as **#11** and awaiting a ruling |
+| Last green commit and test count | `1223caa` code, docs tip after this commit; **101** tests (96 lib, 1 loader cancellation, 3 Opus conformance, 1 Opus throughput); clippy clean; re-verified 2026-12-06 on Windows cargo/rustc 1.99.1 |
 | WIP branch | none — work is on `main`, pushed |
-| Acceptance items done | #8 M1.5 items: loader thread, 250 ms Stop during a refresh wait, stale-load rejection, cancellation cleanup, `DecodedStream: Send` at compile time. Deadline/cap/403-only tests unedited |
-| Acceptance items remaining | (a) run the live `play` example once through the loader; (b) post the IMPLEMENTATION REPORT on #8; (c) the rest of M1.5 — progressive spooling (first audio ≤ 2 s), orphan-spool sweep, seeks inside the downloaded range; (d) #2 candidate-format chain; (e) #10 ruling awaited |
-| Exact next step | `cargo run --example play -- dQw4w9WgXcQ 10 90000` — if it loads and seeks, post the #8 report; if it fails, the loader is the suspect and the failure text goes on #8 |
-| Traps found | A real YouTube Opus stream panics `opus-decoder` 0.1.1 in debug builds at 0.153 s (E-011, issue #10); plain `cargo test` is not an Opus gate without `INFI_REQUIRE_FFMPEG=1`; spool-file counting must run in its own test process (pid is in the filename) or it flakes against parallel tests |
+| Acceptance items done | #8 M1.5 items: loader thread, 250 ms Stop during a refresh wait, stale-load rejection, cancellation cleanup, `DecodedStream: Send` at compile time. Deadline/cap/403-only tests unedited. Live load verified: `213.1 s at 48000 Hz, 2 ch`, seek reported exactly at 90.0 s |
+| Acceptance items remaining | (a) #8 report posted, awaiting `REVIEW`; (b) #11 ruling — `play()` during `Loading` is dropped and the player stays `Paused`; (c) the rest of M1.5 — progressive spooling (first audio ≤ 2 s), orphan-spool sweep, seeks inside the downloaded range; (d) #2 candidate-format chain; (e) #4/#9 awaiting review, #10 ruling awaited |
+| Exact next step | Wait for the consultant on #11 and #8. If #11 is approved, add the play-during-load intent in `start_stream` with a regression test; otherwise start M1.5 progressive spooling. Either way, re-run `cargo run --example play -- dQw4w9WgXcQ 10 90000` and require a `playing` state before claiming playback works |
+| Traps found | A real YouTube Opus stream panics `opus-decoder` 0.1.1 in debug builds at 0.153 s (E-011, issue #10); plain `cargo test` is not an Opus gate without `INFI_REQUIRE_FFMPEG=1`; spool-file counting must run in its own test process (pid is in the filename) or it flakes against parallel tests; `play()` sent during `Loading` is dropped after the async load (#11); a CRLF checkout shows a phantom dirty tree (E-012, fix with `core.autocrlf true`) |
 | Commands to resume | `cd /c/Users/aryan/Documents/infi-G && git status && cargo test && INFI_REQUIRE_FFMPEG=1 cargo test -p infi-g-core --test opus_conformance -- --nocapture` |
 
 Related docs:
@@ -34,6 +34,31 @@ Related docs:
   `consultation-needed`.
 
 ---
+
+## 2026-12-06 — Session 10: deepseek-opencode takeover — #8 verified live, play-during-load escalated
+
+Takeover at the usage-limit handover (`ACTIVE AGENT` already named this agent).
+
+- Gate on Windows MSVC (rustc/cargo 1.99.1), HEAD `06b72e4`, tree clean:
+  `cargo check --all-targets` clean; `cargo test` **101** (96 lib, 1 loader
+  cancel, 3 Opus conformance, 1 Opus throughput); clippy clean;
+  `INFI_REQUIRE_FFMPEG=1 ... opus_conformance` 3 passed with ffmpeg 9.0.2.
+- Live `play` through the loader: `loaded: 213.1 s at 48000 Hz, 2 ch`,
+  `seek -> 90.0 s` reported exactly. But the state sequence was
+  `loading → paused`: `play()` issued before the load finished is dropped by
+  `set_paused` (no stream yet), and `start_stream` then sets `Paused`. Before
+  `1223caa` the load was synchronous, so this is a regression from the async
+  loader and no test covered the ordering.
+- Posted the `## IMPLEMENTATION REPORT` on #8: every M1.5 criterion evidenced,
+  live load and seek evidenced, and the playback-start defect stated plainly.
+  Filed **#11** (`consultation-needed`) with four options; recommended
+  remembering the play intent across `Loading`. Engine behaviour unchanged
+  pending a ruling.
+- E-012 added: a CRLF checkout reports every file modified while every blob is
+  identical after CR removal; fixed locally with `core.autocrlf true` and
+  documented in ONBOARDING §5.
+- This commit is docs-only and goes straight to `main` on the owner's
+  instruction; the reason is in the subject and the `Agent:` trailer is set.
 
 ## 2026-12-06 — Session 9: the loader thread (M1.5, DECISION #8)
 
