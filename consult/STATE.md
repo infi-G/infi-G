@@ -89,6 +89,13 @@ Examples: `resolve` (URL only), `play` (live playback + optional seek), `probe`
   refresher (DECISION #6) and resumes at the next unwritten byte. A real URL
   expiry cannot be forced on demand, so the live path is **unverified**;
   synthetic 403/410 paths are covered by tests.
+- **A real YouTube Opus stream does not decode.** The first one probed (itag
+  251, audio/webm, 213 s) resolves, spools, opens, and reports the exact
+  duration, then panics inside `opus-decoder` 0.1.1 at 0.153 s in a debug build
+  (`attempt to shift left with overflow`, `celt/vq.rs:118`) — E-011, escalated
+  as issue #10. Criterion 7 of #4 is unmet; the Opus gate is proven on the
+  synthetic fixture only. `ffmpeg` decodes the same bytes cleanly, so the file
+  and the demuxer are fine.
 
 ## Decisions already taken (details in `docs/API_DECISIONS.md`)
 

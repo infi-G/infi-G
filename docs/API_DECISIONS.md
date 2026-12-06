@@ -130,7 +130,15 @@ bump is a reviewed change rather than a silent `cargo update`.
 - **Conformance:** `core/tests/opus_conformance.rs` (committed 100 s fixture,
   180 KB, generated with the `ffmpeg` CLI) plus `core/tests/opus_throughput.rs`.
   `ffmpeg` is a development tool for the reference decode, never a build
-  dependency.
+  dependency. The gate run sets `INFI_REQUIRE_FFMPEG=1`, which turns a missing
+  `ffmpeg` into a failure instead of a silent skip.
+- **Known property — 2-frame (42 µs) lag behind libopus:** the pure-Rust
+  decoder emits samples 2 frames (42 µs at 48 kHz) behind libopus for the same
+  bitstream. It is a constant offset, not drift (identical at 10 s, 50 s and
+  95 s), and at that alignment the difference is -67.4 dBFS. It is smaller than
+  one Opus packet (20 ms) and the seek path already trims to the sample, so it
+  is accepted, not compensated. A crate bump that changes the number is a
+  behaviour change and must be re-measured by `opus_conformance`.
 
 ## Notes
 

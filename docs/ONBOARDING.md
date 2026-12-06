@@ -36,7 +36,7 @@ this project, permissive licences only for dependencies.
 | rustc | 1.99.1 (58cf8f9c3 2026-10-13) | `x86_64-pc-windows-msvc`, stable, the only toolchain installed |
 | cargo | 1.99.1 (5f94df478 2026-08-27) | workspace resolver 2 |
 | MSVC | VS Build Tools linker via the MSVC target | `cl.exe` is **not** on the Git Bash `PATH`; you do not need it, `cargo` finds the linker itself |
-| ffmpeg CLI | 9.0.2-full_build-www.gyan.dev | **CLI only**, used by the Opus conformance tests and for fixture/reference generation |
+| ffmpeg CLI | 9.0.2-full_build-www.gyan.dev | **CLI only**, used by the Opus conformance tests and for fixture/reference generation. Required by the gate: set `INFI_REQUIRE_FFMPEG=1` (§4) |
 
 Deliberately absent: **libclang / LLVM** (nothing needs it), **FFmpeg
 development libraries** (E-007), **Android SDK** (`ANDROID_HOME` empty, E-002).
@@ -58,7 +58,16 @@ cargo clippy --all-targets -- -D warnings
 # Opus conformance gate (needs the ffmpeg CLI for the reference decode)
 cargo test -p infi-g-core --test opus_conformance -- --nocapture --test-threads=1
 cargo test -p infi-g-core --test opus_throughput -- --nocapture
+
+# The gate, with `ffmpeg` required: without INFI_REQUIRE_FFMPEG=1 the two
+# conformance tests print SKIPPED and pass when `ffmpeg` is missing, so plain
+# `cargo test` is not a conformance run.
+INFI_REQUIRE_FFMPEG=1 cargo test -p infi-g-core --test opus_conformance -- --nocapture
 ```
+
+Run the `INFI_REQUIRE_FFMPEG=1` form before reporting anything about Opus. With
+it set, a missing `ffmpeg` **fails** the test with `INFI_REQUIRE_FFMPEG=1 but
+the ffmpeg CLI is not on PATH: this run is not a gate`.
 
 Live examples — each writes `infi-g-smoke.db` in the current directory (gitignored):
 

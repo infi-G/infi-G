@@ -12,7 +12,13 @@
 //!
 //! `ffmpeg` is a development tool for the reference decode, not a build
 //! dependency: the decoder itself is pure Rust. Without it these tests print a
-//! skip line and pass, because the gate is meaningless without a reference.
+//! skip line and pass, because the gate is meaningless without a reference —
+//! which is why the gate run sets `INFI_REQUIRE_FFMPEG=1`: then a missing
+//! `ffmpeg` is a failure, not a skip (#4 review item 2).
+//!
+//! ```bash
+//! INFI_REQUIRE_FFMPEG=1 cargo test -p infi-g-core --test opus_conformance -- --nocapture
+//! ```
 
 use std::io::{Read, Write};
 use std::net::TcpListener;
@@ -238,6 +244,15 @@ fn fractional_alignment_finds_a_synthetic_shift() {
 
 fn skip_without_ffmpeg() -> bool {
     if Command::new("ffmpeg").arg("-version").output().is_err() {
+        // `cargo test` alone is not a gate: without a reference decode these
+        // tests prove nothing. The gate run sets `INFI_REQUIRE_FFMPEG=1`, and
+        // then a missing `ffmpeg` fails instead of skipping (#4 review item 2).
+        let required = std::env::var("INFI_REQUIRE_FFMPEG").ok().as_deref() == Some("1");
+        assert!(
+            !required,
+            "INFI_REQUIRE_FFMPEG=1 but the ffmpeg CLI is not on PATH: this run is not a gate"
+        );
+
         eprintln!("SKIPPED: the ffmpeg CLI is not on PATH, so no reference decode is possible");
         return true;
     }

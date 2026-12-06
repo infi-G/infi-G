@@ -223,6 +223,38 @@ decoder and the output queue; same-rate tracks bypass it entirely.
   `subscribers` as `None` for these cards, so the model keeps them optional
   rather than filling them from a second request.
 
+## E-011 — A real YouTube Opus stream panics the decoder in a debug build
+
+- **Status:** open — escalated as issue #10; no ruling yet
+- **Area:** rust / network
+- **Symptom:** the first real itag 251 stream (audio/webm, Opus, 213 s,
+  3 433 755 bytes) spools and opens correctly, then every decode run dies at
+  `thread 'main' panicked at opus-decoder-0.1.1\src\celt\vq.rs:118:21:
+  attempt to shift left with overflow`, at **7 368 frames = 0.153 s** into the
+  track. `cargo test` cannot see it: the 100 s synthetic fixture passes all
+  four conformance tests.
+- **Cause:** `extract_collapse_mask` builds the anti-collapse mask as a `u8`
+  with `mask |= 1 << i` for `i in 0..b`. Short-block counts above 8 push the
+  literal past the width of a `u8`, so `1u8 << 8` overflows. The synthetic
+  single-tone fixture never reaches that parameter range; real music does, on
+  the fourth packet. Debug builds panic. A build without debug assertions would
+  wrap instead and silently drop the collapse bit, which can misapply
+  anti-collapse on transient frames — not measured here, because a release
+  build of this tree was not completed.
+- **Fix:** none. The crate has only 0.1.0 and 0.1.1, so there is no bump to
+  take. Either patch the vendored crate (a dependency decision, like the
+  `innertube-rs` patch) or keep the resolve chain on MP4/AAC. Both need a
+  ruling — see issue #10.
+- **Verified:** the same bytes decode cleanly with `ffmpeg -i target/tmp/real.webm
+  -f null -` (exit 0, full 213 s), `ffprobe` reports `codec_name=opus`,
+  `sample_rate=48000`, `channels=2`; the reported duration matches the player
+  response exactly (213 061 ms vs 213 061 ms). So the file is valid and the
+  fault is in the decoder, not the stream or the demuxer.
+- **Rule:** a synthetic conformance fixture proves the happy path only. A codec
+  backend is not done until one real file from the production source has been
+  decoded end to end — different content exercises different bitstream
+  parameters.
+
 ---
 
 ## Template
