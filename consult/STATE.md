@@ -50,8 +50,8 @@ Examples: `resolve` (URL only), `play` (live playback + optional seek), `probe`
 
 ## Verified this session (numbers, not adjectives)
 
-- `cargo check --all-targets` clean; `cargo test` **98/98** (94 lib, 3 Opus
-  conformance, 1 Opus throughput); `cargo clippy
+- `cargo check --all-targets` clean; `cargo test` **101/101** (96 lib, 1 loader
+  cancellation, 3 Opus conformance, 1 Opus throughput); `cargo clippy
   --all-targets -- -D warnings` clean. The Opus gate is run as
   `INFI_REQUIRE_FFMPEG=1 cargo test -p infi-g-core --test opus_conformance`.
 - Opus seek, four targets (10.0, 45.5, 90.0, 99.0 s): placement **-96 frames
@@ -132,8 +132,8 @@ Examples: `resolve` (URL only), `play` (live playback + optional seek), `probe`
 ## Debt register (repayment trigger in brackets)
 
 1. First note waits for the full spool (trigger: **M1.5, before M4**).
-2. An in-flight download cannot be cancelled; Stop/Load wait for it (trigger:
-   **M1.5, before M4**).
+2. ~~An in-flight download cannot be cancelled~~ — **repaid** by DECISION #8:
+   the loader checks one cancellation flag between range requests.
 3. A crash leaves `infi-g-stream-*.m4a` in temp, because cleanup runs only on
    drop (trigger: **M1.5, before M4**).
 3a. Format chain narrowed to MP4/AAC, approved temporary on 2026-12-04.
@@ -142,10 +142,9 @@ Examples: `resolve` (URL only), `play` (live playback + optional seek), `probe`
 3b. ~~No re-resolve on a 403 during playback~~ — **repaid** (DECISION #6):
    `StreamRefresher` is mandatory on `Player::start`, 403/410 only, at most two
    refreshes. Not yet exercised against a real expiry (see above).
-3c. An in-flight refresh blocks the engine thread for up to 20 s, so Stop is
-   queued rather than answered during it. Repaid by DECISION #8: stream
-   acquisition moves to a cancellable loader thread (trigger: **M1.5 (loader
-   thread), before M4**).
+3c. ~~An in-flight refresh blocks the engine thread for up to 20 s~~ —
+   **repaid** by DECISION #8: spool, refresh, probe and decoder construction run
+   on a cancellable loader thread; Stop is answered well inside 250 ms.
 3d. Opus seek placement is within one packet (measured 2 ms early), not
    sample-exact; the reported position is exact. Repayment triggers, any one:
    (a) a measured placement error above 10 ms on a real YouTube Opus stream;

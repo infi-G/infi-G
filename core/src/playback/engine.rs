@@ -13,7 +13,7 @@
 //! UI ◀─ PlayerEvent ── engine                          ◀── frames played
 //! ```
 
-use std::sync::atomic::{AtomicU32, AtomicU64, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::Arc;
 use std::thread;
@@ -22,6 +22,7 @@ use std::time::{Duration, Instant};
 use crate::error::{AppError, ErrorSource};
 use crate::playback::convert::{to_stereo, ChannelFormat, RateConverter};
 use crate::playback::decoder::DecodedStream;
+use crate::playback::loader::{self, Loader};
 use crate::playback::output::AudioOutput;
 use crate::playback::refresh::StreamRefresher;
 
@@ -147,6 +148,9 @@ impl Player {
                     events: event_tx,
                     shared: engine_shared,
                     stream: None,
+                    loader: None,
+                    loader_alive: Arc::new(AtomicBool::new(false)),
+                    generation: 0,
                     refresher,
                     volume: 1.0,
                     last_progress: Instant::now(),
@@ -210,6 +214,14 @@ impl Player {
         self.shared.duration_ms.load(Ordering::Relaxed)
     }
 
+    /// Whether the loader thread of the most recent [`Player::load`] is still
+    /// running. Exposed for the cancellation tests (DECISION #8); the UI does
+    /// not need it.
+    #[doc(hidden)]
+    pub fn loader_running(&self) -> bool {
+        self.shared.loader_running.load(Ordering::Relaxed)
+    }
+
     /// Non-blocking event poll, for the UI's frame loop.
     pub fn poll(&self) -> Option<PlayerEvent> {
         self.events.try_recv().ok()
@@ -236,6 +248,8 @@ struct Shared {
     position_frames: AtomicU64,
     duration_ms: AtomicU64,
     sample_rate: AtomicU32,
+    /// True while the loader thread of the current load is alive.
+    loader_running: AtomicBool,
 }
 
 impl Shared {
@@ -245,6 +259,7 @@ impl Shared {
             position_frames: AtomicU64::new(0),
             duration_ms: AtomicU64::new(0),
             sample_rate: AtomicU32::new(48_000),
+            loader_running: AtomicBool::new(false),
         }
     }
 
@@ -289,6 +304,14 @@ struct Engine {
     events: Sender<PlayerEvent>,
     shared: Arc<Shared>,
     stream: Option<OpenStream>,
+    /// The loader of the current `Load`, if one is still running.
+    loader: Option<Loader>,
+    /// Liveness of the most recent loader thread, so a cancelled one can be
+    /// observed to exit (DECISION #8 failure mode 2).
+    loader_alive: Arc<AtomicBool>,
+    /// Bumped by every `Load`, `Stop` and close; a loader answers with the
+    /// generation it was started for, and the engine drops anything stale.
+    generation: u64,
     refresher: Arc<dyn StreamRefresher>,
     volume: f32,
     last_progress: Instant,
@@ -326,18 +349,76 @@ impl Engine {
     }
 
     fn load(&mut self, track_id: &str, url: &str) {
+        // Cancels any loader in flight and invalidates its result, so a late
+        // stream can never become the current one (DECISION #8).
         self.close();
 
         self.shared.set_state(PlaybackState::Loading);
         self.emit(PlayerEvent::State(PlaybackState::Loading));
 
-        let started = Instant::now();
+        let generation = self.generation;
 
-        let opened = DecodedStream::open(url, track_id, self.refresher.as_ref())
-            .and_then(|decoded| AudioOutput::open().map(|output| (decoded, output)));
+        // DECISION #8: the network does not run on the engine thread, so Stop,
+        // Pause and a newer Load are answered while a spool or a refresh waits.
+        match loader::spawn(
+            generation,
+            track_id.to_owned(),
+            url.to_owned(),
+            Arc::clone(&self.refresher),
+        ) {
+            Ok(spawned) => {
+                self.loader_alive = Arc::clone(&spawned.alive);
+                self.loader = Some(spawned);
+            }
+            Err(error) => self.fail(AppError::transient(
+                ErrorSource::Playback,
+                format!("cannot start the loader: {error}"),
+            )),
+        }
+    }
 
-        let (decoded, output) = match opened {
-            Ok(pair) => pair,
+    /// Fold a finished loader into playback, or drop it when a newer `Load` or
+    /// a `Stop` has invalidated it.
+    fn poll_loader(&mut self) {
+        let Some(loader) = self.loader.as_ref() else {
+            return;
+        };
+
+        let outcome = match loader.outcome.try_recv() {
+            Ok(outcome) => outcome,
+            Err(mpsc::TryRecvError::Empty) => return,
+            Err(mpsc::TryRecvError::Disconnected) => {
+                self.loader = None;
+                self.fail(AppError::transient(
+                    ErrorSource::Playback,
+                    "the loader thread ended without an answer".to_owned(),
+                ));
+                return;
+            }
+        };
+
+        self.loader = None;
+
+        if outcome.generation != self.generation {
+            // Dropping the stale stream deletes its spool file.
+            tracing::debug!(
+                target: "playback",
+                "dropping a stale load (generation {})",
+                outcome.generation
+            );
+            return;
+        }
+
+        match outcome.result {
+            Ok(decoded) => self.start_stream(decoded, outcome.elapsed),
+            Err(error) => self.fail(error),
+        }
+    }
+
+    /// The engine half of a load: output device, converter, events.
+    fn start_stream(&mut self, decoded: DecodedStream, elapsed: Duration) {
+        let output = match AudioOutput::open() {
+            Ok(output) => output,
             Err(error) => {
                 self.fail(error);
                 return;
@@ -368,11 +449,12 @@ impl Engine {
             .store(0, Ordering::Relaxed);
 
         // Spooling is the M1 path, so the load cost is logged rather than
-        // guessed: it is the debt that M1.5 repays (DECISION #3).
+        // guessed: it is the debt that M1.5 repays (DECISION #3). The time is
+        // the loader's, measured on its own thread.
         tracing::info!(
             target: "playback",
             "loaded in {} ms, {} bytes spooled",
-            started.elapsed().as_millis(),
+            elapsed.as_millis(),
             decoded.spooled_bytes
         );
 
@@ -482,6 +564,12 @@ impl Engine {
     }
 
     fn maintain(&mut self) {
+        self.poll_loader();
+
+        self.shared
+            .loader_running
+            .store(self.loader_alive.load(Ordering::Relaxed), Ordering::Relaxed);
+
         self.fill();
 
         if self.stream.is_some() {
@@ -600,6 +688,14 @@ impl Engine {
     }
 
     fn close(&mut self) {
+        // A new generation invalidates whatever a loader is still doing; the
+        // flag then tells it to stop early and delete its own spool.
+        self.generation = self.generation.wrapping_add(1);
+
+        if let Some(loader) = self.loader.take() {
+            loader.cancel.cancel();
+        }
+
         if let Some(stream) = self.stream.take() {
             stream.output.set_active(false);
             stream.output.clear();
@@ -825,6 +921,132 @@ mod tests {
             "Stop must be answered once the refresh deadline has passed"
         );
         assert_eq!(player.state(), PlaybackState::Idle);
+    }
+
+    /// A refresher that never answers, for the DECISION #8 tests.
+    struct NeverReturns;
+
+    impl StreamRefresher for NeverReturns {
+        fn refresh(&self, _track_id: &str) -> Result<String, AppError> {
+            std::thread::sleep(Duration::from_secs(10));
+            Err(AppError::transient(
+                ErrorSource::Playback,
+                "this refresher never returns",
+            ))
+        }
+    }
+
+    /// Answers after a delay, so a load can be superseded while it waits.
+    struct DelayedPoint {
+        url: String,
+        delay: Duration,
+    }
+
+    impl StreamRefresher for DelayedPoint {
+        fn refresh(&self, _track_id: &str) -> Result<String, AppError> {
+            std::thread::sleep(self.delay);
+            Ok(self.url.clone())
+        }
+    }
+
+    /// DECISION #8, failure mode 4: while a refresh waits, the engine thread
+    /// must still answer Stop.
+    #[test]
+    fn stop_is_answered_within_250_ms_during_a_refresh_wait() {
+        use crate::test_support::http::{serve, Step};
+
+        // Refused forever, so the spool has to ask the refresher, which hangs.
+        let source = serve(
+            vec![0u8; 1024],
+            vec![Step::Refuse(403), Step::Refuse(403)],
+        );
+
+        let player = Player::start(Arc::new(NeverReturns)).expect("engine starts");
+        player.load("yt:test", source.url.clone());
+
+        // Let the loader reach the refresh.
+        std::thread::sleep(Duration::from_millis(200));
+
+        let started = std::time::Instant::now();
+        player.stop();
+
+        let mut idle_after = None;
+        while let Ok(event) = player
+            .events()
+            .recv_timeout(Duration::from_secs(5))
+        {
+            if matches!(event, PlayerEvent::State(PlaybackState::Idle)) {
+                idle_after = Some(started.elapsed());
+                break;
+            }
+        }
+
+        let idle_after = idle_after.expect("Stop must be answered while a refresh waits");
+        assert!(
+            idle_after < Duration::from_millis(250),
+            "Stop took {idle_after:?} during a refresh wait"
+        );
+    }
+
+    /// DECISION #8, failure mode 1: a load superseded by a newer one must never
+    /// deliver its stream afterwards.
+    #[test]
+    fn a_stale_load_never_becomes_the_loaded_track() {
+        use crate::test_support::http::{serve, Step};
+        use crate::test_support::wav_bytes;
+
+        // Slow: refused once, then a refresh that takes 400 ms before the file
+        // is served. Fast: loads immediately and lasts 2 s instead of 20 s.
+        let slow = serve(
+            wav_bytes(20.0, 8_000),
+            vec![Step::Refuse(403), Step::Send { limit: None }],
+        );
+        let fast = serve(wav_bytes(2.0, 8_000), vec![Step::Send { limit: None }]);
+
+        let player = Player::start(Arc::new(DelayedPoint {
+            url: slow.url.clone(),
+            delay: Duration::from_millis(400),
+        }))
+        .expect("engine starts");
+
+        player.load("yt:slow", slow.url.clone());
+        std::thread::sleep(Duration::from_millis(100));
+        player.load("yt:fast", fast.url.clone());
+
+        let mut durations = Vec::new();
+        let deadline = std::time::Instant::now() + Duration::from_secs(15);
+        while std::time::Instant::now() < deadline && durations.is_empty() {
+            if let Ok(PlayerEvent::Loaded { duration_ms, .. }) =
+                player.events().recv_timeout(Duration::from_millis(100))
+            {
+                durations.push(duration_ms);
+            }
+        }
+
+        assert_eq!(durations.len(), 1, "the fast load must report Loaded");
+        assert!(
+            durations[0].abs_diff(2_000) <= 50,
+            "the loaded track is {} ms, not the fast one",
+            durations[0]
+        );
+
+        // The slow load finishes during this window; its stream must be dropped
+        // instead of replacing the current track.
+        std::thread::sleep(Duration::from_secs(1));
+        while let Ok(event) = player.events().recv_timeout(Duration::from_millis(100)) {
+            if let PlayerEvent::Loaded { duration_ms, .. } = event {
+                durations.push(duration_ms);
+            }
+        }
+
+        assert_eq!(
+            durations.len(),
+            1,
+            "a stale load produced Loaded: {durations:?}"
+        );
+        assert!(player.duration_ms().abs_diff(2_000) <= 50);
+
+        player.stop();
     }
 
     /// DECISION #9: the position the engine reports after a seek is the

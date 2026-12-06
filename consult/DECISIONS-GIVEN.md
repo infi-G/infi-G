@@ -314,8 +314,15 @@ answered within 250 ms during a refresh wait; the stale-result test; the leak
 test; the 20 s deadline, two-refresh cap and 403/410-only rule keep their tests
 unedited.
 
-Status: documentation items done; the loader thread is open, scheduled as the
-first item of M1.5.
+Status: implemented. The loader thread landed with the M1.5 items: `loader.rs`
+(spool, refresh, probe and decoder construction off the engine thread, one
+generation-tagged answer, one cancellation flag), the stale-load test, the
+cancellation test (`core/tests/loader_cancel.rs`, its own process so the spool
+count is meaningful), Stop answered within 250 ms during a refresh wait, and a
+compile-time `DecodedStream: Send` assertion instead of `unsafe impl Send`. The
+20 s deadline, two-refresh cap and 403/410-only tests are unedited. Progressive
+spooling (first audio within 2 s) is the remaining M1.5 item and is not part of
+this decision.
 
 ---
 

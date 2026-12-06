@@ -34,6 +34,7 @@ use reqwest::StatusCode;
 use crate::playback::opus::{
     OpusAudio, OpusHead, MAX_TIMESTAMP_TRIM_FRAMES, OPUS_PREROLL_MS, OPUS_SAMPLE_RATE,
 };
+use crate::playback::loader::Cancel;
 use crate::playback::refresh::StreamRefresher;
 use symphonia::core::audio::SampleBuffer;
 use symphonia::core::codecs::{Decoder, DecoderOptions, CODEC_TYPE_OPUS};
@@ -95,7 +96,9 @@ fn spool(
     url: &str,
     track_id: &str,
     refresher: &dyn StreamRefresher,
+    cancel: Option<&Cancel>,
 ) -> Result<(Spool, u64), AppError> {
+    let cancelled = |cancel: Option<&Cancel>| cancel.is_some_and(Cancel::is_cancelled);
     let client = Client::builder()
         .connect_timeout(Duration::from_secs(10))
         .timeout(Duration::from_secs(60))
@@ -121,6 +124,10 @@ fn spool(
     let mut refreshes = 0u32;
 
     loop {
+        if cancelled(cancel) {
+            return Err(Cancel::cancellation(track_id));
+        }
+
         let response = client
             .get(&current)
             .header(RANGE, format!("bytes={written}-"))
@@ -186,6 +193,12 @@ fn spool(
         let mut response = response;
         let copied = io::copy(&mut response, &mut file).map_err(stream_io_error)?;
         written += copied;
+
+        // `io::copy` can run for seconds on a slow link, so the flag is read
+        // again between chunks rather than only between requests (DECISION #8).
+        if cancelled(cancel) {
+            return Err(Cancel::cancellation(track_id));
+        }
 
         if copied == 0 {
             break;
@@ -332,7 +345,19 @@ impl DecodedStream {
         track_id: &str,
         refresher: &dyn StreamRefresher,
     ) -> Result<Self, AppError> {
-        let (spool, spooled_bytes) = spool(url, track_id, refresher)?;
+        Self::open_cancellable(url, track_id, refresher, None)
+    }
+
+    /// [`Self::open`], with a flag that abandons the download between range
+    /// requests. The spool file is deleted when the cancelled stream is dropped
+    /// (DECISION #8: Stop must not wait for a download).
+    pub fn open_cancellable(
+        url: &str,
+        track_id: &str,
+        refresher: &dyn StreamRefresher,
+        cancel: Option<&Cancel>,
+    ) -> Result<Self, AppError> {
+        let (spool, spooled_bytes) = spool(url, track_id, refresher, cancel)?;
 
         let file = File::open(spool.path()).map_err(|error| {
             AppError::permanent(
@@ -701,7 +726,7 @@ mod tests {
         let fresh = serve(audio.clone(), vec![Step::Send { limit: None }]);
         let refresher = ScriptedRefresher::new(&fresh.url);
 
-        let (spool, written) = spool(&dead.url, "yt:test", refresher.as_ref()).expect("spool");
+        let (spool, written) = spool(&dead.url, "yt:test", refresher.as_ref(), None).expect("spool");
 
         assert_eq!(written, audio.len() as u64);
         assert_eq!(read_spool(&spool), audio);
@@ -718,7 +743,7 @@ mod tests {
         let fresh = serve(audio.clone(), vec![Step::Send { limit: None }]);
         let refresher = ScriptedRefresher::new(&fresh.url);
 
-        let (spool, written) = spool(&dead.url, "yt:test", refresher.as_ref()).expect("spool");
+        let (spool, written) = spool(&dead.url, "yt:test", refresher.as_ref(), None).expect("spool");
 
         assert_eq!(written, audio.len() as u64);
         assert_eq!(read_spool(&spool), audio, "the spool must be byte-identical");
@@ -745,7 +770,7 @@ mod tests {
         );
         let refresher = ScriptedRefresher::new(&fresh.url);
 
-        let (spool, written) = spool(&dead.url, "yt:test", refresher.as_ref()).expect("spool");
+        let (spool, written) = spool(&dead.url, "yt:test", refresher.as_ref(), None).expect("spool");
 
         assert_eq!(written, second.len() as u64);
         assert_eq!(read_spool(&spool), second);
@@ -761,7 +786,7 @@ mod tests {
         let dead = serve(audio, vec![Step::Refuse(403); 6]);
         let refresher = ScriptedRefresher::new(&dead.url);
 
-        let error = spool(&dead.url, "yt:test", refresher.as_ref()).expect_err("refused");
+        let error = spool(&dead.url, "yt:test", refresher.as_ref(), None).expect_err("refused");
 
         assert!(error.is_transient(), "{error:?}");
         assert!(error.to_string().contains("refused after 2 refreshes"), "{error}");
@@ -774,7 +799,7 @@ mod tests {
             let dead = serve(body(64), vec![Step::Refuse(code)]);
             let refresher = ScriptedRefresher::new("http://127.0.0.1:9/never");
 
-            let error = spool(&dead.url, "yt:test", refresher.as_ref()).expect_err("status");
+            let error = spool(&dead.url, "yt:test", refresher.as_ref(), None).expect_err("status");
 
             assert!(error.is_transient(), "{code}: {error:?}");
             assert!(error.to_string().contains(&code.to_string()), "{code}: {error}");
@@ -792,7 +817,7 @@ mod tests {
         );
         let refresher = ScriptedRefresher::failing(&dead.url, failure.clone());
 
-        let error = spool(&dead.url, "yt:test", refresher.as_ref()).expect_err("permanent");
+        let error = spool(&dead.url, "yt:test", refresher.as_ref(), None).expect_err("permanent");
 
         assert!(matches!(
             error,

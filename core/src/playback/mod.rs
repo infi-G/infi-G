@@ -25,6 +25,7 @@
 pub mod convert;
 pub mod decoder;
 pub mod engine;
+pub mod loader;
 pub mod opus;
 pub mod output;
 pub mod queue;
@@ -33,6 +34,7 @@ pub mod refresh;
 pub use convert::{to_stereo, ChannelFormat, RateConverter};
 pub use decoder::DecodedStream;
 pub use engine::{Player, PlayerEvent, PlaybackState};
+pub use loader::{Cancel, Loader};
 pub use output::AudioOutput;
 pub use queue::{Advance, Previous, Queue, QueueItem, RepeatMode, PREVIOUS_WINDOW_MS};
 pub use refresh::StreamRefresher;
