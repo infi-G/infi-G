@@ -115,7 +115,7 @@ Examples: `resolve` (URL only), `play` (live playback + optional seek), `probe`
 6. Stream input: **spool to temp file, decode from disk** (demuxer needs the
    index; network seeks were ~200 ms each).
 7. Format preference: **MP4/AAC only**, approved as a temporary narrowing on
-   2026-12-05 (DECISION #2) and repaid by the candidate list + Opus decoder
+   2026-12-04 (DECISION #2) and repaid by the candidate list + Opus decoder
    before M4.
 
 ## Fallback chains as they exist today

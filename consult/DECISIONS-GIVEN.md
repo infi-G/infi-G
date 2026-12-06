@@ -25,6 +25,14 @@ Constraints / acceptance criteria:
    `innertube-rs`)
 
 Commits: `ce96aea` (#1 and #5), `eb4495e` (#2), `ddc4a43` (#3), `923bd38` (#6); the session entry in `docs/HANDOFF.md` lists them by task.
+
+Review corrections (2026-12-06): the report's section 6 said no existing test's
+assertion was changed, which contradicted criterion 3 above; the one assertion
+that changed is `missing_audio_format_is_permanent` → renamed and re-asserted as
+`missing_format_advances_to_the_next_client`, and the GitHub report was edited to
+say so. `consult/STATE.md` dated this approval 2026-12-05 in "Decisions already
+taken"; it now says 2026-12-04 throughout, the date in the decision.
+
 Status: implemented.
 
 ---
@@ -58,6 +66,14 @@ Proven by probe (deleted after use): an unmatchable container returns
 previously became a permanent 404 and stopped the chain.
 
 Commits: `ce96aea` (#1 and #5), `eb4495e` (#2), `ddc4a43` (#3), `923bd38` (#6); the session entry in `docs/HANDOFF.md` lists them by task.
+
+Review corrections (2026-12-06): the report's section 6 said no existing test's
+assertion was changed, which contradicted criterion 3 above; the one assertion
+that changed is `missing_audio_format_is_permanent` → renamed and re-asserted as
+`missing_format_advances_to_the_next_client`, and the GitHub report was edited to
+say so. `consult/STATE.md` dated this approval 2026-12-05 in "Decisions already
+taken"; it now says 2026-12-04 throughout, the date in the decision.
+
 Status: implemented. The candidate-list chain (option 2) still waits for #4.
 
 ---
@@ -82,6 +98,14 @@ Constraints / acceptance criteria:
    and #6 close. ✅
 
 Commits: `ce96aea` (#1 and #5), `eb4495e` (#2), `ddc4a43` (#3), `923bd38` (#6); the session entry in `docs/HANDOFF.md` lists them by task.
+
+Review corrections (2026-12-06): the report's section 6 said no existing test's
+assertion was changed, which contradicted criterion 3 above; the one assertion
+that changed is `missing_audio_format_is_permanent` → renamed and re-asserted as
+`missing_format_advances_to_the_next_client`, and the GitHub report was edited to
+say so. `consult/STATE.md` dated this approval 2026-12-05 in "Decisions already
+taken"; it now says 2026-12-04 throughout, the date in the decision.
+
 Status: implemented. Test count 68/68.
 
 ---
