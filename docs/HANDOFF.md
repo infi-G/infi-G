@@ -13,7 +13,7 @@ is next, and what is blocking.
 | Agent | deepseek-main |
 | Date and time | 2026-12-06 13:19 |
 | Issue and decision | none in flight. #4, #6 and #7 implementation reports are posted and awaiting `## REVIEW`; #8 and #9 are open consultations filed this session; Task 0 (implementer docs) committed with no issue of its own |
-| Last green commit and test count | `e29444b`; **97** tests (93 lib, 3 Opus conformance, 1 Opus throughput) |
+| Last green commit and test count | last **code** commit `e29444b`; **97** tests (93 lib, 3 Opus conformance, 1 Opus throughput). Later commits are docs only |
 | WIP branch | none — work is on `main` |
 | Acceptance items done | #4: 1–4, 6, 8, 9. #6: follow-up items 8 and 9. #2: crate-anchored classification. #7: all items |
 | Acceptance items remaining | #4 item 5 (seek placement, escalated as #9) and item 7 (real Opus stream, blocked on the #2 candidate list) |
