@@ -4,21 +4,21 @@ Living document. **Read this first, update it last, every session.**
 Newest entry on top. Keep entries short: what changed, what was decided, what
 is next, and what is blocking.
 
-**ACTIVE AGENT: deepseek-main since 2026-12-06 13:19**
+**ACTIVE AGENT: deepseek-opencode since 2026-12-06 15:50 (handover from deepseek-main, usage limit)**
 
 ## Current task
 
 | Field | Value |
 | --- | --- |
-| Agent | deepseek-main |
-| Date and time | 2026-12-06 15:10 |
-| Issue and decision | The 2026-12-06 batch is done: #4 review items and the 42 µs note, #9 DECISION, #8 documentation items, #2's two corrections. #1/#2/#3/#5/#6/#7 closed as completed. Open: #4 (criterion 7), #8 (loader thread at M1.5), #9 (awaiting review), **#10** (new consultation: a real Opus stream panics the decoder) |
-| Last green commit and test count | `bfe345f`; **98** tests (94 lib, 3 Opus conformance, 1 Opus throughput) |
-| WIP branch | none — work is on `main` |
-| Acceptance items done | #4 review items 1–2 + nit; #9 criteria 1–5; #8 documentation items 1–4; #2 corrections 1–2 |
-| Acceptance items remaining | #10 awaits a ruling; #9 awaits `## REVIEW`; #4 criterion 7 and #8's loader thread are blocked on M1.5/#10 |
-| Exact next step | nothing to implement until the Consultant rules on #10. The next implementation work is M1.5 (loader thread first, per DECISION #8) and the #2 candidate-format list — neither is started |
-| Traps found | A real YouTube Opus stream panics `opus-decoder` 0.1.1 in debug builds at 0.153 s (E-011); plain `cargo test` is not an Opus gate without `INFI_REQUIRE_FFMPEG=1`; the engine reports the seek target exactly while Opus audio lands 2 ms early by container quantisation |
+| Agent | **deepseek-opencode** — deepseek-main handed over at its usage limit |
+| Date and time | 2026-12-06 15:50 |
+| Issue and decision | #8 DECISION, M1.5 first item: the loader thread is **implemented and committed** (`1223caa`). Not yet reported on the issue, not yet verified live against YouTube |
+| Last green commit and test count | `1223caa`; **101** tests (96 lib, 1 loader cancellation, 3 Opus conformance, 1 Opus throughput); clippy clean |
+| WIP branch | none — work is on `main`, pushed |
+| Acceptance items done | #8 M1.5 items: loader thread, 250 ms Stop during a refresh wait, stale-load rejection, cancellation cleanup, `DecodedStream: Send` at compile time. Deadline/cap/403-only tests unedited |
+| Acceptance items remaining | (a) run the live `play` example once through the loader; (b) post the IMPLEMENTATION REPORT on #8; (c) the rest of M1.5 — progressive spooling (first audio ≤ 2 s), orphan-spool sweep, seeks inside the downloaded range; (d) #2 candidate-format chain; (e) #10 ruling awaited |
+| Exact next step | `cargo run --example play -- dQw4w9WgXcQ 10 90000` — if it loads and seeks, post the #8 report; if it fails, the loader is the suspect and the failure text goes on #8 |
+| Traps found | A real YouTube Opus stream panics `opus-decoder` 0.1.1 in debug builds at 0.153 s (E-011, issue #10); plain `cargo test` is not an Opus gate without `INFI_REQUIRE_FFMPEG=1`; spool-file counting must run in its own test process (pid is in the filename) or it flakes against parallel tests |
 | Commands to resume | `cd /c/Users/aryan/Documents/infi-G && git status && cargo test && INFI_REQUIRE_FFMPEG=1 cargo test -p infi-g-core --test opus_conformance -- --nocapture` |
 
 Related docs:
@@ -34,6 +34,29 @@ Related docs:
   `consultation-needed`.
 
 ---
+
+## 2026-12-06 — Session 9: the loader thread (M1.5, DECISION #8)
+
+`1223caa`. Stream acquisition left the engine thread. New `playback/loader.rs`:
+one loader per `Load`, owning spool, refresh, probe and decoder construction,
+answering with a single generation-tagged `LoadOutcome`; the engine drops any
+outcome that is not current, and that drop deletes the spool file. The
+refresher is wrapped (`CancellableRefresher`) so its blocking call can be
+abandoned in 50 ms slices, the spool reads the same flag between range requests,
+and `DecodedStream: Send` is asserted at compile time instead of `unsafe impl
+Send`.
+
+Tests 98 → **101**: `stop_is_answered_within_250_ms_during_a_refresh_wait`,
+`a_stale_load_never_becomes_the_loaded_track`, and
+`core/tests/loader_cancel.rs` (its own process, because the spool filename
+contains the pid, so a shared process would count other tests' files).
+
+Debt 2 and 3c repaid in `STATE.md` and `ARCHITECTURE.md` §11; §2's `loader` row
+now names `playback::loader::spawn`.
+
+**Not yet done:** the live `play` example has not been re-run through the loader;
+the #8 report is not posted; progressive spooling and the orphan-spool sweep are
+still open in M1.5.
 
 ## 2026-12-06 — Session 8: the consultant's rulings applied
 
