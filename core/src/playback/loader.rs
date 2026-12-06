@@ -17,7 +17,9 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use crate::error::{AppError, ErrorSource};
-use crate::playback::decoder::DecodedStream;
+use crate::playback::decoder::{
+    DecodedStream, DownloadStep, Progress, SpoolDownload, FIRST_AUDIO_BYTES,
+};
 use crate::playback::refresh::StreamRefresher;
 
 /// How long one wait for a refresh may run before the flag is read again.
@@ -139,15 +141,13 @@ pub fn spawn(
     track_id: String,
     url: String,
     refresher: Arc<dyn StreamRefresher>,
+    wake: Arc<AtomicBool>,
 ) -> std::io::Result<Loader> {
     let cancel = Cancel::new();
     let alive = Arc::new(AtomicBool::new(true));
     let (tx, rx) = mpsc::channel();
 
-    let cancellable = Arc::new(CancellableRefresher::new(
-        refresher,
-        cancel.clone(),
-    ));
+    let cancellable = Arc::new(CancellableRefresher::new(refresher, cancel.clone()));
     let loader_cancel = cancel.clone();
     let loader_alive = Arc::clone(&alive);
     let name = track_id.clone();
@@ -156,18 +156,43 @@ pub fn spawn(
         .name(format!("loader-{generation}"))
         .spawn(move || {
             let started = Instant::now();
-            let result = DecodedStream::open_cancellable(
+            let progress = Arc::new(Progress::new(loader_cancel.clone(), Arc::clone(&wake)));
+
+            let mut handed_over = false;
+            let mut hand_over = |stream: DecodedStream| {
+                handed_over = true;
+                let _ = tx.send(LoadOutcome {
+                    generation,
+                    elapsed: started.elapsed(),
+                    result: Ok(stream),
+                });
+            };
+
+            let result = acquire(
                 &url,
                 &name,
                 cancellable.as_ref(),
-                Some(&loader_cancel),
+                &loader_cancel,
+                &progress,
+                &mut hand_over,
             );
 
-            let _ = tx.send(LoadOutcome {
-                generation,
-                elapsed: started.elapsed(),
-                result,
-            });
+            match result {
+                Ok(()) => {}
+                Err(error) if handed_over => {
+                    // The reader is already playing from the spool; surfacing
+                    // the error through `Progress` fails the stream with the
+                    // classified error instead of a generic end of file.
+                    progress.fail(error);
+                }
+                Err(error) => {
+                    let _ = tx.send(LoadOutcome {
+                        generation,
+                        elapsed: started.elapsed(),
+                        result: Err(error),
+                    });
+                }
+            }
 
             loader_alive.store(false, Ordering::SeqCst);
         })?;
@@ -178,4 +203,51 @@ pub fn spawn(
         outcome: rx,
         alive,
     })
+}
+
+/// Download until the first fragment can be opened (M1.5 progressive
+/// spooling), hand the stream over, then keep downloading.
+///
+/// `Ok(())` means the stream was handed over while downloading, or opened
+/// whole and handed over at the end. An error before the handover is returned
+/// to the engine; an error after it is published on `progress`.
+fn acquire(
+    url: &str,
+    track_id: &str,
+    refresher: &dyn StreamRefresher,
+    cancel: &Cancel,
+    progress: &Arc<Progress>,
+    hand_over: &mut dyn FnMut(DecodedStream),
+) -> Result<(), AppError> {
+    let mut download = SpoolDownload::start(url, track_id, Some(Arc::clone(progress)))?;
+    let mut handed_over = false;
+
+    loop {
+        let step = download.step(refresher, Some(cancel), !handed_over)?;
+
+        if !handed_over && download.written() >= FIRST_AUDIO_BYTES {
+            // The probe can still fail while the index is incomplete; that is
+            // expected, so keep downloading and try at the next response.
+            if let Ok(stream) = DecodedStream::open_partial(download.spool(), Arc::clone(progress))
+            {
+                hand_over(stream);
+                handed_over = true;
+            }
+        }
+
+        if step == DownloadStep::Done {
+            break;
+        }
+    }
+
+    if handed_over {
+        progress.finish();
+        return Ok(());
+    }
+
+    let (spool, spooled_bytes) = download.finish()?;
+    let stream = DecodedStream::open_spooled(spool, spooled_bytes)?;
+    progress.finish();
+    hand_over(stream);
+    Ok(())
 }

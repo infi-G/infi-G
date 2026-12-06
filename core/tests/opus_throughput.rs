@@ -10,7 +10,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Instant;
 
-use infi_g_core::playback::DecodedStream;
+use infi_g_core::playback::{Decoded, DecodedStream};
 use infi_g_core::{AppError, ErrorSource, StreamRefresher};
 
 const RATE: usize = 48_000;
@@ -80,7 +80,7 @@ fn opus_decodes_at_least_ten_times_realtime() {
     let started = Instant::now();
     let mut frames = 0usize;
 
-    while let Some(packet) = stream.next_packet().expect("decode") {
+    while let Decoded::Samples(packet) = stream.next_packet().expect("decode") {
         frames += packet.len() / 2;
     }
 

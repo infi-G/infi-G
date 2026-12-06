@@ -21,7 +21,7 @@ use std::time::{Duration, Instant};
 
 use crate::error::{AppError, ErrorSource};
 use crate::playback::convert::{to_stereo, ChannelFormat, RateConverter};
-use crate::playback::decoder::DecodedStream;
+use crate::playback::decoder::{Decoded, DecodedStream, Seeked};
 use crate::playback::loader::{self, Loader};
 use crate::playback::output::AudioOutput;
 use crate::playback::refresh::StreamRefresher;
@@ -177,6 +177,7 @@ impl Player {
     /// Resolve-to-playback boundary: hand the engine the track id and its
     /// resolved URL. The `Loaded` event follows when the stream is open.
     pub fn load(&self, track_id: impl Into<String>, url: impl Into<String>) {
+        self.abort_wait();
         self.send(Command::Load {
             track_id: track_id.into(),
             url: url.into(),
@@ -188,15 +189,24 @@ impl Player {
     }
 
     pub fn pause(&self) {
+        self.abort_wait();
         self.send(Command::Pause);
     }
 
     pub fn seek(&self, position_ms: u64) {
+        self.abort_wait();
         self.send(Command::Seek { position_ms });
     }
 
     pub fn stop(&self) {
+        self.abort_wait();
         self.send(Command::Stop);
+    }
+
+    /// Wake a read or seek that is blocked on the download edge, so the
+    /// command behind it is answered instead of waiting for more bytes.
+    fn abort_wait(&self) {
+        self.shared.abort.store(true, Ordering::SeqCst);
     }
 
     pub fn set_volume(&self, volume: f32) {
@@ -251,6 +261,9 @@ struct Shared {
     sample_rate: AtomicU32,
     /// True while the loader thread of the current load is alive.
     loader_running: AtomicBool,
+    /// Set by `Player` before a command that must interrupt a read waiting on
+    /// the download edge (M1.5 progressive spooling). Shared with the loader.
+    abort: Arc<AtomicBool>,
 }
 
 impl Shared {
@@ -261,6 +274,7 @@ impl Shared {
             duration_ms: AtomicU64::new(0),
             sample_rate: AtomicU32::new(48_000),
             loader_running: AtomicBool::new(false),
+            abort: Arc::new(AtomicBool::new(false)),
         }
     }
 
@@ -333,13 +347,24 @@ impl Engine {
         }
 
         loop {
-            match self.commands.recv_timeout(TICK) {
-                Ok(command) => self.handle(command),
-                Err(RecvTimeoutError::Timeout) => {}
-                Err(RecvTimeoutError::Disconnected) => break,
+            // Drain everything already queued before touching the decoder, so
+            // a command that arrived while a read was blocked is handled
+            // without starting another blocking read first.
+            while let Ok(command) = self.commands.try_recv() {
+                self.shared.abort.store(false, Ordering::SeqCst);
+                self.handle(command);
             }
 
             self.maintain();
+
+            match self.commands.recv_timeout(TICK) {
+                Ok(command) => {
+                    self.shared.abort.store(false, Ordering::SeqCst);
+                    self.handle(command);
+                }
+                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => break,
+            }
         }
 
         self.close();
@@ -378,6 +403,7 @@ impl Engine {
             track_id.to_owned(),
             url.to_owned(),
             Arc::clone(&self.refresher),
+            Arc::clone(&self.shared.abort),
         ) {
             Ok(spawned) => {
                 self.loader_alive = Arc::clone(&spawned.alive);
@@ -554,6 +580,7 @@ impl Engine {
 
         let rate = u64::from(stream.output.sample_rate());
         let base = target.saturating_mul(rate) / 1000;
+        let previous_base = stream.base_frames;
 
         // Silence the output before touching the ring buffer, so the position
         // counter cannot advance past the new target.
@@ -565,10 +592,8 @@ impl Engine {
         stream.eof = false;
         stream.base_frames = base;
 
-        let outcome = stream.decoded.seek(target);
-
-        match outcome {
-            Ok(()) => {
+        match stream.decoded.seek(target) {
+            Ok(Seeked::Moved) => {
                 self.shared
                     .position_frames
                     .store(base, Ordering::Relaxed);
@@ -580,6 +605,17 @@ impl Engine {
                     position_ms: target,
                     duration_ms: duration,
                 });
+            }
+            Ok(Seeked::Deferred) => {
+                // Past the downloaded edge and interrupted by a command: keep
+                // the old position instead of failing the track.
+                stream.base_frames = previous_base;
+                self.shared
+                    .position_frames
+                    .store(previous_base, Ordering::Relaxed);
+
+                let resume = !stream.paused;
+                stream.output.set_active(resume);
             }
             Err(error) => {
                 stream.output.set_active(false);
@@ -670,14 +706,15 @@ impl Engine {
                 }
 
                 match stream.decoded.next_packet() {
-                    Ok(Some(samples)) => {
+                    Ok(Decoded::Samples(samples)) => {
                         let format = ChannelFormat::from_count(stream.decoded.channels);
                         let stereo = to_stereo(&samples, format);
                         let stereo = skip_frames(stereo, &mut stream.skip_source_frames);
                         stream.pending = stream.converter.process(&stereo);
                         packets += 1;
                     }
-                    Ok(None) => stream.eof = true,
+                    Ok(Decoded::End) => stream.eof = true,
+                    Ok(Decoded::Wait) => break,
                     Err(error) => {
                         failure = Some(error);
                         break;

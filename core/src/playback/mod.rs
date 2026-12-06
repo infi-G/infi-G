@@ -32,7 +32,7 @@ pub mod queue;
 pub mod refresh;
 
 pub use convert::{to_stereo, ChannelFormat, RateConverter};
-pub use decoder::DecodedStream;
+pub use decoder::{Decoded, DecodedStream, Seeked};
 pub use engine::{Player, PlayerEvent, PlaybackState};
 pub use loader::{Cancel, Loader};
 pub use output::AudioOutput;

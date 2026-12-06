@@ -57,12 +57,14 @@ pub mod http {
     }
 
     /// Serve `body` from a fresh port, answering requests with `steps` in
-    /// order. Requests past the script get a 500.
+    /// order. Once the script is spent its last step repeats, so one `Send`
+    /// can serve a ranged download that takes several requests.
     pub fn serve(body: Vec<u8>, steps: Vec<Step>) -> Server {
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind test server");
         let port = listener.local_addr().expect("addr").port();
         let ranges = Arc::new(Mutex::new(Vec::new()));
         let steps = Arc::new(Mutex::new(VecDeque::from(steps)));
+        let last = Arc::new(Mutex::new(None::<Step>));
         let seen = Arc::clone(&ranges);
 
         std::thread::spawn(move || {
@@ -83,11 +85,17 @@ pub mod http {
                     .unwrap_or(0)
                     .min(body.len());
 
-                let step = steps
-                    .lock()
-                    .expect("steps")
-                    .pop_front()
-                    .unwrap_or(Step::Refuse(500));
+                let step = {
+                    let mut script = steps.lock().expect("steps");
+                    let mut last = last.lock().expect("last step");
+                    match script.pop_front() {
+                        Some(step) => {
+                            *last = Some(step.clone());
+                            step
+                        }
+                        None => last.clone().unwrap_or(Step::Refuse(500)),
+                    }
+                };
 
                 match step {
                     Step::Refuse(code) => {

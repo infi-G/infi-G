@@ -48,7 +48,7 @@ Principles:
 | --- | --- | --- | --- |
 | UI thread | Compose | rendering, `Player::poll()` | must never block; no I/O |
 | `audio-engine` | `playback::engine::Player::start` | decoder, spool download, cpal stream | blocking HTTP is **allowed here**; no async runtime |
-| `loader` | `playback::loader::spawn` (M1.5) | stream acquisition: spool, refresh, probe, decoder construction | cancellable through one atomic flag, one in flight at a time, never joined by the engine; answers with exactly one generation-tagged message (DECISION #8) |
+| `loader` | `playback::loader::spawn` (M1.5) | stream acquisition: spool, refresh, probe, decoder construction, then keeps downloading the same spool while playback reads it | cancellable through one atomic flag, one in flight at a time, never joined by the engine; answers with a generation-tagged handover message and publishes progress/failure through a shared `Progress` (DECISION #8, M1.5) |
 | tokio workers | app runtime (planned wiring) | resolve chain, SQLite | must not use `reqwest::blocking` (E-009) |
 | cpal callback | OS audio thread | pops samples from the queue | never locks a decoder, never allocates, never blocks |
 | SQLite pool threads | sqlx | queries | writer is serialized (1 connection) |
@@ -272,7 +272,7 @@ Degradation rules already honoured:
 
 | # | Debt | Repayment trigger | Issue |
 | --- | --- | --- | --- |
-| 1 | First note waits for the full spool | M1.5, before M4 | #3 |
+| 1 | ~~First note waits for the full spool~~ — repaid: the loader hands the stream over once 128 KiB is on disk and the decoder reads the growing spool, so the first note is ~1.4 s live | — | #3 |
 | 2 | ~~An in-flight download cannot be cancelled~~ — repaid: the loader reads one flag between range requests, so Stop and Load cancel it | — | #3, #8 |
 | 12 | ~~An in-flight refresh blocks the engine thread for up to 20 s~~ — repaid: acquisition runs on the loader thread, so Stop is answered within 250 ms | — | #8 |
 | 3 | ~~A crash leaves `infi-g-stream-*.m4a` in temp; cleanup only runs on drop~~ — repaid: `decoder::sweep_orphan_spools` sweeps spool-shaped files older than 24 h at engine start | — | #3 |

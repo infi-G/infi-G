@@ -40,7 +40,7 @@ features (playlist import, scrobbling, private playlists).
 | `core/src/streaming/search.rs` | `MusicSearch`: music suggestions, song search with continuation, `SearchHit` mapping, duration parsing |
 | `core/src/db/search.rs` | `search_local`: FTS5 query with quoted tokens, prefix match, bm25 ranking — the offline half of the search chain |
 | `core/src/playback/queue.rs` | `Queue`: order, shuffle (seeded, reproducible), repeat off/all/one, next/previous with the 3 s rule |
-| `core/src/playback/decoder.rs` | spools a resolved URL to a temp file via sequential ranged requests, decodes with symphonia |
+| `core/src/playback/decoder.rs` | spools a resolved URL to a temp file via sequential ranged requests, hands the stream over after the first fragment and decodes while the rest arrives (M1.5) |
 | `core/src/playback/convert.rs` | channel folding + rubato resampler to the device rate |
 | `core/src/playback/output.rs` | cpal/WASAPI stream, 2 s queue, pause via `set_active`, frames-played clock, volume |
 | `core/src/playback/engine.rs` | `Player` handle + engine thread: commands in, events out, exact seeks, 250 ms progress |
@@ -50,10 +50,18 @@ Examples: `resolve` (URL only), `play` (live playback + optional seek), `probe`
 
 ## Verified this session (numbers, not adjectives)
 
-- `cargo check --all-targets` clean; `cargo test` **101/101** (96 lib, 1 loader
+- `cargo check --all-targets` clean; `cargo test` **107/107** (102 lib, 1 loader
   cancellation, 3 Opus conformance, 1 Opus throughput); `cargo clippy
   --all-targets -- -D warnings` clean. The Opus gate is run as
   `INFI_REQUIRE_FFMPEG=1 cargo test -p infi-g-core --test opus_conformance`.
+- Progressive spooling (M1.5): the loader hands the stream over once
+  `FIRST_AUDIO_BYTES` (128 KiB) is on disk and keeps downloading; live
+  `cargo run --example play -- dQw4w9WgXcQ` reports `loaded after 1.33 s` with
+  `262 144` bytes spooled (the full 3.45 MB download takes ~3.2 s on this link),
+  and playback advances while the loader is still writing. Tests:
+  `a_partial_spool_decodes_before_the_download_finishes`,
+  `a_read_at_the_written_edge_waits_and_resumes`,
+  `a_seek_past_the_downloaded_edge_is_deferred_not_fatal`.
 - Opus seek, four targets (10.0, 45.5, 90.0, 99.0 s): placement **-96 frames
   (-2.00 ms)** at every one, first 80 ms within -72.2 to -73.2 dBFS; the
   engine's reported position is the target exactly (DECISION #9).
@@ -77,6 +85,9 @@ Examples: `resolve` (URL only), `play` (live playback + optional seek), `probe`
   4,800,000 from ffmpeg (`-67.4 dBFS` at a 2-frame offset); seek to 90 s lands
   2 ms early with the first 80 ms matching the continuous decode at
   `-73.2 dBFS`; throughput **14.3× realtime** in a debug build.
+- `Play` sent while a load is still running is remembered and applied when the
+  loader hands the stream over (issue #11): `play_before_the_load_finishes_starts_playback`,
+  and the live example reaches `playing` and advances after `load(); play()`.
 - Exhausted chain: every source failing transiently is a **Transient** error
   (DECISION #7), in both mixed orders, with each source called once; the engine
   carries that same error into `Failed`
@@ -84,10 +95,6 @@ Examples: `resolve` (URL only), `play` (live playback + optional seek), `probe`
 
 ## Not verified (say so, do not imply otherwise)
 
-- `Play` sent while a load is still running is remembered and applied when the
-  loader hands the stream over (issue #11). The regression test is
-  `play_before_the_load_finishes_starts_playback`; the live example now reaches
-  `playing` and advances 90.0 → 95.0 s after `load(); play()`.
 - **No human has heard the output.** The evidence is the frames-played clock and
   the absence of stream errors; the audio device exists (48 kHz, 2 ch).
 - No UI exists yet, so nothing is verified through Compose or UniFFI.
@@ -135,7 +142,9 @@ Examples: `resolve` (URL only), `play` (live playback + optional seek), `probe`
 
 ## Debt register (repayment trigger in brackets)
 
-1. First note waits for the full spool (trigger: **M1.5, before M4**).
+1. ~~First note waits for the full spool~~ — **repaid** (M1.5): the loader
+   hands the stream over after the first fragment and the decoder reads the
+   spool while it grows; first audio is ~1.4 s live on the measured link.
 2. ~~An in-flight download cannot be cancelled~~ — **repaid** by DECISION #8:
    the loader checks one cancellation flag between range requests.
 3. ~~A crash leaves `infi-g-stream-*.m4a` in temp, because cleanup runs only on

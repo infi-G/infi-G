@@ -26,7 +26,7 @@ use std::path::PathBuf;
 use std::process::Command;
 use std::sync::Arc;
 
-use infi_g_core::playback::DecodedStream;
+use infi_g_core::playback::{Decoded, DecodedStream};
 use infi_g_core::{AppError, ErrorSource, StreamRefresher};
 
 /// The spool never needs a fresh URL in these tests.
@@ -96,7 +96,7 @@ fn open(url: &str) -> DecodedStream {
 fn drain(stream: &mut DecodedStream) -> Vec<f32> {
     let mut samples = Vec::new();
 
-    while let Some(packet) = stream.next_packet().expect("decode") {
+    while let Decoded::Samples(packet) = stream.next_packet().expect("decode") {
         samples.extend_from_slice(&packet);
     }
 
@@ -326,8 +326,8 @@ fn seek_lands_within_one_packet_at_four_targets() {
         let mut head = Vec::new();
         while head.len() < 3_840 * 2 {
             match stream.next_packet().expect("decode after seek") {
-                Some(packet) => head.extend_from_slice(&packet),
-                None => break,
+                Decoded::Samples(packet) => head.extend_from_slice(&packet),
+                Decoded::End | Decoded::Wait => break,
             }
         }
 

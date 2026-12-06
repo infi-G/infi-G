@@ -12,12 +12,12 @@ is next, and what is blocking.
 | --- | --- |
 | Agent | **deepseek-opencode** — deepseek-main handed over at its usage limit |
 | Date and time | 2026-12-06 15:50 |
-| Issue and decision | #8 DECISION, M1.5 first item: loader thread **implemented, reported and verified live** (`1223caa`; report posted 2026-12-06). The live run exposed a separate play-during-load defect, escalated as **#11** and awaiting a ruling |
-| Last green commit and test count | this commit; **104** tests (99 lib, 1 loader cancellation, 3 Opus conformance, 1 Opus throughput); clippy clean; live `play` example reaches `playing` and advances |
+| Issue and decision | #8 DECISION, M1.5: loader thread **implemented, reported and verified live** (`1223caa`). #11 fixed (`80dc1b0`). Debt 3 repaid (`59ff39c`). Progressive spooling **implemented and verified live on the owner's direct approval** (this commit) — the last M1.5 code item |
+| Last green commit and test count | this commit; **107** tests (102 lib, 1 loader cancellation, 3 Opus conformance, 1 Opus throughput); clippy clean; live `play` example loads in **1.33 s** with 256 KiB spooled, reaches `playing`, advances, and seeks to 90 s |
 | WIP branch | none — work is on `main`, pushed |
-| Acceptance items done | #8 M1.5 items: loader thread, 250 ms Stop during a refresh wait, stale-load rejection, cancellation cleanup, `DecodedStream: Send` at compile time. Deadline/cap/403-only tests unedited. Live load verified: `213.1 s at 48000 Hz, 2 ch`, seek reported exactly at 90.0 s |
-| Acceptance items remaining | (a) #8 report posted, awaiting `REVIEW`; (b) #11 implemented on the owner's approval, live-verified, awaiting consultant review; (c) the rest of M1.5 — progressive spooling (first audio ≤ 2 s) and seeks inside a partially downloaded range; (d) #2 candidate-format chain; (e) #4/#9 awaiting review, #10 ruling awaited |
-| Exact next step | The orphan-spool sweep is done (debt 3 repaid). The one remaining M1.5 code item is progressive spooling — first audio ≤ 2 s, which needs a shape ruling first: draft the consultation (growing-file/EOF for the demuxer, seek beyond the downloaded range, cancellation, and what the refresher contract means mid-play) rather than inventing it |
+| Acceptance items done | #8 M1.5 items: loader thread, 250 ms Stop during a refresh wait, stale-load rejection, cancellation cleanup, `DecodedStream: Send` at compile time. Debt 3: orphan spool sweep at engine start. M1.5 progressive: first audio within 2 s (`loaded after 1.33 s` live), stream handover after 128 KiB while the download continues, seeks inside the downloaded range stay local, deferred seek past the edge is not fatal, `Stop` interrupts a blocked read. Live seek verified: 90.0 → 100.8 s |
+| Acceptance items remaining | (a) #8 report posted, awaiting `REVIEW`; (b) #11 implemented and live-verified, awaiting consultant review; (c) #2 candidate-format chain; (d) #4/#9 awaiting review, #10 ruling awaited |
+| Exact next step | M1.5 code is complete. Write the consultant update for #8/#11 plus the progressive-spooling evidence, then pick up #2/#4 once the rulings land. Do not start M2 UI work before those rulings |
 | Traps found | A real YouTube Opus stream panics `opus-decoder` 0.1.1 in debug builds at 0.153 s (E-011, issue #10); plain `cargo test` is not an Opus gate without `INFI_REQUIRE_FFMPEG=1`; spool-file counting must run in its own test process (pid is in the filename) or it flakes against parallel tests; `play()` sent during `Loading` is dropped after the async load unless `play_when_ready` is set (#11, fixed); a CRLF checkout shows a phantom dirty tree (E-012, fix with `core.autocrlf true`) |
 | Commands to resume | `cd /c/Users/aryan/Documents/infi-G && git status && cargo test && INFI_REQUIRE_FFMPEG=1 cargo test -p infi-g-core --test opus_conformance -- --nocapture` |
 
@@ -34,6 +34,42 @@ Related docs:
   `consultation-needed`.
 
 ---
+
+## 2026-12-06 — Session 13: progressive spooling (M1.5 complete)
+
+- The loader now hands the stream over once `FIRST_AUDIO_BYTES` (128 KiB) is
+  on disk and keeps downloading; the decoder reads a `GrowingFile` that blocks
+  at the written edge instead of reading it as end of stream.
+- Shape (owner-approved directly, no consultation round-trip):
+  - The MP4 probe runs against a source that reports `is_seekable() == false`,
+    so symphonia stops at the first `moof`/`mdat` (a YouTube DASH m4a has
+    `ftyp`+`moov` 699 B at the front, then fragmented pairs). The flag flips
+    after the probe, when reads can seek into what has arrived.
+  - `Progress` (Mutex + Condvar + the loader's `Cancel` and a `Player`-set
+    `wake` flag) is the only shared state. `next_packet` returns
+    `Decoded::Wait` when a read hits the edge; `seek` returns
+    `Seeked::Deferred` when the target is past the edge and a command woke it.
+    Neither is an error, so `Stop`/`Seek` do not kill the track.
+  - `SpoolDownload` (`start`/`step`/`finish`) replaced the inline loop; one
+    ranged response contributes at most `STEP_BYTES` (256 KiB), because the
+    CDN otherwise ignores the range end and streams the whole track in one
+    response, defeating the handover.
+  - `Spool` is now `Arc<Spool>` shared by loader and stream; the temp file is
+    deleted by whichever drops last (Windows cannot delete an open file).
+- Live: `cargo run --example play -- dQw4w9WgXcQ 12 90000` →
+  `loaded after 1.33 s` (262 144 bytes spooled of 3.45 MB), `playing`, then
+  `seek -> 90.0 s` and position advances to 100.8 s. Full spool on this link
+  still takes ~3.2 s, so the gain is real.
+- Tests added: `a_partial_spool_decodes_before_the_download_finishes`,
+  `a_read_at_the_written_edge_waits_and_resumes`,
+  `a_seek_past_the_downloaded_edge_is_deferred_not_fatal`. `test_support::http`
+  now repeats its last scripted step, so one `Send` serves a multi-request
+  ranged download.
+- Gate: 107 tests (102 lib, 1 loader cancel, 3 Opus conformance, 1 throughput),
+  clippy `-D warnings` clean. Debt 1 repaid in `STATE.md`/`ARCHITECTURE.md`.
+- **Not verified:** a cancelled seek that is re-issued mid-download, and the
+  partial-probe fallback for containers whose index is at the end (the full
+  spool path still covers those). #4/#9/#10 still await rulings.
 
 ## 2026-12-06 — Session 12: orphan spool sweep (M1.5, debt 3 repaid)
 

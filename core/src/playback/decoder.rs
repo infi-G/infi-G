@@ -22,9 +22,10 @@
 //! (DECISION #4). No FFmpeg and no libclang are involved.
 
 use std::fs::{self, File};
-use std::io::{self, Seek, SeekFrom};
+use std::io::{self, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, SystemTime};
 
 use reqwest::blocking::{Client, Response};
@@ -60,7 +61,7 @@ const MAX_REFRESHES: u32 = 2;
 
 /// A spooled download that deletes itself when playback lets go of it.
 #[derive(Debug)]
-struct Spool {
+pub struct Spool {
     path: PathBuf,
 }
 
@@ -84,6 +85,250 @@ impl Drop for Spool {
     }
 }
 
+/// Bytes the decoder must see before the loader hands the stream over.
+///
+/// About one second of AAC plus the MP4 index, so the first fill has audio to
+/// decode immediately. On the measured 3.4 MB / ~6 s link this is reached in
+/// well under a second (M1.5: first audio within 2 s of `Load`).
+pub const FIRST_AUDIO_BYTES: u64 = 128 * 1024;
+
+/// How long a blocked read waits before it re-checks cancellation.
+const READ_SLICE: Duration = Duration::from_millis(50);
+
+/// Most bytes one ranged response contributes before the connection is
+/// reopened. The CDN may ignore the range end and send the whole track in one
+/// response, which would defeat progressive playback; capping the copy forces
+/// the handover to happen after the first fragment.
+const STEP_BYTES: u64 = 256 * 1024;
+
+/// Download progress shared by the loader that writes a spool and the decoder
+/// that reads it (M1.5 progressive spooling).
+///
+/// The loader publishes how many bytes are on disk, whether the download is
+/// complete, and a terminal error. A reader that runs past `written` waits on
+/// the condition variable instead of treating the edge as end of stream.
+pub struct Progress {
+    state: Mutex<ProgressState>,
+    changed: Condvar,
+    cancel: Cancel,
+    /// Set by `Player` before a command that must interrupt a blocked read.
+    wake: Arc<AtomicBool>,
+    /// True while the format probe runs, so the source reports itself
+    /// unseekable and the probe stops at the first media fragment.
+    probing: AtomicBool,
+}
+
+struct ProgressState {
+    written: u64,
+    total: Option<u64>,
+    complete: bool,
+    failed: Option<AppError>,
+}
+
+impl Progress {
+    pub fn new(cancel: Cancel, wake: Arc<AtomicBool>) -> Self {
+        Self {
+            state: Mutex::new(ProgressState {
+                written: 0,
+                total: None,
+                complete: false,
+                failed: None,
+            }),
+            changed: Condvar::new(),
+            cancel,
+            wake,
+            probing: AtomicBool::new(false),
+        }
+    }
+
+    pub fn publish(&self, written: u64, total: Option<u64>) {
+        let mut state = self.lock();
+        state.written = state.written.max(written);
+        if total.is_some() {
+            state.total = total;
+        }
+        drop(state);
+        self.changed.notify_all();
+    }
+
+    pub fn finish(&self) {
+        let mut state = self.lock();
+        state.complete = true;
+        drop(state);
+        self.changed.notify_all();
+    }
+
+    pub fn fail(&self, error: AppError) {
+        let mut state = self.lock();
+        state.failed = Some(error);
+        drop(state);
+        self.changed.notify_all();
+    }
+
+    pub fn written(&self) -> u64 {
+        self.lock().written
+    }
+
+    fn total(&self) -> Option<u64> {
+        self.lock().total
+    }
+
+    fn snapshot(&self) -> (u64, bool, Option<AppError>) {
+        let state = self.lock();
+        (state.written, state.complete, state.failed.clone())
+    }
+
+    fn aborted(&self) -> bool {
+        self.cancel.is_cancelled() || self.wake.load(Ordering::SeqCst)
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, ProgressState> {
+        self.state.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+}
+
+/// The spool file as a `MediaSource` while the loader is still appending.
+///
+/// Reads stop at the written edge and wait for more data; a buffer that runs
+/// ahead of the download is never mistaken for end of stream. Seeking beyond
+/// the edge waits for the download to reach the target. Both waits are
+/// interruptible by `Stop`/`Load` (through [`Progress::aborted`]).
+struct GrowingFile {
+    file: File,
+    pos: u64,
+    progress: Arc<Progress>,
+}
+
+impl GrowingFile {
+    fn wait_for(&self, target: u64) -> io::Result<()> {
+        loop {
+            let (written, complete, failed) = self.progress.snapshot();
+
+            if target <= written || complete {
+                return Ok(());
+            }
+
+            if let Some(error) = failed {
+                return Err(io::Error::other(error.to_string()));
+            }
+
+            if self.progress.aborted() {
+                return Err(io::Error::new(
+                    io::ErrorKind::Interrupted,
+                    "the read was interrupted",
+                ));
+            }
+
+            let state = self.progress.lock();
+            let _ = self
+                .progress
+                .changed
+                .wait_timeout(state, READ_SLICE)
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+        }
+    }
+}
+
+impl Read for GrowingFile {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if buf.is_empty() {
+            return Ok(0);
+        }
+
+        loop {
+            let (written, complete, failed) = self.progress.snapshot();
+
+            if self.pos < written {
+                let len = buf.len().min((written - self.pos) as usize);
+                let read = self.file.read(&mut buf[..len])?;
+
+                if read == 0 {
+                    return Err(io::Error::new(
+                        io::ErrorKind::UnexpectedEof,
+                        "the spool ended before the announced length",
+                    ));
+                }
+
+                self.pos += read as u64;
+                return Ok(read);
+            }
+
+            if let Some(error) = failed {
+                return Err(io::Error::other(error.to_string()));
+            }
+
+            if complete {
+                return Ok(0);
+            }
+
+            if self.progress.aborted() {
+                return Err(io::Error::new(
+                    io::ErrorKind::Interrupted,
+                    "the read was interrupted",
+                ));
+            }
+
+            let state = self.progress.lock();
+            let _ = self
+                .progress
+                .changed
+                .wait_timeout(state, READ_SLICE)
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+        }
+    }
+}
+
+impl Seek for GrowingFile {
+    fn seek(&mut self, from: SeekFrom) -> io::Result<u64> {
+        let target = match from {
+            SeekFrom::Start(target) => target,
+            SeekFrom::Current(delta) => self.pos.saturating_add_signed(delta),
+            SeekFrom::End(delta) => {
+                let total = loop {
+                    if let Some(total) = self.progress.total() {
+                        break total;
+                    }
+                    let (_, complete, _) = self.progress.snapshot();
+                    if complete {
+                        break self.progress.written();
+                    }
+                    if self.progress.aborted() {
+                        return Err(io::Error::new(
+                            io::ErrorKind::Interrupted,
+                            "the seek was interrupted",
+                        ));
+                    }
+                    let state = self.progress.lock();
+                    let _ = self
+                        .progress
+                        .changed
+                        .wait_timeout(state, READ_SLICE)
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                };
+                total.saturating_add_signed(delta)
+            }
+        };
+
+        self.wait_for(target)?;
+        self.file.seek(SeekFrom::Start(target))?;
+        self.pos = target;
+        Ok(target)
+    }
+}
+
+impl symphonia::core::io::MediaSource for GrowingFile {
+    fn is_seekable(&self) -> bool {
+        // During the probe the stream must look unseekable: symphonia's MP4
+        // reader then stops at the first fragment instead of walking every
+        // atom to the end of a file that is still arriving.
+        !self.progress.probing.load(Ordering::SeqCst)
+    }
+
+    fn byte_len(&self) -> Option<u64> {
+        self.progress.total()
+    }
+}
+
 /// Download `url` into a temp file, one ranged request at a time.
 ///
 /// A 403 or 410 means the URL died: the refresher supplies a new one and the
@@ -92,150 +337,255 @@ impl Drop for Spool {
 /// from zero. Every other status is unchanged from before (DECISION #6).
 ///
 /// Returns the spool and the number of bytes written.
+/// What one download step produced.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DownloadStep {
+    /// The response ended before the announced length; ask again from the
+    /// next unwritten byte.
+    More,
+    /// `total` bytes are on disk (or the server stopped sending).
+    Done,
+}
+
+/// A spool being written, one ranged request at a time.
+///
+/// The loader drives it and can hand a [`DecodedStream`] over after the first
+/// fragment (M1.5 progressive spooling) while this keeps downloading; the
+/// stream reads the same file through a shared [`Progress`].
+pub struct SpoolDownload {
+    client: Client,
+    current: String,
+    track_id: String,
+    spool: Arc<Spool>,
+    file: File,
+    written: u64,
+    total: Option<u64>,
+    refreshes: u32,
+    progress: Option<Arc<Progress>>,
+}
+
+impl SpoolDownload {
+    pub fn start(
+        url: &str,
+        track_id: &str,
+        progress: Option<Arc<Progress>>,
+    ) -> Result<Self, AppError> {
+        let client = Client::builder()
+            .connect_timeout(Duration::from_secs(10))
+            .timeout(Duration::from_secs(60))
+            .build()
+            .map_err(|error| {
+                AppError::permanent(ErrorSource::Playback, error.to_string(), None)
+            })?;
+
+        let spool = Arc::new(Spool { path: temp_path() });
+
+        let file = File::create(spool.path()).map_err(|error| {
+            AppError::permanent(
+                ErrorSource::Playback,
+                format!("cannot create the stream spool: {error}"),
+                None,
+            )
+        })?;
+
+        Ok(Self {
+            client,
+            current: url.to_owned(),
+            track_id: track_id.to_owned(),
+            spool,
+            file,
+            written: 0,
+            total: None,
+            refreshes: 0,
+            progress,
+        })
+    }
+
+    pub fn spool(&self) -> Arc<Spool> {
+        Arc::clone(&self.spool)
+    }
+
+    pub fn written(&self) -> u64 {
+        self.written
+    }
+
+    fn publish(&self) {
+        if let Some(progress) = &self.progress {
+            progress.publish(self.written, self.total);
+        }
+    }
+
+    /// Fetch one response and append it. A 403/410 refreshes first; a changed
+    /// total before the handover restarts the spool. Once playback is reading
+    /// the file a restart would desynchronise it, so the change is an error.
+    pub fn step(
+        &mut self,
+        refresher: &dyn StreamRefresher,
+        cancel: Option<&Cancel>,
+        allow_restart: bool,
+    ) -> Result<DownloadStep, AppError> {
+        let cancelled = |cancel: Option<&Cancel>| cancel.is_some_and(Cancel::is_cancelled);
+
+        loop {
+            if cancelled(cancel) {
+                return Err(Cancel::cancellation(&self.track_id));
+            }
+
+            let response = self
+                .client
+                .get(&self.current)
+                .header(RANGE, format!("bytes={}-", self.written))
+                .send()
+                .map_err(stream_error)?;
+
+            let status = response.status();
+
+            if !status.is_success() {
+                if status == StatusCode::FORBIDDEN || status == StatusCode::GONE {
+                    if self.refreshes >= MAX_REFRESHES {
+                        return Err(AppError::transient(
+                            ErrorSource::Playback,
+                            format!(
+                                "stream refused after {MAX_REFRESHES} refreshes for {}",
+                                self.track_id
+                            ),
+                        ));
+                    }
+
+                    self.refreshes += 1;
+                    tracing::warn!(
+                        target: "playback",
+                        "stream refused ({}) for {} at byte {}; refresh {}/{MAX_REFRESHES}",
+                        status.as_u16(),
+                        self.track_id,
+                        self.written,
+                        self.refreshes
+                    );
+
+                    // A failure here is passed up unchanged: the engine does not
+                    // reclassify, wrap or retry what the resolver said.
+                    self.current = refresher.refresh(&self.track_id)?;
+
+                    tracing::info!(
+                        target: "playback",
+                        "refreshed {} after {} bytes",
+                        self.track_id,
+                        self.written
+                    );
+                    continue;
+                }
+
+                return Err(AppError::transient(
+                    ErrorSource::Playback,
+                    format!("the audio stream answered {status}"),
+                ));
+            }
+
+            let fresh_total = total_len(&response, self.written);
+
+            if lengths_disagree(self.total, fresh_total) {
+                if !allow_restart {
+                    return Err(AppError::transient(
+                        ErrorSource::Playback,
+                        format!(
+                            "the refreshed stream for {} changed length after playback started",
+                            self.track_id
+                        ),
+                    ));
+                }
+
+                // Different bytes behind the URL: appending would splice two
+                // encodings together, so start over. This uses no extra refresh.
+                tracing::info!(
+                    target: "playback",
+                    "refreshed stream for {} reports a different length ({:?} -> {:?}); restarting at byte 0",
+                    self.track_id,
+                    self.total,
+                    fresh_total
+                );
+                truncate(&mut self.file)?;
+                self.written = 0;
+                self.total = fresh_total;
+                self.publish();
+                continue;
+            }
+
+            if self.total.is_none() {
+                self.total = fresh_total;
+            }
+
+            let copied = io::copy(&mut response.take(STEP_BYTES), &mut self.file)
+                .map_err(stream_io_error)?;
+            self.written += copied;
+            self.publish();
+
+            // `io::copy` can run for seconds on a slow link, so the flag is read
+            // again between chunks rather than only between requests (DECISION #8).
+            if cancelled(cancel) {
+                return Err(Cancel::cancellation(&self.track_id));
+            }
+
+            if copied == 0 {
+                return Ok(DownloadStep::Done);
+            }
+
+            if let Some(total) = self.total {
+                if self.written >= total {
+                    return Ok(DownloadStep::Done);
+                }
+            }
+
+            if self.written > MAX_SPOOL_BYTES {
+                return Err(AppError::permanent(
+                    ErrorSource::Playback,
+                    format!("the stream is larger than {MAX_SPOOL_BYTES} bytes"),
+                    None,
+                ));
+            }
+
+            return Ok(DownloadStep::More);
+        }
+    }
+
+    /// Flush and return the spool. Fails if the download produced no audio.
+    pub fn finish(self) -> Result<(Arc<Spool>, u64), AppError> {
+        if self.written == 0 {
+            return Err(AppError::permanent(
+                ErrorSource::Playback,
+                "the stream returned no audio",
+                None,
+            ));
+        }
+
+        self.file.sync_all().map_err(|error| {
+            AppError::permanent(
+                ErrorSource::Playback,
+                format!("cannot flush the stream spool: {error}"),
+                None,
+            )
+        })?;
+
+        Ok((self.spool, self.written))
+    }
+}
+
+/// Download the whole stream before opening it (the non-progressive path used
+/// by tests and by containers the partial probe cannot open).
 fn spool(
     url: &str,
     track_id: &str,
     refresher: &dyn StreamRefresher,
     cancel: Option<&Cancel>,
-) -> Result<(Spool, u64), AppError> {
-    let cancelled = |cancel: Option<&Cancel>| cancel.is_some_and(Cancel::is_cancelled);
-    let client = Client::builder()
-        .connect_timeout(Duration::from_secs(10))
-        .timeout(Duration::from_secs(60))
-        .build()
-        .map_err(|error| {
-            AppError::permanent(ErrorSource::Playback, error.to_string(), None)
-        })?;
-
-    let path = temp_path();
-    let spool = Spool { path };
-
-    let mut file = File::create(spool.path()).map_err(|error| {
-        AppError::permanent(
-            ErrorSource::Playback,
-            format!("cannot create the stream spool: {error}"),
-            None,
-        )
-    })?;
-
-    let mut written = 0u64;
-    let mut total: Option<u64> = None;
-    let mut current = url.to_owned();
-    let mut refreshes = 0u32;
+) -> Result<(Arc<Spool>, u64), AppError> {
+    let mut download = SpoolDownload::start(url, track_id, None)?;
 
     loop {
-        if cancelled(cancel) {
-            return Err(Cancel::cancellation(track_id));
-        }
-
-        let response = client
-            .get(&current)
-            .header(RANGE, format!("bytes={written}-"))
-            .send()
-            .map_err(stream_error)?;
-
-        let status = response.status();
-
-        if !status.is_success() {
-            if status == StatusCode::FORBIDDEN || status == StatusCode::GONE {
-                if refreshes >= MAX_REFRESHES {
-                    return Err(AppError::transient(
-                        ErrorSource::Playback,
-                        format!(
-                            "stream refused after {MAX_REFRESHES} refreshes for {track_id}"
-                        ),
-                    ));
-                }
-
-                refreshes += 1;
-                tracing::warn!(
-                    target: "playback",
-                    "stream refused ({}) for {track_id} at byte {written}; refresh {refreshes}/{MAX_REFRESHES}",
-                    status.as_u16()
-                );
-
-                // A failure here is passed up unchanged: the engine does not
-                // reclassify, wrap or retry what the resolver said.
-                current = refresher.refresh(track_id)?;
-
-                tracing::info!(
-                    target: "playback",
-                    "refreshed {track_id} after {written} bytes"
-                );
-                continue;
-            }
-
-            return Err(AppError::transient(
-                ErrorSource::Playback,
-                format!("the audio stream answered {status}"),
-            ));
-        }
-
-        let fresh_total = total_len(&response, written);
-
-        if lengths_disagree(total, fresh_total) {
-            // Different bytes behind the URL: appending would splice two
-            // encodings together, so start over. This uses no extra refresh.
-            tracing::info!(
-                target: "playback",
-                "refreshed stream for {track_id} reports a different length ({total:?} -> {fresh_total:?}); restarting at byte 0"
-            );
-            truncate(&mut file)?;
-            written = 0;
-            total = fresh_total;
-            continue;
-        }
-
-        if total.is_none() {
-            total = fresh_total;
-        }
-
-        let mut response = response;
-        let copied = io::copy(&mut response, &mut file).map_err(stream_io_error)?;
-        written += copied;
-
-        // `io::copy` can run for seconds on a slow link, so the flag is read
-        // again between chunks rather than only between requests (DECISION #8).
-        if cancelled(cancel) {
-            return Err(Cancel::cancellation(track_id));
-        }
-
-        if copied == 0 {
+        if download.step(refresher, cancel, true)? == DownloadStep::Done {
             break;
         }
-
-        if let Some(total) = total {
-            if written >= total {
-                break;
-            }
-        }
-
-        if written > MAX_SPOOL_BYTES {
-            return Err(AppError::permanent(
-                ErrorSource::Playback,
-                format!("the stream is larger than {MAX_SPOOL_BYTES} bytes"),
-                None,
-            ));
-        }
     }
 
-    if written == 0 {
-        return Err(AppError::permanent(
-            ErrorSource::Playback,
-            "the stream returned no audio",
-            None,
-        ));
-    }
-
-    file.sync_all().map_err(|error| {
-        AppError::permanent(
-            ErrorSource::Playback,
-            format!("cannot flush the stream spool: {error}"),
-            None,
-        )
-    })?;
-
-    Ok((spool, written))
+    download.finish()
 }
 
 /// A known length that the fresh stream does not repeat, or repeats with a
@@ -416,8 +766,8 @@ pub struct DecodedStream {
     opus_position_frames: u64,
     opus_total_frames: Option<u64>,
     eof: bool,
-    /// Dropped last: removes the temp file.
-    _spool: Spool,
+    /// Dropped last: removes the temp file once the loader also lets go.
+    _spool: Arc<Spool>,
 }
 
 impl DecodedStream {
@@ -442,6 +792,11 @@ impl DecodedStream {
     ) -> Result<Self, AppError> {
         let (spool, spooled_bytes) = spool(url, track_id, refresher, cancel)?;
 
+        Self::open_spooled(spool, spooled_bytes)
+    }
+
+    /// Open a spool that is complete on disk.
+    pub fn open_spooled(spool: Arc<Spool>, spooled_bytes: u64) -> Result<Self, AppError> {
         let file = File::open(spool.path()).map_err(|error| {
             AppError::permanent(
                 ErrorSource::Playback,
@@ -452,6 +807,48 @@ impl DecodedStream {
 
         let stream = MediaSourceStream::new(Box::new(file), Default::default());
 
+        Self::from_source(stream, spool, spooled_bytes)
+    }
+
+    /// Open a spool the loader is still writing (M1.5 progressive spooling).
+    ///
+    /// The probe sees an unseekable source, so the MP4 reader stops at the
+    /// first fragment instead of walking atoms that are not on disk yet. Once
+    /// the probe returns, reads block at the written edge instead of ending
+    /// the stream, and the source becomes seekable. `Stop` interrupts both
+    /// through the shared [`Progress`].
+    pub fn open_partial(
+        spool: Arc<Spool>,
+        progress: Arc<Progress>,
+    ) -> Result<Self, AppError> {
+        let file = File::open(spool.path()).map_err(|error| {
+            AppError::permanent(
+                ErrorSource::Playback,
+                format!("cannot reopen the stream spool: {error}"),
+                None,
+            )
+        })?;
+
+        let spooled_bytes = progress.written();
+        progress.probing.store(true, Ordering::SeqCst);
+
+        let source = GrowingFile {
+            file,
+            pos: 0,
+            progress: Arc::clone(&progress),
+        };
+        let stream = MediaSourceStream::new(Box::new(source), Default::default());
+
+        let result = Self::from_source(stream, spool, spooled_bytes);
+        progress.probing.store(false, Ordering::SeqCst);
+        result
+    }
+
+    fn from_source(
+        stream: MediaSourceStream,
+        spool: Arc<Spool>,
+        spooled_bytes: u64,
+    ) -> Result<Self, AppError> {
         // No extension hint: the spool is named `.m4a` whatever the container
         // is, so the probe must identify the format from its magic bytes.
         let hint = Hint::new();
@@ -569,13 +966,14 @@ impl DecodedStream {
     }
 
     /// Decode the next packet into interleaved `f32` at the source rate and
-    /// channel count. `None` means end of stream.
+    /// channel count.
     ///
     /// Recoverable decode errors skip the packet: one corrupt frame is not a
-    /// reason to stop the track.
-    pub fn next_packet(&mut self) -> Result<Option<Vec<f32>>, AppError> {
+    /// reason to stop the track. [`Decoded::Wait`] means the download has not
+    /// reached this point yet; the caller retries, it is not end of stream.
+    pub fn next_packet(&mut self) -> Result<Decoded, AppError> {
         if self.eof {
-            return Ok(None);
+            return Ok(Decoded::End);
         }
 
         loop {
@@ -585,7 +983,25 @@ impl DecodedStream {
                     if error.kind() == io::ErrorKind::UnexpectedEof =>
                 {
                     self.eof = true;
-                    return Ok(None);
+                    return Ok(Decoded::End);
+                }
+                Err(SymphoniaError::IoError(error))
+                    if error.kind() == io::ErrorKind::Interrupted =>
+                {
+                    // A command interrupted a read that was waiting for the
+                    // download. Nothing is lost: retry on the next tick.
+                    return Ok(Decoded::Wait);
+                }
+                Err(SymphoniaError::IoError(error))
+                    if error.kind() == io::ErrorKind::Other =>
+                {
+                    // The loader failed after the handover and published the
+                    // classified error through `Progress`.
+                    self.eof = true;
+                    return Err(AppError::transient(
+                        ErrorSource::Playback,
+                        error.to_string(),
+                    ));
                 }
                 Err(SymphoniaError::ResetRequired) => continue,
                 Err(error) => {
@@ -646,7 +1062,7 @@ impl DecodedStream {
                         continue;
                     }
 
-                    return Ok(Some(samples));
+                    return Ok(Decoded::Samples(samples));
                 }
                 AudioDecoder::Symphonia(decoder) => {
                     let decoded = match decoder.decode(&packet) {
@@ -666,7 +1082,7 @@ impl DecodedStream {
                     let samples = buffer.samples();
                     let needed = frames * spec.channels.count();
 
-                    return Ok(Some(samples[..needed].to_vec()));
+                    return Ok(Decoded::Samples(samples[..needed].to_vec()));
                 }
             }
         }
@@ -674,7 +1090,7 @@ impl DecodedStream {
 
     /// Seek to `position_ms`. Flushes the decoder, so the next packet starts
     /// at the requested position.
-    pub fn seek(&mut self, position_ms: u64) -> Result<(), AppError> {
+    pub fn seek(&mut self, position_ms: u64) -> Result<Seeked, AppError> {
         // Opus wants decoder preroll before the first audible sample, so the
         // demuxer is asked for a point slightly early and the extra samples are
         // trimmed by timestamp. Every other codec seeks straight to the target.
@@ -688,15 +1104,23 @@ impl DecodedStream {
             frac: (seek_ms % 1000) as f64 / 1000.0,
         };
 
-        self.reader
-            .seek(
-                SeekMode::Accurate,
-                SeekTo::Time {
-                    time,
-                    track_id: Some(self.track_id),
-                },
-            )
-            .map_err(decode_error)?;
+        match self.reader.seek(
+            SeekMode::Accurate,
+            SeekTo::Time {
+                time,
+                track_id: Some(self.track_id),
+            },
+        ) {
+            Ok(_) => {}
+            Err(SymphoniaError::IoError(error))
+                if error.kind() == io::ErrorKind::Interrupted =>
+            {
+                // The seek target is past the downloaded edge and a command
+                // woke the wait. Playback continues; the caller can seek again.
+                return Ok(Seeked::Deferred);
+            }
+            Err(error) => return Err(decode_error(error)),
+        }
 
         // Opus needs preroll before the target and an exact trim after it;
         // symphonia's decoder only has to forget its state.
@@ -715,8 +1139,27 @@ impl DecodedStream {
 
         self.eof = false;
 
-        Ok(())
+        Ok(Seeked::Moved)
     }
+}
+
+/// What [`DecodedStream::next_packet`] produced.
+pub enum Decoded {
+    /// One decoded packet, interleaved at the source rate.
+    Samples(Vec<f32>),
+    /// The stream ended.
+    End,
+    /// The download has not reached this point yet; retry next tick.
+    Wait,
+}
+
+/// What [`DecodedStream::seek`] did.
+pub enum Seeked {
+    /// The decoder is positioned at the target.
+    Moved,
+    /// The target is past the downloaded edge and the wait was interrupted;
+    /// the position is unchanged.
+    Deferred,
 }
 
 fn stream_error(error: reqwest::Error) -> AppError {
@@ -753,6 +1196,7 @@ fn decode_error(error: SymphoniaError) -> AppError {
 mod tests {
     use super::*;
     use crate::test_support::http::{serve, Step};
+    use crate::test_support::wav_bytes;
     use std::sync::atomic::AtomicU32;
     use std::sync::Arc;
 
@@ -974,6 +1418,191 @@ mod tests {
         assert!(subdir.exists(), "a directory is never removed");
 
         fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn a_partial_spool_decodes_before_the_download_finishes() {
+        use crate::playback::decoder::Progress;
+        use std::sync::atomic::AtomicBool;
+
+        let audio = wav_bytes(5.0, 44_100);
+        assert!(
+            audio.len() as u64 > FIRST_AUDIO_BYTES * 2,
+            "the fixture must be large enough for a partial handover"
+        );
+
+        let source = serve(
+            audio.clone(),
+            vec![
+                Step::Send {
+                    limit: Some(FIRST_AUDIO_BYTES as usize),
+                },
+                Step::Send { limit: None },
+            ],
+        );
+
+        let cancel = Cancel::new();
+        let progress = Arc::new(Progress::new(cancel, Arc::new(AtomicBool::new(false))));
+        let refresher = ScriptedRefresher::new(&source.url);
+        let mut download = SpoolDownload::start(
+            &source.url,
+            "yt:progressive",
+            Some(Arc::clone(&progress)),
+        )
+        .expect("start the download");
+
+        assert_eq!(
+            download.step(refresher.as_ref(), None, true).expect("first step"),
+            DownloadStep::More
+        );
+        assert!(
+            download.written() < audio.len() as u64,
+            "the point of the test is an incomplete spool"
+        );
+
+        let mut stream = DecodedStream::open_partial(download.spool(), Arc::clone(&progress))
+            .expect("a partial spool must open");
+        assert_eq!(stream.sample_rate, 44_100);
+
+        match stream.next_packet().expect("decode from the partial spool") {
+            Decoded::Samples(samples) => assert!(!samples.is_empty()),
+            Decoded::End => panic!("the written edge must not read as end of stream"),
+            Decoded::Wait => panic!("the first fragment is on disk, so there is audio to decode"),
+        }
+    }
+
+    #[test]
+    fn a_seek_past_the_downloaded_edge_is_deferred_not_fatal() {
+        use crate::playback::decoder::Progress;
+        use std::sync::atomic::AtomicBool;
+
+        let audio = wav_bytes(5.0, 44_100);
+        let limit = FIRST_AUDIO_BYTES as usize;
+        let source = serve(
+            audio.clone(),
+            vec![
+                Step::Send { limit: Some(limit) },
+                Step::Send { limit: None },
+            ],
+        );
+
+        let cancel = Cancel::new();
+        let wake = Arc::new(AtomicBool::new(false));
+        let progress = Arc::new(Progress::new(cancel, Arc::clone(&wake)));
+        let refresher = ScriptedRefresher::new(&source.url);
+        let mut download = SpoolDownload::start(
+            &source.url,
+            "yt:progressive",
+            Some(Arc::clone(&progress)),
+        )
+        .expect("start the download");
+        download.step(refresher.as_ref(), None, true).expect("first step");
+
+        let mut stream = DecodedStream::open_partial(download.spool(), Arc::clone(&progress))
+            .expect("a partial spool must open");
+
+        // 4.5 s of a 5 s track is far past the first 128 KiB on disk. The seek
+        // waits for the download, and `Stop` interrupt the wait: it must come
+        // back as deferred, not as a failed track.
+        let waker = Arc::clone(&wake);
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(150));
+            waker.store(true, Ordering::SeqCst);
+        });
+
+        match stream.seek(4_500).expect("a deferred seek is not an error") {
+            Seeked::Deferred => {}
+            Seeked::Moved => panic!("the target is past the downloaded edge"),
+        }
+
+        wake.store(false, Ordering::SeqCst);
+        while download
+            .step(refresher.as_ref(), None, false)
+            .expect("finish the download")
+            != DownloadStep::Done
+        {}
+        progress.finish();
+
+        assert!(
+            matches!(stream.seek(4_500).expect("seek a complete spool"), Seeked::Moved),
+            "once the spool is complete the same seek must move"
+        );
+    }
+
+    #[test]
+    fn a_read_at_the_written_edge_waits_and_resumes() {
+        use crate::playback::decoder::Progress;
+        use std::sync::atomic::AtomicBool;
+
+        let audio = wav_bytes(5.0, 44_100);
+        let limit = FIRST_AUDIO_BYTES as usize;
+        let source = serve(
+            audio.clone(),
+            vec![
+                Step::Send { limit: Some(limit) },
+                Step::Send { limit: None },
+            ],
+        );
+
+        let cancel = Cancel::new();
+        let wake = Arc::new(AtomicBool::new(false));
+        let progress = Arc::new(Progress::new(cancel, Arc::clone(&wake)));
+        let refresher = ScriptedRefresher::new(&source.url);
+        let mut download = SpoolDownload::start(
+            &source.url,
+            "yt:progressive",
+            Some(Arc::clone(&progress)),
+        )
+        .expect("start the download");
+        download.step(refresher.as_ref(), None, true).expect("first step");
+
+        let mut stream = DecodedStream::open_partial(download.spool(), Arc::clone(&progress))
+            .expect("a partial spool must open");
+
+        // Interrupt the read once it reaches the written edge, exactly as
+        // `Player::stop` does from another thread.
+        let waker = Arc::clone(&wake);
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(150));
+            waker.store(true, Ordering::SeqCst);
+        });
+
+        let mut waited = false;
+        for _ in 0..10_000 {
+            match stream.next_packet().expect("decode before the download resumes") {
+                Decoded::Samples(_) => {}
+                Decoded::Wait => {
+                    waited = true;
+                    break;
+                }
+                Decoded::End => panic!("the written edge must not read as end of stream"),
+            }
+        }
+        assert!(waited, "a read at the written edge must wait for more data");
+
+        wake.store(false, Ordering::SeqCst);
+        while download
+            .step(refresher.as_ref(), None, false)
+            .expect("finish the download")
+            != DownloadStep::Done
+        {}
+        progress.finish();
+
+        let mut samples = 0usize;
+        let mut ended = false;
+        for _ in 0..100_000 {
+            match stream.next_packet().expect("decode after the download finished") {
+                Decoded::Samples(packet) => samples += packet.len(),
+                Decoded::Wait => continue,
+                Decoded::End => {
+                    ended = true;
+                    break;
+                }
+            }
+        }
+
+        assert!(ended, "the stream must end once the spool is complete");
+        assert!(samples > 0, "audio after the edge must be decoded");
     }
 
     #[test]

@@ -43,13 +43,16 @@ Spec: `1 Streaming Playback`, `10 Final Summary`.
 Approved as the repayment for DECISION #3: spool-then-play ships in M1, and
 these exit criteria close the debt before M4 starts.
 
-- First audio within 2 s of `Load` on the 3.4 MB sample over the link where a
-  full spool takes about 6 s.
+- **First audio within 2 s of `Load` on the 3.4 MB sample over the link where a
+  full spool takes about 6 s.** ✅ Live: `loaded after 1.33 s` with 256 KiB
+  spooled (full download ~3.2 s on the test link).
 - **Stream acquisition runs on a cancellable loader thread (DECISION #8).** ✅
 - **Stop, Pause and Load are answered within 250 ms while a download or a
   refresh wait is in flight.** ✅
 - Stop and Load cancel an in-flight download within 250 ms. ✅
-- Seeks inside the downloaded range stay local.
+- **Seeks inside the downloaded range stay local.** ✅ A seek past the edge
+  waits for the download and returns deferred if a command interrupts it; it
+  never fails the track.
 - The refresher contract from #6 still holds.
 - **Orphan spool files older than 24 h are swept at engine start.** ✅ The
   sweep runs on the engine thread before the command loop and only touches

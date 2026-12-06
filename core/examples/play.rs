@@ -44,6 +44,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     ));
 
     let player = Player::start(refresher)?;
+    let load_started = Instant::now();
     player.load(track_id.clone(), resolved.url.clone());
     player.play();
 
@@ -60,7 +61,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     sample_rate,
                     channels,
                 } => println!(
-                    "loaded: {:.1} s at {sample_rate} Hz, {channels} ch",
+                    "loaded after {:.2} s: {:.1} s at {sample_rate} Hz, {channels} ch",
+                    load_started.elapsed().as_secs_f64(),
                     duration_ms as f64 / 1000.0
                 ),
                 PlayerEvent::State(state) => println!("state:  {}", state.as_str()),
