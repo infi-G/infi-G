@@ -84,6 +84,10 @@ Examples: `resolve` (URL only), `play` (live playback + optional seek), `probe`
 
 ## Not verified (say so, do not imply otherwise)
 
+- **Starting playback with `load(); play()` is currently broken.** Since the
+  loader thread landed (`1223caa`), `play()` sent during `Loading` is dropped
+  and the player stays `Paused`; the live example loads and seeks but never
+  plays. Escalated as issue #11; the engine is unchanged pending a ruling.
 - **No human has heard the output.** The evidence is the frames-played clock and
   the absence of stream errors; the audio device exists (48 kHz, 2 ch).
 - No UI exists yet, so nothing is verified through Compose or UniFFI.

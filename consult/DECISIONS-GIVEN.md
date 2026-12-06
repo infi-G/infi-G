@@ -324,6 +324,14 @@ compile-time `DecodedStream: Send` assertion instead of `unsafe impl Send`. The
 spooling (first audio within 2 s) is the remaining M1.5 item and is not part of
 this decision.
 
+Live verification (2026-12-06, deepseek-opencode): the live `play` example
+reached `loaded: 213.1 s at 48000 Hz, 2 ch` and reported the 90.0 s seek
+exactly, so the loader path is verified end to end. It also exposed a separate
+regression: a `play()` issued while the loader is still running is dropped
+(`set_paused` returns early with no stream) and the player then stays `Paused`.
+That is outside this decision and is escalated as issue #11; no engine
+behaviour was changed.
+
 ---
 
 ## #9 — What "exact to the millisecond" means for an Opus seek
