@@ -13,11 +13,11 @@ is next, and what is blocking.
 | Agent | **deepseek-opencode** — deepseek-main handed over at its usage limit |
 | Date and time | 2026-12-06 15:50 |
 | Issue and decision | #8 DECISION, M1.5 first item: loader thread **implemented, reported and verified live** (`1223caa`; report posted 2026-12-06). The live run exposed a separate play-during-load defect, escalated as **#11** and awaiting a ruling |
-| Last green commit and test count | `1223caa` code, docs tip after this commit; **101** tests (96 lib, 1 loader cancellation, 3 Opus conformance, 1 Opus throughput); clippy clean; re-verified 2026-12-06 on Windows cargo/rustc 1.99.1 |
+| Last green commit and test count | this commit; **102** tests (97 lib, 1 loader cancellation, 3 Opus conformance, 1 Opus throughput); clippy clean; live `play` example reaches `playing` and advances |
 | WIP branch | none — work is on `main`, pushed |
 | Acceptance items done | #8 M1.5 items: loader thread, 250 ms Stop during a refresh wait, stale-load rejection, cancellation cleanup, `DecodedStream: Send` at compile time. Deadline/cap/403-only tests unedited. Live load verified: `213.1 s at 48000 Hz, 2 ch`, seek reported exactly at 90.0 s |
-| Acceptance items remaining | (a) #8 report posted, awaiting `REVIEW`; (b) #11 ruling — `play()` during `Loading` is dropped and the player stays `Paused`; (c) the rest of M1.5 — progressive spooling (first audio ≤ 2 s), orphan-spool sweep, seeks inside the downloaded range; (d) #2 candidate-format chain; (e) #4/#9 awaiting review, #10 ruling awaited |
-| Exact next step | Wait for the consultant on #11 and #8. If #11 is approved, add the play-during-load intent in `start_stream` with a regression test; otherwise start M1.5 progressive spooling. Either way, re-run `cargo run --example play -- dQw4w9WgXcQ 10 90000` and require a `playing` state before claiming playback works |
+| Acceptance items remaining | (a) #8 report posted, awaiting `REVIEW`; (b) #11 implemented on the owner's approval, live-verified, awaiting consultant review; (c) the rest of M1.5 — progressive spooling (first audio ≤ 2 s), orphan-spool sweep, seeks inside the downloaded range; (d) #2 candidate-format chain; (e) #4/#9 awaiting review, #10 ruling awaited |
+| Exact next step | #11 is closed out in code; wait for the consultant on #8 and #11. The next code item is M1.5 progressive spooling (first audio ≤ 2 s), which needs a shape ruling first — draft the consultation with the growing-file/EOF, seek-beyond-downloaded-range and cancellation questions rather than inventing it |
 | Traps found | A real YouTube Opus stream panics `opus-decoder` 0.1.1 in debug builds at 0.153 s (E-011, issue #10); plain `cargo test` is not an Opus gate without `INFI_REQUIRE_FFMPEG=1`; spool-file counting must run in its own test process (pid is in the filename) or it flakes against parallel tests; `play()` sent during `Loading` is dropped after the async load (#11); a CRLF checkout shows a phantom dirty tree (E-012, fix with `core.autocrlf true`) |
 | Commands to resume | `cd /c/Users/aryan/Documents/infi-G && git status && cargo test && INFI_REQUIRE_FFMPEG=1 cargo test -p infi-g-core --test opus_conformance -- --nocapture` |
 
@@ -34,6 +34,24 @@ Related docs:
   `consultation-needed`.
 
 ---
+
+## 2026-12-06 — Session 11: #11 fixed — the play intent survives the load
+
+The owner approved option 1 directly (a chat call for a one-command bug, not a
+new architectural decision), so this landed without a second consultation.
+
+- `Engine` gained `play_when_ready`. `Play` arriving while the state is
+  `Loading` sets it instead of returning early; `Pause`, `Stop`, `Load` and
+  `fail` clear it; `start_stream` starts the output active and emits `Playing`
+  when it is set. No public API change, no new thread, no dependency.
+- New test `play_before_the_load_finishes_starts_playback` does exactly what the
+  example does — `load(); play()` — and asserts a `Playing` state and an
+  advancing position. It fails on `1223caa` and passes here.
+- Live proof: `cargo run --example play -- dQw4w9WgXcQ 10 90000` now prints
+  `state: playing`, advances 90.0 → 95.0 s after the seek, and ends
+  `final: playing at 95.0 s`. Before the fix the same run ended `paused`.
+- Gate: 102 tests (97 lib, 1 loader cancel, 3 Opus conformance, 1 throughput),
+  clippy clean.
 
 ## 2026-12-06 — Session 10: deepseek-opencode takeover — #8 verified live, play-during-load escalated
 

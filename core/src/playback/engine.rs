@@ -154,6 +154,7 @@ impl Player {
                     refresher,
                     volume: 1.0,
                     last_progress: Instant::now(),
+                    play_when_ready: false,
                 };
 
                 engine.run();
@@ -315,6 +316,10 @@ struct Engine {
     refresher: Arc<dyn StreamRefresher>,
     volume: f32,
     last_progress: Instant,
+    /// A `Play` that arrived while a load was still running (issue #11).
+    /// Applied when the loader hands the stream over, so `load(); play()`
+    /// starts playback instead of dropping the command.
+    play_when_ready: bool,
 }
 
 impl Engine {
@@ -464,39 +469,59 @@ impl Engine {
             channels: output.channels(),
         });
 
+        // Issue #11: apply a `Play` that arrived while the loader was running.
+        let paused = !self.play_when_ready;
+        self.play_when_ready = false;
+
+        if !paused {
+            output.set_active(true);
+        }
+
         self.stream = Some(OpenStream {
             decoded,
             output,
             converter,
             pending: Vec::new(),
-            paused: true,
+            paused,
             skip_source_frames: 0,
             eof: false,
             base_frames: 0,
         });
 
-        self.shared.set_state(PlaybackState::Paused);
-        self.emit(PlayerEvent::State(PlaybackState::Paused));
+        let state = if paused {
+            PlaybackState::Paused
+        } else {
+            PlaybackState::Playing
+        };
+        self.shared.set_state(state);
+        self.emit(PlayerEvent::State(state));
     }
 
     fn set_paused(&mut self, paused: bool) {
-        let state = {
-            let Some(stream) = self.stream.as_mut() else {
-                return;
-            };
-
-            if stream.paused == paused {
-                return;
-            }
-
-            stream.paused = paused;
-            stream.output.set_active(!paused);
-
+        let Some(stream) = self.stream.as_mut() else {
+            // Issue #11: `load(); play()` is the natural caller sequence, and
+            // the loader now answers after the load returns. Remember the
+            // intent instead of dropping the command. `Pause` cancels it, and
+            // `Stop`/`Load` cancel it through `close()`.
             if paused {
-                PlaybackState::Paused
-            } else {
-                PlaybackState::Playing
+                self.play_when_ready = false;
+            } else if self.shared.state() == PlaybackState::Loading {
+                self.play_when_ready = true;
             }
+            return;
+        };
+
+        if stream.paused == paused {
+            return;
+        }
+
+        stream.paused = paused;
+        stream.output.set_active(!paused);
+
+        let state = if paused {
+            PlaybackState::Paused
+        } else {
+            PlaybackState::Playing
         };
 
         self.shared.set_state(state);
@@ -700,6 +725,9 @@ impl Engine {
             stream.output.set_active(false);
             stream.output.clear();
         }
+
+        // A pending `Play` belongs to the track that was just dropped.
+        self.play_when_ready = false;
     }
 
     fn fail(&mut self, error: AppError) {
@@ -1114,5 +1142,53 @@ mod tests {
         shared.sample_rate.store(48_000, Ordering::Relaxed);
         shared.position_frames.store(24_000, Ordering::Relaxed);
         assert_eq!(shared.position_ms(), 500);
+    }
+
+    /// Issue #11: `load(); play()` is the sequence the `play` example and any
+    /// UI use. The loader answers after `load()` returns, so the `Play` must be
+    /// remembered instead of dropped when no stream exists yet.
+    #[test]
+    fn play_before_the_load_finishes_starts_playback() {
+        use crate::test_support::http::{serve, Step};
+        use crate::test_support::wav_bytes;
+
+        let source = serve(wav_bytes(2.0, 8_000), vec![Step::Send { limit: None }]);
+        let player = Player::start(Arc::new(NoRefresh)).expect("engine starts");
+
+        player.load("yt:test", source.url.clone());
+        player.play();
+
+        let deadline = std::time::Instant::now() + Duration::from_secs(15);
+        let mut playing = false;
+        let mut advanced = false;
+
+        while std::time::Instant::now() < deadline {
+            while let Ok(event) = player.events().try_recv() {
+                match event {
+                    PlayerEvent::State(PlaybackState::Playing) => playing = true,
+                    PlayerEvent::Progress { position_ms, .. } if position_ms > 0 => {
+                        advanced = true;
+                    }
+                    _ => {}
+                }
+            }
+            if playing && advanced {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+
+        assert!(
+            playing,
+            "a Play sent during Loading must not be dropped; state is {:?}",
+            player.state()
+        );
+        assert!(
+            advanced,
+            "playback must advance after load(); play(); position is {} ms",
+            player.position_ms()
+        );
+
+        player.stop();
     }
 }
