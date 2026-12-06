@@ -50,7 +50,8 @@ Examples: `resolve` (URL only), `play` (live playback + optional seek), `probe`
 
 ## Verified this session (numbers, not adjectives)
 
-- `cargo check --all-targets` clean; `cargo test` **90/90**; `cargo clippy
+- `cargo check --all-targets` clean; `cargo test` **97/97** (93 lib, 3 Opus
+  conformance, 1 Opus throughput); `cargo clippy
   --all-targets -- -D warnings` clean.
 - Live resolve of `dQw4w9WgXcQ` via `web_remix`; range request answers
   `206 Partial Content`.
@@ -68,6 +69,10 @@ Examples: `resolve` (URL only), `play` (live playback + optional seek), `probe`
   (`the_production_deadline_is_twenty_seconds_and_the_probe_uses_it`).
 - The engine still answers Stop after a refresh failure
   (`the_engine_still_answers_stop_after_a_refresh_timeout`).
+- Opus (DECISION #4): full 100 s fixture decodes to 4,800,024 frames against
+  4,800,000 from ffmpeg (`-67.4 dBFS` at a 2-frame offset); seek to 90 s lands
+  2 ms early with the first 80 ms matching the continuous decode at
+  `-73.2 dBFS`; throughput **14.3× realtime** in a debug build.
 - Exhausted chain: every source failing transiently is a **Transient** error
   (DECISION #7), in both mixed orders, with each source called once; the engine
   carries that same error into `Failed`
@@ -120,8 +125,9 @@ Examples: `resolve` (URL only), `play` (live playback + optional seek), `probe`
    **M1.5, before M4**).
 3. A crash leaves `infi-g-stream-*.m4a` in temp, because cleanup runs only on
    drop (trigger: **M1.5, before M4**).
-3a. Format chain narrowed to MP4/AAC, approved temporary on 2026-12-04;
-   repaid by the candidate list + #4 Opus decoder **before M4**.
+3a. Format chain narrowed to MP4/AAC, approved temporary on 2026-12-04.
+   The Opus decoder half is **done** (DECISION #4); the candidate list that
+   offers Opus second is still owed **before M4**.
 3b. ~~No re-resolve on a 403 during playback~~ — **repaid** (DECISION #6):
    `StreamRefresher` is mandatory on `Player::start`, 403/410 only, at most two
    refreshes. Not yet exercised against a real expiry (see above).

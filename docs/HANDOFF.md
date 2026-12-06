@@ -62,6 +62,26 @@ where the latest consultant comment is a DECISION or REVIEW: CHANGES REQUESTED.
   `DECISIONS-GIVEN.md` §7 with the owner's 2026-12-05 sign-off for overriding
   the spec's "All sources failed is Permanent" rule.
 
+### #4 — Opus in WebM (DECISION implemented)
+
+- `opus-decoder = "=0.1.1"` (MIT OR Apache-2.0, pure Rust) decodes the packets
+  symphonia's Matroska demuxer produces; symphonia still demuxes and still
+  decodes AAC/FLAC/MP3. No FFmpeg, no libclang, no build change.
+- `core/src/playback/opus.rs`: `OpusHead` pre-skip, 80 ms seek preroll, exact
+  trim from packet timestamps relative to the stream's first block, and the
+  end-of-stream padding dropped by the announced duration.
+- Gate (`core/tests/opus_conformance.rs`, `core/tests/opus_throughput.rs`):
+  100 s fixture 180 KB; count 4,800,024 vs 4,800,000; **-67.4 dBFS** full track;
+  seek first 80 ms **-73.2 dBFS**; **14.3× realtime** (debug).
+- Seek placement is 2 ms early, not sample-exact (Matroska timestamps are
+  milliseconds). Escalated as issue #9.
+- Fidelity comparison needs an alignment window: the pure-Rust decoder runs
+  2 frames (42 µs) behind libopus, constant across the track. On a
+  multi-harmonic fixture ffmpeg's own two Opus decoders differ by -40.7 dBFS, so
+  the gate uses the single-tone fixture the decision specifies.
+- Not verified: a real YouTube Opus stream, because the resolvers still ask for
+  MP4/AAC only (#2).
+
 ### New debt
 
 - **Debt 3c / issue #8:** an in-flight refresh blocks the engine thread for up

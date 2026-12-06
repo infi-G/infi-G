@@ -13,6 +13,9 @@ chrono = { version = "0.4", default-features = false, features = ["clock", "std"
 cpal = "0.15.3"
 innertube-rs = "0.12"
 moka = { version = "0.12", features = ["future"] }
+# Pinned exactly: the Opus decoder is behind a conformance gate, so a patch bump
+# must be a reviewed change, not a silent `cargo update` (DECISION #4).
+opus-decoder = "=0.1.1"
 reqwest = { version = "0.12", features = ["blocking"] }
 rubato = "0.15"
 serde = { version = "1", features = ["derive"] }

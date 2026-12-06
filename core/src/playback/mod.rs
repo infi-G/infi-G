@@ -16,14 +16,16 @@
 //!   previous rule. Pure state, so it is testable without a network or a
 //!   sound card.
 //!
-//! Decoding is pure Rust (symphonia), so the core builds with no native
-//! toolchain. The LGPL FFmpeg shared build is vendored in `vendor/ffmpeg`
-//! for a second backend behind the same decoder interface — see
-//! `docs/API_DECISIONS.md` AD-12.
+//! Decoding is pure Rust: symphonia for AAC/MP4 and the other containers,
+//! [`opus`] for Opus in WebM (DECISION #4), so the core builds with no native
+//! toolchain and needs no libclang. The LGPL FFmpeg shared build stays vendored
+//! in `vendor/ffmpeg` as an unused fallback — see `docs/API_DECISIONS.md`
+//! AD-12.
 
 pub mod convert;
 pub mod decoder;
 pub mod engine;
+pub mod opus;
 pub mod output;
 pub mod queue;
 pub mod refresh;

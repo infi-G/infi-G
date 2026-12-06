@@ -96,19 +96,41 @@ consultation.
 Constraints / acceptance criteria:
 
 1. `opus-decoder = "=0.1.1"` in workspace deps; licence and its own dependency
-   licences recorded in `docs/API_DECISIONS.md`, all within the amended list. ⏳
-2. No new build requirement (no LLVM, libclang or cmake). ⏳
+   licences recorded in `docs/API_DECISIONS.md`, all within the amended list. ✅
+   MIT OR Apache-2.0 (MIT elected), only dependency `thiserror`, already in the
+   tree; entry added to `docs/API_DECISIONS.md`.
+2. No new build requirement (no LLVM, libclang or cmake). ✅ Pure Rust,
+   `#![forbid(unsafe_code)]`; `cargo check --all-targets` unchanged.
 3. Synthetic fixture ≤ 200 KB generated with the `ffmpeg` CLI, decoded through
-   `DecodedStream::open` served by a local range server. ⏳
+   `DecodedStream::open` served by a local range server. ✅
+   `core/tests/fixtures/opus_100s.webm`, 100 s stereo 48 kHz, 180 KB; the test
+   serves it over real HTTP with `Content-Range`.
 4. Against `ffmpeg` at 48 kHz stereo f32: sample count within 20 ms after
-   pre-skip, RMS difference ≤ -60 dBFS. ⏳
-5. Seek to 90 s exact to the millisecond; first 80 ms matches the reference. ⏳
-6. Decode ≥ 10× realtime; measured number reported. ⏳
-7. One real YouTube Opus/WebM stream plays with correct duration. ⏳
-8. AAC path and all tests still pass; count reported. ⏳
-9. `ARCHITECTURE.md` §7 decoder row and §9 updated, FFmpeg entry kept. ⏳
+   pre-skip, RMS difference ≤ -60 dBFS. ✅ 4,800,024 frames vs 4,800,000
+   (24 frames = 0.5 ms), **-67.4 dBFS** at a 2-frame alignment, reported by
+   `opus_decodes_the_whole_track_and_matches_the_reference`.
+5. Seek to 90 s exact to the millisecond; first 80 ms matches the reference. ⚠️
+   Audio matches at **-73.2 dBFS**, but placement is **2 ms early**, not
+   sample-exact: Matroska block timestamps are millisecond-quantised. Escalated
+   as issue #9 rather than silently relaxed.
+6. Decode ≥ 10× realtime; measured number reported. ✅ **14.3× realtime** in a
+   debug build (`core/tests/opus_throughput.rs`, its own binary so the parallel
+   conformance runs cannot skew it).
+7. One real YouTube Opus/WebM stream plays with correct duration. ❌ Not
+   verified: the resolve chain still filters to MP4/AAC (DECISION #2), so no Opus
+   URL can be requested until the candidate-list chain lands.
+8. AAC path and all tests still pass; count reported. ✅ 93 lib + 3 conformance
+   + 1 throughput = **97**, clippy clean.
+9. `ARCHITECTURE.md` §7 decoder row and §9 updated, FFmpeg entry kept. ✅
 
-Commits: pending.
+Implementation shape: `core/src/playback/opus.rs` (`OpusHead` parsing, preroll
+discard, 80 ms seek preroll, exact timestamp trim, end-of-stream padding drop),
+`AudioDecoder::{Symphonia, Opus}` in `core/src/playback/decoder.rs`, and the
+probe hint removed so a WebM spool is identified by magic bytes rather than the
+`.m4a` filename.
+
+Commits: one commit for the implementation, tests and docs (SHA in the issue #4
+report).
 Status: not started.
 
 ---

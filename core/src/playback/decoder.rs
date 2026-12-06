@@ -16,9 +16,10 @@
 //! decoded from disk: opening is one pass over the network, and every seek
 //! after that is local. Progressive play-while-downloading is a follow-up.
 //!
-//! Symphonia covers what YouTube Music serves (AAC in MP4) plus the common
-//! local files. An `audio/webm` (Opus) stream needs the FFmpeg backend, which
-//! is a follow-up too (`docs/API_DECISIONS.md` AD-12).
+//! Symphonia demuxes what YouTube Music serves (MP4 and WebM) plus the common
+//! local files. AAC is decoded by symphonia itself; Opus has no symphonia
+//! codec, so its packets go to the in-house wrapper in [`super::opus`]
+//! (DECISION #4). No FFmpeg and no libclang are involved.
 
 use std::fs::{self, File};
 use std::io::{self, Seek, SeekFrom};
@@ -30,15 +31,18 @@ use reqwest::blocking::{Client, Response};
 use reqwest::header::RANGE;
 use reqwest::StatusCode;
 
+use crate::playback::opus::{
+    OpusAudio, OpusHead, MAX_TIMESTAMP_TRIM_FRAMES, OPUS_PREROLL_MS, OPUS_SAMPLE_RATE,
+};
 use crate::playback::refresh::StreamRefresher;
 use symphonia::core::audio::SampleBuffer;
-use symphonia::core::codecs::{Decoder, DecoderOptions};
+use symphonia::core::codecs::{Decoder, DecoderOptions, CODEC_TYPE_OPUS};
 use symphonia::core::errors::Error as SymphoniaError;
 use symphonia::core::formats::{FormatOptions, FormatReader, SeekMode, SeekTo};
 use symphonia::core::io::MediaSourceStream;
 use symphonia::core::meta::MetadataOptions;
 use symphonia::core::probe::Hint;
-use symphonia::core::units::Time;
+use symphonia::core::units::{Time, TimeBase};
 
 use crate::error::{AppError, ErrorSource};
 
@@ -277,10 +281,18 @@ fn temp_path() -> PathBuf {
     ))
 }
 
+/// Which codec path a stream takes. Symphonia covers everything it has a
+/// codec for; Opus in WebM is demuxed by symphonia and decoded by [`OpusAudio`]
+/// (DECISION #4).
+enum AudioDecoder {
+    Symphonia(Box<dyn Decoder>),
+    Opus(Box<OpusAudio>),
+}
+
 /// One decoded stream: spool file, demuxer, decoder and their track.
 pub struct DecodedStream {
     reader: Box<dyn FormatReader>,
-    decoder: Box<dyn Decoder>,
+    decoder: AudioDecoder,
     track_id: u32,
     /// Sample rate of the decoded audio, as announced by the container.
     pub sample_rate: u32,
@@ -290,6 +302,23 @@ pub struct DecodedStream {
     pub duration_ms: u64,
     /// Bytes spooled for this track.
     pub spooled_bytes: u64,
+    /// Opus only: the seek target in 48 kHz frames and the track's time base,
+    /// so the first packet after a seek can be trimmed to the sample.
+    opus_seek: Option<(u64, TimeBase)>,
+    /// Opus only: the track's time base, for reading packet timestamps.
+    opus_time_base: Option<TimeBase>,
+    /// Opus only: the encoder preroll, in frames. Matroska timestamps include
+    /// the codec delay, so a seek trim has to subtract it.
+    opus_preskip_frames: u64,
+    /// Opus only: the timestamp of the stream's first block. Matroska block
+    /// timestamps are offset from content by this much (the file starts at
+    /// 1 ms, not 0), so every later timestamp is made relative to it.
+    opus_origin_ts: Option<u64>,
+    /// Opus only: frames already emitted, and the track's announced length in
+    /// frames. WebM pads the last packet, so anything past the length is
+    /// dropped instead of being played as a few milliseconds of garbage.
+    opus_position_frames: u64,
+    opus_total_frames: Option<u64>,
     eof: bool,
     /// Dropped last: removes the temp file.
     _spool: Spool,
@@ -315,8 +344,9 @@ impl DecodedStream {
 
         let stream = MediaSourceStream::new(Box::new(file), Default::default());
 
-        let mut hint = Hint::new();
-        hint.with_extension("m4a");
+        // No extension hint: the spool is named `.m4a` whatever the container
+        // is, so the probe must identify the format from its magic bytes.
+        let hint = Hint::new();
 
         let probed = symphonia::default::get_probe()
             .format(
@@ -342,7 +372,7 @@ impl DecodedStream {
             (track.id, track.codec_params.clone())
         };
 
-        let sample_rate = codec_params.sample_rate.ok_or_else(|| {
+        let mut sample_rate = codec_params.sample_rate.ok_or_else(|| {
             AppError::permanent(
                 ErrorSource::Playback,
                 "the audio track does not announce a sample rate",
@@ -350,21 +380,44 @@ impl DecodedStream {
             )
         })?;
 
-        let channels = codec_params
+        let mut channels = codec_params
             .channels
             .map(|channels| channels.count() as u16)
             .unwrap_or(2)
             .max(1);
 
-        let decoder = symphonia::default::get_codecs()
-            .make(&codec_params, &DecoderOptions::default())
-            .map_err(|error| {
-                AppError::permanent(
-                    ErrorSource::Playback,
-                    format!("no decoder for this audio format: {error}"),
-                    None,
-                )
-            })?;
+        // Opus in WebM: symphonia demuxes it and hands `OpusHead` over as codec
+        // extra data, but it has no Opus codec. Opus always decodes at 48 kHz
+        // (RFC 7845 §5.1), and the header's channel count is the one the
+        // bitstream carries.
+        let opus_time_base = if codec_params.codec == CODEC_TYPE_OPUS {
+            codec_params.time_base
+        } else {
+            None
+        };
+
+        let mut opus_preskip = 0;
+
+        let decoder = if codec_params.codec == CODEC_TYPE_OPUS {
+            let head = OpusHead::parse(codec_params.extra_data.as_deref()).unwrap_or_default();
+            sample_rate = OPUS_SAMPLE_RATE;
+            channels = head.channels;
+            opus_preskip = head.pre_skip;
+
+            AudioDecoder::Opus(Box::new(OpusAudio::new(head)?))
+        } else {
+            let decoder = symphonia::default::get_codecs()
+                .make(&codec_params, &DecoderOptions::default())
+                .map_err(|error| {
+                    AppError::permanent(
+                        ErrorSource::Playback,
+                        format!("no decoder for this audio format: {error}"),
+                        None,
+                    )
+                })?;
+
+            AudioDecoder::Symphonia(decoder)
+        };
 
         // `FormatReader` has no duration accessor. The track's frame count
         // and time base give it, and every container YouTube Music serves
@@ -389,6 +442,14 @@ impl DecodedStream {
             channels,
             duration_ms,
             spooled_bytes,
+            opus_seek: None,
+            opus_time_base,
+            opus_preskip_frames: opus_preskip,
+            opus_origin_ts: None,
+            // The preroll is part of the stream's timeline, so the length check
+            // counts it even though it is never played.
+            opus_position_frames: opus_preskip,
+            opus_total_frames: (duration_ms > 0).then(|| duration_ms.saturating_mul(48)),
             eof: false,
             _spool: spool,
         })
@@ -429,33 +490,94 @@ impl DecodedStream {
                 continue;
             }
 
-            let decoded = match self.decoder.decode(&packet) {
-                Ok(decoded) => decoded,
-                Err(SymphoniaError::DecodeError(_)) => continue,
-                Err(error) => {
-                    self.eof = true;
-                    return Err(decode_error(error));
+            match &mut self.decoder {
+                AudioDecoder::Opus(opus) => {
+                    // The first block's timestamp is the stream's zero, and it
+                    // is not 0 in a Matroska file: everything is offset by it.
+                    let origin = *self.opus_origin_ts.get_or_insert(packet.ts);
+
+                    // Land on the seek target exactly: the container starts the
+                    // packet at or before it, and the timestamp says by how
+                    // much.
+                    if let Some((target, time_base)) = self.opus_seek.take() {
+                        // Block timestamps include the codec delay, so the
+                        // packet's first audible sample is one pre-skip after
+                        // its timestamp.
+                        let start = frames_at(packet.ts.saturating_sub(origin), time_base)
+                            .saturating_sub(self.opus_preskip_frames);
+                        let skip = target.saturating_sub(start);
+
+                        if start <= target && skip <= MAX_TIMESTAMP_TRIM_FRAMES {
+                            opus.discard(skip);
+                        }
+                    }
+
+                    let mut samples = opus.decode(&packet.data)?;
+
+                    // The whole packet can be preroll still owed.
+                    if samples.is_empty() {
+                        continue;
+                    }
+
+                    // Drop the container's end padding, so the stream ends at
+                    // the announced length rather than at the last packet.
+                    if let Some(total) = self.opus_total_frames {
+                        let remaining = total.saturating_sub(self.opus_position_frames);
+                        let allowed = remaining as usize * opus.channels() as usize;
+
+                        if samples.len() > allowed {
+                            samples.truncate(allowed);
+                        }
+                    }
+
+                    self.opus_position_frames = self
+                        .opus_position_frames
+                        .saturating_add((samples.len() / opus.channels() as usize) as u64);
+
+                    if samples.is_empty() {
+                        continue;
+                    }
+
+                    return Ok(Some(samples));
                 }
-            };
+                AudioDecoder::Symphonia(decoder) => {
+                    let decoded = match decoder.decode(&packet) {
+                        Ok(decoded) => decoded,
+                        Err(SymphoniaError::DecodeError(_)) => continue,
+                        Err(error) => {
+                            self.eof = true;
+                            return Err(decode_error(error));
+                        }
+                    };
 
-            let spec = *decoded.spec();
-            let frames = decoded.frames();
-            let mut buffer = SampleBuffer::<f32>::new(decoded.capacity() as u64, spec);
-            buffer.copy_interleaved_ref(decoded);
+                    let spec = *decoded.spec();
+                    let frames = decoded.frames();
+                    let mut buffer = SampleBuffer::<f32>::new(decoded.capacity() as u64, spec);
+                    buffer.copy_interleaved_ref(decoded);
 
-            let samples = buffer.samples();
-            let needed = frames * spec.channels.count();
+                    let samples = buffer.samples();
+                    let needed = frames * spec.channels.count();
 
-            return Ok(Some(samples[..needed].to_vec()));
+                    return Ok(Some(samples[..needed].to_vec()));
+                }
+            }
         }
     }
 
     /// Seek to `position_ms`. Flushes the decoder, so the next packet starts
     /// at the requested position.
     pub fn seek(&mut self, position_ms: u64) -> Result<(), AppError> {
+        // Opus wants decoder preroll before the first audible sample, so the
+        // demuxer is asked for a point slightly early and the extra samples are
+        // trimmed by timestamp. Every other codec seeks straight to the target.
+        let seek_ms = match &self.decoder {
+            AudioDecoder::Opus(_) => position_ms.saturating_sub(OPUS_PREROLL_MS),
+            AudioDecoder::Symphonia(_) => position_ms,
+        };
+
         let time = Time {
-            seconds: position_ms / 1000,
-            frac: (position_ms % 1000) as f64 / 1000.0,
+            seconds: seek_ms / 1000,
+            frac: (seek_ms % 1000) as f64 / 1000.0,
         };
 
         self.reader
@@ -468,7 +590,21 @@ impl DecodedStream {
             )
             .map_err(decode_error)?;
 
-        self.decoder.reset();
+        // Opus needs preroll before the target and an exact trim after it;
+        // symphonia's decoder only has to forget its state.
+        self.opus_seek = None;
+
+        match &mut self.decoder {
+            AudioDecoder::Symphonia(decoder) => decoder.reset(),
+            AudioDecoder::Opus(opus) => {
+                opus.reset_after_seek();
+                self.opus_seek = self
+                    .opus_time_base
+                    .map(|time_base| (position_ms.saturating_mul(48), time_base));
+                self.opus_position_frames = position_ms.saturating_mul(48);
+            }
+        }
+
         self.eof = false;
 
         Ok(())
@@ -487,6 +623,12 @@ fn stream_io_error(error: io::Error) -> AppError {
         ErrorSource::Playback,
         format!("the audio stream dropped: {error}"),
     )
+}
+
+/// Convert a packet timestamp, in the track's time base, to 48 kHz frames.
+fn frames_at(ts: u64, time_base: TimeBase) -> u64 {
+    let seconds = ts as f64 * f64::from(time_base.numer) / f64::from(time_base.denom);
+    (seconds * f64::from(OPUS_SAMPLE_RATE)) as u64
 }
 
 /// Failures while decoding a complete spool are not network problems: the

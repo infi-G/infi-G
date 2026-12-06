@@ -111,7 +111,7 @@ and no longer blocks it.
 | #1 | **Answered 2026-12-04:** MPL-2.0 approved for unmodified dependencies; allow-list extended; `LICENSES/` ships the text and notice | closed |
 | #2 | **Answered 2026-12-04:** narrowing approved as temporary; chain must not fail on "no AAC" from one client | closed |
 | #3 | **Answered 2026-12-04:** spool-then-play approved for M1; M1.5 (progressive spooling) due before M4 | closed; M1 waits on #2 and #6 |
-| #4 | **Answered 2026-12-05:** pure-Rust `opus-decoder`, no FFmpeg, no libclang; implementation pending the #6/#2 follow-up | format fallback |
+| #4 | **Answered 2026-12-05:** pure-Rust `opus-decoder`, no FFmpeg, no libclang. Implemented; the conformance gate reports a 2 ms seek placement (issue #9) | format fallback |
 | #5 | **Answered 2026-12-05:** `consult/ARCHITECTURE.md` and `consult/PROJECT.md` are the only authoritative copies; `docs/` is the session trail | closed |
 | #6 | **Answered 2026-12-05:** the engine owns the refresh through a mandatory `StreamRefresher`; it returns a URL only, 403/410 only, cap 2 | follow-up evidence under review |
 | #7 | **Answered 2026-12-05:** an exhausted chain is Transient unless every client lacked AAC; classified from all failures, no retry inside the chain | under review |

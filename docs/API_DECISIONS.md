@@ -114,6 +114,24 @@ second) and an Opus decoder exists — both due before M4 starts. The debt row i
 - No `symphonia*` crate is vendored and none appears in a `[patch]` section;
   the only patch is `innertube-rs`.
 
+## Opus decoder (issue #4, DECISION #4)
+
+`opus-decoder = "=0.1.1"` (workspace and `core`), pinned exactly so a patch
+bump is a reviewed change rather than a silent `cargo update`.
+
+- **Licence:** `MIT OR Apache-2.0`, both already allow-listed; the MIT option is
+  elected. Its only dependency is `thiserror` (MIT OR Apache-2.0), already in
+  the tree.
+- **No native toolchain:** pure Rust, `#![forbid(unsafe_code)]`, no FFmpeg, no
+  LLVM/libclang, no cmake. Nothing in the build changed.
+- **Role:** decode Opus packets that symphonia's Matroska demuxer hands over.
+  Symphonia stays the demuxer and the AAC/FLAC/MP3 decoder; the wrapper lives in
+  `core/src/playback/opus.rs` and returns interleaved `f32`.
+- **Conformance:** `core/tests/opus_conformance.rs` (committed 100 s fixture,
+  180 KB, generated with the `ffmpeg` CLI) plus `core/tests/opus_throughput.rs`.
+  `ffmpeg` is a development tool for the reference decode, never a build
+  dependency.
+
 ## Notes
 
 - FFmpeg must be dynamically linked (LGPL) and shipped with a notice; see

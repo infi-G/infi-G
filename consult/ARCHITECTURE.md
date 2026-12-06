@@ -199,7 +199,7 @@ This section is the reason this document exists. **Weakening any row requires a
 | Stream resolve | cache → `WEB_REMIX` → `ANDROID_VR` → `yt-dlp` | first three implemented (yt-dlp source not written) |
 | Format (per stream) | AAC/MP4 → Opus/WebM | **narrowed to MP4/AAC**, approved temporary on 2026-12-04; repaid by the candidate list before M4 (#2) |
 | Expired URL mid-playback | `ResolveChain::refresh` (invalidate + resolve) | **implemented and wired** (DECISION #6): a 403/410 in the spool refreshes and resumes at the next unwritten byte |
-| Decoder | symphonia → FFmpeg | symphonia only — issues #1, #4 |
+| Decoder | symphonia → Opus wrapper → FFmpeg | symphonia for AAC/FLAC/MP3 and the demuxers; **Opus in WebM decoded by the pure-Rust `opus-decoder`** (DECISION #4, 2026-12-05); FFmpeg still not linked |
 | Lyrics (M5) | YTM → lrc.red → Unison → LRCLIB → lrcmux → plain | not implemented |
 | Metadata (M5) | Deezer → iTunes → MusicBrainz → CAA | not implemented |
 | Artwork quality | tier default → explicit override → 250 px fallback | policy in `quality`, no renderer yet |
@@ -240,6 +240,8 @@ Degradation rules already honoured:
 - MPL-2.0: unmodified dependencies only, with the full text and a notice in
   `LICENSES/` (DECISION #1, 2026-12-04). Modifying or vendoring an MPL crate
   needs a new DECISION.
+- `opus-decoder 0.1.1`: MIT OR Apache-2.0 (MIT elected), pure Rust, no
+  libclang (DECISION #4).
 - LGPL: dynamic link only, with a notice (`LICENSES/`).
 - GPL/AGPL: study only, no code.
 - Current non-trivial dependencies: `innertube-rs` 0.12.0 (vendored, MIT, one
