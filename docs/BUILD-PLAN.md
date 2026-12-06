@@ -67,9 +67,12 @@ these exit criteria close the debt before M4 starts.
 - Parallel full search (songs/albums/artists/playlists) and merge. ✅ four
   tasks merged into `SearchResults`; songs + music videos deduped; pagination
   via continuation token. Live: 20 / 20 / 15 / 20.
-- Local FTS fallback when offline; prefix cache. ✅ query (`db::search_local`,
-  quoted tokens, prefix on the final token, bm25 ranking); ❌ not yet wired
-  into the search chain, no prefix cache.
+- **Local FTS fallback when offline; prefix cache.** ✅ query
+  (`db::search_local`, quoted tokens, prefix on the final token, bm25 ranking);
+  ✅ wired through `SearchService` — `all`/`songs` fall back to the library when
+  the network fails and mark the answer `local`, `local()` is the 0 ms first
+  paint; ✅ prefix cache with a TTL for suggestions and results
+  (`cached_suggestions`/`cached_results` name the prefix they answered from).
 - Play straight from the dropdown. ❌ (needs the UI shell)
 
 Spec: `4 Search`.

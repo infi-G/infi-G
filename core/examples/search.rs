@@ -4,11 +4,12 @@
 //! cargo run --example search -- arijit singh
 //! ```
 //!
-//! Needs network. Prints the suggestion count, the first ten hits with their
-//! namespaced ids, the reported durations, and whether a continuation token
-//! came back.
+//! Needs network. Prints the local first paint, the suggestion count, the
+//! first ten hits with their namespaced ids, the reported durations, and
+//! whether a continuation token came back.
 
-use infi_g_core::streaming::{InnertubeSource, MusicSearch};
+use infi_g_core::db::Database;
+use infi_g_core::streaming::{InnertubeSource, SearchService};
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -28,7 +29,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
     println!("session ready");
 
-    let search = MusicSearch::new(session);
+    // The same construction the UI uses: network search with the local
+    // library as its offline fallback and a prefix cache.
+    let db = Database::connect("infi-g-smoke.db").await?;
+    let search = SearchService::from_session(session, db);
+
+    let local = search.local(&query).await?;
+    println!("local paint: {} hits", local.len());
 
     let suggestions = search.suggestions(&query).await?;
     println!("query:       {query}");
@@ -65,12 +72,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let results = search.all(&query).await?;
     println!(
-        "all groups:  songs {}, albums {}, artists {}, playlists {} (continuation: {})",
+        "all groups:  songs {}, albums {}, artists {}, playlists {} (continuation: {}, local: {})",
         results.songs.len(),
         results.albums.len(),
         results.artists.len(),
         results.playlists.len(),
-        results.continuation.is_some()
+        results.continuation.is_some(),
+        results.local
     );
     if let Some(album) = results.albums.first() {
         println!(

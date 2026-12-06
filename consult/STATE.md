@@ -38,6 +38,7 @@ features (playlist import, scrobbling, private playlists).
 | `core/src/streaming/resolve.rs` | `Client::CHAIN`, `StreamSource` trait, `ResolveChain` (cache → WEB_REMIX → ANDROID_VR → yt-dlp), `refresh` for 403 |
 | `core/src/streaming/innertube.rs` | both InnerTube clients on one session, per-request client identity, MP4/AAC filter |
 | `core/src/streaming/search.rs` | `MusicSearch`: music suggestions, song search with continuation, `SearchHit` mapping, duration parsing |
+| `core/src/streaming/search_service.rs` | `SearchService`: network search with local FTS fallback, 0 ms local paint, bounded prefix/query cache |
 | `core/src/db/search.rs` | `search_local`: FTS5 query with quoted tokens, prefix match, bm25 ranking — the offline half of the search chain |
 | `core/src/playback/queue.rs` | `Queue`: order, shuffle (seeded, reproducible), repeat off/all/one, next/previous with the 3 s rule |
 | `core/src/playback/decoder.rs` | spools a resolved URL to a temp file via sequential ranged requests, hands the stream over after the first fragment and decodes while the rest arrives (M1.5) |
@@ -50,10 +51,16 @@ Examples: `resolve` (URL only), `play` (live playback + optional seek), `probe`
 
 ## Verified this session (numbers, not adjectives)
 
-- `cargo check --all-targets` clean; `cargo test` **107/107** (102 lib, 1 loader
+- `cargo check --all-targets` clean; `cargo test` **115/115** (110 lib, 1 loader
   cancellation, 3 Opus conformance, 1 Opus throughput); `cargo clippy
   --all-targets -- -D warnings` clean. The Opus gate is run as
   `INFI_REQUIRE_FFMPEG=1 cargo test -p infi-g-core --test opus_conformance`.
+- Search chain (M2): `SearchService` answers from the local FTS index when the
+  network fails (`local: true`), keeps the network error when the library has
+  no match, serves a cached prefix while offline, and never calls the network
+  for an exact cached query. Eight tests; live `search` example prints
+  `local paint: 0`, 6 suggestions, and `20/20/10/20` groups with
+  `local: false`.
 - Progressive spooling (M1.5): the loader hands the stream over once
   `FIRST_AUDIO_BYTES` (128 KiB) is on disk and keeps downloading; live
   `cargo run --example play -- dQw4w9WgXcQ` reports `loaded after 1.33 s` with

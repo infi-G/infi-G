@@ -9,6 +9,8 @@
 //!   (`WEB_REMIX` → `ANDROID_VR` → `yt-dlp`).
 //! - [`search`] — YouTube Music search: suggestions, song pages, the mapping
 //!   onto [`search::SearchHit`].
+//! - [`search_service`] — the search chain: network first, local FTS on
+//!   failure, prefix cache.
 //!
 //! Concrete network clients implement [`StreamSource`] and are injected into a
 //! [`ResolveChain`]; nothing here opens a socket on its own.
@@ -18,6 +20,7 @@ pub mod innertube;
 pub mod refresher;
 pub mod resolve;
 pub mod search;
+pub mod search_service;
 
 pub use cache::{CachedStream, StreamCache, CACHE_TTL_SECS, MAX_CACHE_TTL_SECS};
 pub use innertube::InnertubeSource;
@@ -29,3 +32,4 @@ pub use refresher::{ChainRefresher, REFRESH_TIMEOUT};
 pub use search::{
     AlbumHit, ArtistHit, MusicSearch, PlaylistHit, SearchHit, SearchPage, SearchResults,
 };
+pub use search_service::{SearchBackend, SearchService};

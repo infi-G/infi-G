@@ -41,6 +41,10 @@ pub struct SearchPage {
     pub hits: Vec<SearchHit>,
     /// Token for [`MusicSearch::more`]; `None` means the last page.
     pub continuation: Option<String>,
+    /// True when the page came from the local library because the network
+    /// search failed ([`crate::streaming::SearchService`]).
+    #[serde(default)]
+    pub local: bool,
 }
 
 /// An album result. `browse_id` (`MPREb_…`) opens the album page; it is not a
@@ -85,6 +89,10 @@ pub struct SearchResults {
     pub playlists: Vec<PlaylistHit>,
     /// Token for [`MusicSearch::more_all`].
     pub continuation: Option<String>,
+    /// True when the screen is showing local-library results because the
+    /// network search failed. The UI can then label them "offline".
+    #[serde(default)]
+    pub local: bool,
 }
 
 /// Song search on the shared session.
@@ -164,6 +172,7 @@ impl MusicSearch {
         song_hits.extend(songs.videos.into_iter().map(to_hit));
 
         Ok(SearchResults {
+            local: false,
             songs: dedupe(song_hits),
             albums: joined(albums)
                 .map(|page| page.albums.into_iter().map(to_album).collect())
@@ -291,6 +300,7 @@ fn page_of(
     SearchPage {
         hits: dedupe(hits),
         continuation: continuation.filter(|token| !token.is_empty()),
+        local: false,
     }
 }
 
@@ -356,7 +366,7 @@ pub fn parse_duration_ms(text: &str) -> u64 {
 ///
 /// YouTube treats a single character as a full search, which is pure noise, so
 /// one-character queries are answered locally with no results.
-pub fn normalise_query(query: &str) -> Option<String> {
+pub(crate) fn normalise_query(query: &str) -> Option<String> {
     let collapsed = query.split_whitespace().collect::<Vec<_>>().join(" ");
     if collapsed.chars().count() < 2 {
         None

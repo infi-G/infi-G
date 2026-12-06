@@ -83,6 +83,7 @@ cannot run ahead of audible audio.
 | `streaming::resolve` | `StreamSource`, `ResolveChain`, `refresh` | transient advances, permanent stops; an exhausted chain is transient unless every client lacked AAC (DECISION #7); a failed resolve is never cached |
 | `streaming::innertube` | two InnerTube clients on one session | client identity is per **request**, never by mutating the session (E-006) |
 | `streaming::search` | music suggestions, song search, pagination | hits carry the namespaced id, so a result is immediately queueable and resolvable |
+| `streaming::search_service` | network search + local FTS fallback + bounded prefix/query cache | the network answer wins; the library answers only after a failure, and an empty library keeps the network error instead of an empty screen |
 | `playback::queue` | order, shuffle, repeat, next/previous | pure state: no I/O, no player, reproducible from a seed |
 | `playback::refresh` | `StreamRefresher`: fresh URL for a refused stream | trait only; playback imports nothing from `streaming` |
 | `streaming::refresher` | `ChainRefresher`: sync contract over the async chain | calls `ResolveChain::refresh`, never `resolve`; 20 s deadline |

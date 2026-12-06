@@ -50,7 +50,7 @@ Working names: repository `infi-G/infi-G`, display name **Infi-G**, identifier
 | --- | --- | --- |
 | M0 | workspace, error model, quality tiers, logging, database schema | done |
 | M1 | resolve chain + cache, Windows playback engine, position/duration events | **nearly done** (see §7) |
-| M2 | search: suggestions, 80 ms debounce, parallel search, local FTS fallback | **in progress**: suggestion endpoint, four-group parallel search with pagination and the local FTS query are done (`41c0358`, `b74ab04`, `3def7d6`); debounce, cancellation, the FTS wiring and the UI are not |
+| M2 | search: suggestions, 80 ms debounce, parallel search, local FTS fallback | **in progress**: suggestion endpoint, four-group parallel search with pagination, the local FTS query and its wiring through `SearchService` (fallback, first paint, prefix cache) are done (`41c0358`, `b74ab04`, `3def7d6`, this commit); debounce, cancellation and the UI are not |
 | M3 | home feed: `browse("FEmusic_home")`, charts, moods/genres, paging | not started |
 | M4 | library, playlists, queue state machine, import from other services | not started |
 | M5 | lyrics chain and metadata chain, line/word-level rendering, caching | not started |

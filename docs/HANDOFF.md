@@ -12,12 +12,12 @@ is next, and what is blocking.
 | --- | --- |
 | Agent | **deepseek-opencode** — deepseek-main handed over at its usage limit |
 | Date and time | 2026-12-06 15:50 |
-| Issue and decision | #8 DECISION, M1.5: loader thread **implemented, reported and verified live** (`1223caa`). #11 fixed (`80dc1b0`). Debt 3 repaid (`59ff39c`). Progressive spooling **implemented and verified live on the owner's direct approval** (this commit) — the last M1.5 code item |
-| Last green commit and test count | this commit; **107** tests (102 lib, 1 loader cancellation, 3 Opus conformance, 1 Opus throughput); clippy clean; live `play` example loads in **1.33 s** with 256 KiB spooled, reaches `playing`, advances, and seeks to 90 s |
+| Issue and decision | #8 DECISION, M1.5 **complete**: loader thread (`1223caa`), #11 (`80dc1b0`), debt 3 (`59ff39c`), progressive spooling (`908d24f`). M2 search: local FTS fallback, 0 ms first paint and prefix cache wired through `SearchService` (this commit) |
+| Last green commit and test count | this commit; **115** tests (110 lib, 1 loader cancellation, 3 Opus conformance, 1 Opus throughput); clippy clean; live `play` loads in **1.33 s** and seeks to 90 s; live `search` prints `local paint: 0`, 6 suggestions, `20/20/10/20` groups with `local: false` |
 | WIP branch | none — work is on `main`, pushed |
-| Acceptance items done | #8 M1.5 items: loader thread, 250 ms Stop during a refresh wait, stale-load rejection, cancellation cleanup, `DecodedStream: Send` at compile time. Debt 3: orphan spool sweep at engine start. M1.5 progressive: first audio within 2 s (`loaded after 1.33 s` live), stream handover after 128 KiB while the download continues, seeks inside the downloaded range stay local, deferred seek past the edge is not fatal, `Stop` interrupts a blocked read. Live seek verified: 90.0 → 100.8 s |
-| Acceptance items remaining | (a) #8 report posted, awaiting `REVIEW`; (b) #11 implemented and live-verified, awaiting consultant review; (c) #2 candidate-format chain; (d) #4/#9 awaiting review, #10 ruling awaited |
-| Exact next step | M1.5 code is complete. Write the consultant update for #8/#11 plus the progressive-spooling evidence, then pick up #2/#4 once the rulings land. Do not start M2 UI work before those rulings |
+| Acceptance items done | #8 M1.5 items: loader thread, 250 ms Stop during a refresh wait, stale-load rejection, cancellation cleanup, `DecodedStream: Send` at compile time. Debt 3: orphan spool sweep at engine start. M1.5 progressive: first audio within 2 s (`loaded after 1.33 s` live), stream handover after 128 KiB while the download continues, seeks inside the downloaded range stay local, deferred seek past the edge is not fatal, `Stop` interrupts a blocked read. M2: local FTS wired into the search chain (`SearchService::all`/`songs` fallback with `local: true`), 0 ms `local()` paint, TTL prefix/query cache with `cached_suggestions`/`cached_results` |
+| Acceptance items remaining | (a) #8 report posted, awaiting `REVIEW`; (b) #11 implemented and live-verified, awaiting consultant review; (c) #2 candidate-format chain; (d) #4/#9 awaiting review, #10 ruling awaited; (e) M2 leftovers: UI-side 80 ms debounce + request cancellation, play-from-dropdown, then M3 home feed |
+| Exact next step | Search chain is wired and tested. The remaining M2 items need the UI shell (debounce, cancellation, play-from-dropdown), so the next core milestone is M3 home feed — unless #4/#9/#10 rulings land first and unblock #2 |
 | Traps found | A real YouTube Opus stream panics `opus-decoder` 0.1.1 in debug builds at 0.153 s (E-011, issue #10); plain `cargo test` is not an Opus gate without `INFI_REQUIRE_FFMPEG=1`; spool-file counting must run in its own test process (pid is in the filename) or it flakes against parallel tests; `play()` sent during `Loading` is dropped after the async load unless `play_when_ready` is set (#11, fixed); a CRLF checkout shows a phantom dirty tree (E-012, fix with `core.autocrlf true`) |
 | Commands to resume | `cd /c/Users/aryan/Documents/infi-G && git status && cargo test && INFI_REQUIRE_FFMPEG=1 cargo test -p infi-g-core --test opus_conformance -- --nocapture` |
 
@@ -34,6 +34,40 @@ Related docs:
   `consultation-needed`.
 
 ---
+
+## 2026-12-06 — Session 14: local FTS wired into the search chain (M2)
+
+- New `core/src/streaming/search_service.rs`: `SearchService` wraps a
+  `SearchBackend` (normally `MusicSearch`) and a `Database`.
+  - `all()` / `songs()` try the network; when it fails and the local FTS index
+    has matches, they answer from the library and set `local: true` on
+    `SearchResults` / `SearchPage` so the UI can label the screen offline.
+  - An empty library keeps the **network** error: the fallback never turns a
+    real failure into a silent empty screen. A failed local query is best
+    effort and also keeps the network error.
+  - `local()` is the 0–2 ms first paint the spec asks for; it never touches the
+    network.
+  - Suggestions and full results are cached per normalised, lowercased query
+    (64 entries, 5 min results / 10 min suggestions). `cached_suggestions()` /
+    `cached_results()` return the **prefix** that answered, so the UI can mark
+    a shortened answer stale; when the network fails, the longest cached prefix
+    answers suggestions instead of a spinner. A prefix never matches an
+    unrelated query.
+- `SearchResults` and `SearchPage` gained `#[serde(default)] local: bool`.
+  `normalise_query` is now `pub(crate)` so the cache shares its key rules.
+- `core/examples/search.rs` uses `SearchService::from_session` and prints the
+  local first paint plus the `local` flag, so the wiring is exercised live.
+- Live: `cargo run --example search -- arijit singh` → `local paint: 0`,
+  6 suggestions, `hits: 20 (continuation: true)`, groups `20/20/10/20`,
+  `local: false`.
+- Gate: **115** tests (110 lib incl. 8 new search-service tests, 1 loader
+  cancel, 3 Opus conformance, 1 throughput), clippy `-D warnings` clean.
+- One flake seen: `a_refused_stream_is_refreshed_and_loads` failed once under
+  the full parallel suite (`Loaded must arrive after a refresh: [State(Loading)]`)
+  and passed alone and on the next full run; it opens a real audio device, so
+  parallel device contention is the likely cause.
+- **Not verified live:** the offline fallback itself (it needs a real network
+  failure); covered by unit tests with a switched-off backend.
 
 ## 2026-12-06 — Session 13: progressive spooling (M1.5 complete)
 
