@@ -280,6 +280,7 @@ Degradation rules already honoured:
 | 4 | No automated licence check in CI | the first dependency added after 2026-12-04 (manual re-check) | — |
 | 5 | Output is F32-only | if a device reports an I16 mix format | — |
 | 6 | No UI/FFI layer, so nothing is verified end-to-end through Compose | M7 | — |
+| 11 | Opus seek placement within one packet (measured 2 ms early); reported position exact | (a) >10 ms on a real Opus stream, (b) a feature needing sub-packet alignment, (c) a lyrics/position lag traced to seek placement | #9 |
 | 7 | Android untestable (no SDK on the build machine) | M8 | E-002 |
 
 Risk: the whole streaming path depends on `innertube-rs` internals and one

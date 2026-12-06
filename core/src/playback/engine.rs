@@ -822,6 +822,65 @@ mod tests {
         assert_eq!(player.state(), PlaybackState::Idle);
     }
 
+    /// DECISION #9: the position the engine reports after a seek is the
+    /// requested target itself, not the container's quantised landing point.
+    /// Paused first, so the counter cannot advance between seek and assertion.
+    #[test]
+    fn seek_reports_the_requested_position_exactly() {
+        use crate::test_support::http::{serve, Step};
+        use crate::test_support::wav_bytes;
+
+        let source = serve(
+            wav_bytes(110.0, 8_000),
+            vec![Step::Send { limit: None }],
+        );
+
+        let player = Player::start(Arc::new(NoRefresh)).expect("engine starts");
+        player.load("yt:test", source.url.clone());
+
+        let mut loaded = false;
+        let mut failure = None;
+        while let Ok(event) = player.events().recv_timeout(Duration::from_secs(20)) {
+            match event {
+                PlayerEvent::Loaded { .. } => {
+                    loaded = true;
+                    break;
+                }
+                PlayerEvent::Failed(error) => {
+                    failure = Some(error.to_string());
+                    break;
+                }
+                _ => {}
+            }
+        }
+        assert!(loaded, "the fixture must load: {failure:?}");
+
+        player.pause();
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while std::time::Instant::now() < deadline
+            && player.state() != PlaybackState::Paused
+        {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+
+        for target in [10_000u64, 45_500, 90_000, 99_000] {
+            player.seek(target);
+
+            let deadline = std::time::Instant::now() + Duration::from_secs(5);
+            while std::time::Instant::now() < deadline && player.position_ms() != target {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+
+            assert_eq!(
+                player.position_ms(),
+                target,
+                "seeking to {target} ms reported a different position"
+            );
+        }
+
+        player.stop();
+    }
+
     #[test]
     fn shared_position_converts_frames_to_milliseconds() {
         let shared = Shared::new();

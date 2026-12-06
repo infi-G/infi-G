@@ -11,13 +11,13 @@ is next, and what is blocking.
 | Field | Value |
 | --- | --- |
 | Agent | deepseek-main |
-| Date and time | 2026-12-06 14:05 |
-| Issue and decision | #4 REVIEW items 1–2 (real-stream probe, `INFI_REQUIRE_FFMPEG` gate, 42 µs note) committed. Then #9 DECISION, #8 DECISION (docs only), #2 corrections, then close #1/#2/#3/#5/#6/#7 |
-| Last green commit and test count | `e29444b`; **97** tests (93 lib, 3 Opus conformance, 1 Opus throughput) |
+| Date and time | 2026-12-06 14:40 |
+| Issue and decision | #9 DECISION implemented (four seek targets, amended criterion 5, debt row). Next: #8 documentation-only commit, then #2's two corrections, then close #1/#2/#3/#5/#6/#7 |
+| Last green commit and test count | `4560ede`; **98** tests (94 lib, 3 Opus conformance, 1 Opus throughput) |
 | WIP branch | none — work is on `main` |
-| Acceptance items done | #4 review items 1 (probe run; Opus/WebM itag 251 stream fails in the decoder, escalated #10) and 2 (gate + docs), plus the 42 µs nit |
-| Acceptance items remaining | #4 criterion 7 (blocked on #10), #9 four-target seek test, #8 documentation items, #2's two corrections |
-| Exact next step | #9: measure placement at four seek targets and amend criterion 5 |
+| Acceptance items done | #4 review items 1–2 and the 42 µs nit; #9 criteria 1–5 |
+| Acceptance items remaining | #4 criterion 7 (blocked on #10), #8 documentation items, #2's two corrections |
+| Exact next step | #8: the documentation-only commit |
 | Traps found | A real YouTube Opus stream panics `opus-decoder` 0.1.1 in debug builds at 0.153 s (E-011); plain `cargo test` is not an Opus gate without `INFI_REQUIRE_FFMPEG=1` |
 | Commands to resume | `cd /c/Users/aryan/Documents/infi-G && git status && INFI_REQUIRE_FFMPEG=1 cargo test -p infi-g-core --test opus_conformance -- --nocapture` |
 

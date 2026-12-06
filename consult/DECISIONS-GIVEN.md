@@ -109,10 +109,14 @@ Constraints / acceptance criteria:
    pre-skip, RMS difference ≤ -60 dBFS. ✅ 4,800,024 frames vs 4,800,000
    (24 frames = 0.5 ms), **-67.4 dBFS** at a 2-frame alignment, reported by
    `opus_decodes_the_whole_track_and_matches_the_reference`.
-5. Seek to 90 s exact to the millisecond; first 80 ms matches the reference. ⚠️
-   Audio matches at **-73.2 dBFS**, but placement is **2 ms early**, not
-   sample-exact: Matroska block timestamps are millisecond-quantised. Escalated
-   as issue #9 rather than silently relaxed.
+5. Seek to 90 s exact to the millisecond; first 80 ms matches the reference.
+   ⚠️ **Amended by DECISION #9 (2026-12-06):** the *reported position* must be
+   exact to the millisecond, and the *decoded audio placement* must be within
+   one Opus packet (20 ms) of the target, with the first 80 ms matching the
+   continuous decode within -60 dBFS at the measured shift. Measured on the
+   synthetic fixture: **-73.2 dBFS**, placement **96 frames (2.00 ms) early** —
+   inside the packet. `seek_lands_within_one_packet_at_four_targets` measures
+   10.0, 45.5, 90.0 and 99.0 s.
 6. Decode ≥ 10× realtime; measured number reported. ✅ **14.3× realtime** in a
    debug build (`core/tests/opus_throughput.rs`, its own binary so the parallel
    conformance runs cannot skew it).
@@ -129,9 +133,10 @@ discard, 80 ms seek preroll, exact timestamp trim, end-of-stream padding drop),
 probe hint removed so a WebM spool is identified by magic bytes rather than the
 `.m4a` filename.
 
-Commits: one commit for the implementation, tests and docs (SHA in the issue #4
-report).
-Status: not started.
+Commits: `30c5996` (implementation, tests, docs) and `4560ede` (gate,
+42 µs note).
+Status: implemented. Criterion 7 is open: a real YouTube Opus stream panics the
+decoder at 0.153 s, escalated as issue #10.
 
 ---
 
@@ -254,3 +259,39 @@ Debt: the mixed-case "no AAC" test uses the real marker, so if the marker ever
 moves into the error type the tests move with it. `AppError` still has four
 variants; the repayment trigger is the first change to the FFI error envelope
 (M7).
+
+---
+
+## #9 — What "exact to the millisecond" means for an Opus seek
+
+Ruling (2026-12-06, Two-Way Door): the reported position must be exact to the
+millisecond, and the decoded audio placement must be within one Opus packet
+(20 ms) of the target. No packet index, no seek re-anchoring.
+
+Why: the reported position is what lyrics sync, scrobbling and the progress bar
+read, and it is exact by construction. Matroska block timestamps are
+millisecond-quantised, so the container cannot express sample-exact placement;
+an index would cost an extra pass at open and still not deliver it. A 2 ms
+placement inside a 20 ms packet is inaudible.
+
+Acceptance criteria:
+
+1. The amended criterion 5 is stated in this file. ✅
+2. `seek_lands_within_one_packet_at_four_targets` measures 10.0, 45.5, 90.0 and
+   99.0 s, asserts |error| ≤ 20 ms at each, and prints all four. ✅ Measured:
+   -2.00 ms at every target (-96 frames), first 80 ms within -72.2 / -73.0 /
+   -73.2 / -72.3 dBFS.
+3. The engine's reported position equals the requested target exactly after
+   each seek — `seek_reports_the_requested_position_exactly` in
+   `core/src/playback/engine.rs`. ✅
+4. The first 80 ms after each seek match the continuous decode within -60 dBFS
+   at the measured shift. ✅
+5. `consult/STATE.md` and `ARCHITECTURE.md` §11 carry the debt row with triggers
+   (a)–(c). ✅
+
+Debt: Opus seek placement error of at most 20 ms (measured 2 ms on one synthetic
+file). Repayment triggers, any one of: (a) a measured placement error above
+10 ms on any real YouTube Opus stream; (b) a feature that needs sub-packet seek
+alignment; (c) a lyrics or position lag traced to seek placement.
+
+Status: implemented.

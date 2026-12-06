@@ -302,55 +302,63 @@ fn opus_decodes_the_whole_track_and_matches_the_reference() {
     );
 }
 
+/// DECISION #9: the reported position is exact to the millisecond; the decoded
+/// audio may land within one Opus packet (20 ms). These four targets span the
+/// file, including one just before the end where the container has the least
+/// room to place a block.
+const SEEK_TARGETS_MS: [u64; 4] = [10_000, 45_500, 90_000, 99_000];
+
 #[test]
-fn seek_to_ninety_seconds_lands_on_the_target() {
+fn seek_lands_within_one_packet_at_four_targets() {
     let url = serve(std::fs::read(fixture()).expect("fixture"));
 
     // The reference for a seek is the same decoder's continuous decode: the
-    // samples at 90 s must be the samples a seek produces.
+    // samples at the target must be the samples a seek produces.
     let mut continuous = open(&url);
     let full = drain(&mut continuous);
 
     let mut stream = open(&url);
     let _ = stream.next_packet().expect("first packet");
-    stream.seek(90_000).expect("seek");
 
-    let mut head = Vec::new();
-    while head.len() < 3_840 * 2 {
-        match stream.next_packet().expect("decode after seek") {
-            Some(packet) => head.extend_from_slice(&packet),
-            None => break,
+    for target in SEEK_TARGETS_MS {
+        stream.seek(target).expect("seek");
+
+        let mut head = Vec::new();
+        while head.len() < 3_840 * 2 {
+            match stream.next_packet().expect("decode after seek") {
+                Some(packet) => head.extend_from_slice(&packet),
+                None => break,
+            }
         }
+
+        assert!(
+            head.len() >= 3_840 * 2,
+            "the seek to {target} ms produced less than 80 ms ({} samples)",
+            head.len()
+        );
+        head.truncate(3_840 * 2);
+
+        let at = target as usize * 48 * 2;
+        let expected = &full[at..at + 3_840 * 2];
+
+        // Search 30 ms either way, so a failure prints the real offset instead
+        // of clamping at the one-packet bound.
+        let (shift, dbfs) = align_fractional(&head, expected, 1_440);
+        let error_ms = shift / 48.0;
+
+        println!(
+            "opus seek {target} ms: {shift:+.1} frames ({error_ms:+.2} ms), first 80 ms within {dbfs:.1} dBFS"
+        );
+
+        assert!(
+            shift.abs() <= 960.0,
+            "the seek to {target} ms landed {error_ms:+.2} ms away, more than one Opus packet (20 ms)"
+        );
+        assert!(
+            dbfs <= -60.0,
+            "the first 80 ms after seeking to {target} ms differ from the continuous decode by {dbfs:.1} dBFS (shift {shift:+.1} frames)"
+        );
     }
-
-    assert!(
-        head.len() >= 3_840 * 2,
-        "the seek produced less than 80 ms ({} samples)",
-        head.len()
-    );
-    head.truncate(3_840 * 2);
-
-    let at = 90_000 * 48 * 2;
-    let expected = &full[at..at + 3_840 * 2];
-
-    // A seek is packet-quantised, so the placement bound is one Opus packet.
-    // The measured value is reported rather than hidden: on this container the
-    // audio starts 96 frames (2 ms) before the target, and issue #9 asks
-    // whether that is acceptable for the "exact to the millisecond" criterion.
-    let (shift, dbfs) = align_fractional(&head, expected, 240);
-    assert!(
-        shift.abs() <= 960.0,
-        "the seek landed {shift} frames from 90 s, more than one packet"
-    );
-    assert!(
-        dbfs <= -60.0,
-        "the first 80 ms after seeking to 90 s differ from the continuous decode by {dbfs:.1} dBFS (shift {shift} frames)"
-    );
-
-    println!(
-        "opus seek: {shift} frames ({:.2} ms) from 90 s, first 80 ms within {dbfs:.1} dBFS",
-        shift.abs() / 48.0
-    );
 }
 
 

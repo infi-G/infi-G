@@ -50,9 +50,13 @@ Examples: `resolve` (URL only), `play` (live playback + optional seek), `probe`
 
 ## Verified this session (numbers, not adjectives)
 
-- `cargo check --all-targets` clean; `cargo test` **97/97** (93 lib, 3 Opus
+- `cargo check --all-targets` clean; `cargo test` **98/98** (94 lib, 3 Opus
   conformance, 1 Opus throughput); `cargo clippy
-  --all-targets -- -D warnings` clean.
+  --all-targets -- -D warnings` clean. The Opus gate is run as
+  `INFI_REQUIRE_FFMPEG=1 cargo test -p infi-g-core --test opus_conformance`.
+- Opus seek, four targets (10.0, 45.5, 90.0, 99.0 s): placement **-96 frames
+  (-2.00 ms)** at every one, first 80 ms within -72.2 to -73.2 dBFS; the
+  engine's reported position is the target exactly (DECISION #9).
 - Live resolve of `dQw4w9WgXcQ` via `web_remix`; range request answers
   `206 Partial Content`.
 - Live playback: `loaded: 213.1 s at 48000 Hz, 2 ch`; position 1.0 → 10.0 s over
@@ -139,7 +143,13 @@ Examples: `resolve` (URL only), `play` (live playback + optional seek), `probe`
    `StreamRefresher` is mandatory on `Player::start`, 403/410 only, at most two
    refreshes. Not yet exercised against a real expiry (see above).
 3c. An in-flight refresh blocks the engine thread for up to 20 s, so Stop is
-   queued rather than answered during it (issue #8).
+   queued rather than answered during it (issue #8, DECISION: M1.5 loader
+   thread).
+3d. Opus seek placement is within one packet (measured 2 ms early), not
+   sample-exact; the reported position is exact. Repayment triggers, any one:
+   (a) a measured placement error above 10 ms on a real YouTube Opus stream;
+   (b) a feature needing sub-packet seek alignment; (c) a lyrics or position
+   lag traced to seek placement (DECISION #9).
 4. ~~`ARCHITECTURE.md` does not exist~~ — **repaid**: `consult/ARCHITECTURE.md`
    and `consult/PROJECT.md` are the only authoritative copies (DECISION #5).
 5. Output is F32-only; devices that expose I16 mix formats are rejected with a
