@@ -4,8 +4,27 @@ Living document. **Read this first, update it last, every session.**
 Newest entry on top. Keep entries short: what changed, what was decided, what
 is next, and what is blocking.
 
+**ACTIVE AGENT: deepseek-main since 2026-12-06 13:19**
+
+## Current task
+
+| Field | Value |
+| --- | --- |
+| Agent | deepseek-main |
+| Date and time | 2026-12-06 13:19 |
+| Issue and decision | none in flight. #4, #6 and #7 implementation reports are posted and awaiting `## REVIEW`; #8 and #9 are open consultations filed this session; Task 0 (implementer docs) committed with no issue of its own |
+| Last green commit and test count | `e29444b`; **97** tests (93 lib, 3 Opus conformance, 1 Opus throughput) |
+| WIP branch | none — work is on `main` |
+| Acceptance items done | #4: 1–4, 6, 8, 9. #6: follow-up items 8 and 9. #2: crate-anchored classification. #7: all items |
+| Acceptance items remaining | #4 item 5 (seek placement, escalated as #9) and item 7 (real Opus stream, blocked on the #2 candidate list) |
+| Exact next step | wait for the Senior's rulings on #8 and #9; take no new scope in the meantime |
+| Traps found | `Stop` is queued during an in-flight refresh (#8); Opus seek lands 2 ms early (#9); ffmpeg's two Opus decoders differ by -40.7 dBFS on multi-harmonic content, so the gate uses a single-tone fixture |
+| Commands to resume | `cd /c/Users/aryan/Documents/infi-G && git status && cargo check --all-targets && cargo test && cargo clippy --all-targets -- -D warnings` |
+
 Related docs:
 
+- `consult/IMPLEMENTER.md` — role, channel, shift rules, reporting.
+- `docs/ONBOARDING.md` — cold start: layout, toolchain, commands, traps.
 - `docs/BUILD-PLAN.md` — milestones and scope.
 - `docs/ERRORS.md` — error/solution log (every failure, with the fix).
 - `docs/API_DECISIONS.md` — dependency and license decisions.
@@ -15,6 +34,31 @@ Related docs:
   `consultation-needed`.
 
 ---
+
+## 2026-12-06 — Session 7: Task 0, the two-implementer handoff
+
+One docs commit, no code. It exists because a second implementer
+(`deepseek-opencode`) takes over whenever `deepseek-main` hits a usage limit,
+and the repository is the only shared memory.
+
+- `consult/IMPLEMENTER.md` — the role prompt (role, channel, session start,
+  implementing a decision, reporting, escalating) plus the shift rules: agent
+  names, `Agent:` trailer, `wip/<agent>-issue-<N>` branches, the dirty-tree
+  recovery rule, and "never trust another agent's chat".
+- `docs/ONBOARDING.md` — cold start: directory map, exact toolchain (rustc and
+  cargo 1.99.1, MSVC target, ffmpeg 9.0.2 CLI; libclang and the Android SDK
+  deliberately absent), every command including the live examples, nine
+  E-numbered traps, what never to touch, and where each kind of information
+  lives.
+- `consult/spec/README.md` — the owner's original notes are read-only and will
+  be added by the owner; commit them verbatim.
+- `AGENTS.md` cut to the 13-line entry point; `consult/README.md` links the new
+  files and now lists #8 and #9 as the open consultations.
+- `docs/HANDOFF.md` gained `ACTIVE AGENT` and the `Current task` table, which
+  every commit must update.
+- Design references are now indexed with their platform (both files are
+  Dribbble mockups; the page URL was never recorded, and the rule is not to
+  guess one). `API_DECISIONS.md` no longer calls `refs/` untracked.
 
 ## 2026-12-05 — Session 6: issue-queue follow-ups (#6, #2) and #7
 

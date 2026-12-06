@@ -25,6 +25,15 @@ The repository is **public**, so the Consultant can read this folder and the
 code directly. `docs/` stays the implementer's per-session trail; this folder is
 what the Consultant reviews and what carries the authoritative documents.
 
+## For an implementer, in this order
+
+0. **`IMPLEMENTER.md`** — role, channel, session start, implementing a
+   decision, reporting, escalating, and the shift rules shared by
+   `deepseek-main` and `deepseek-opencode`. Then
+   [`docs/ONBOARDING.md`](../docs/ONBOARDING.md) on a fresh machine, then the top
+   of [`docs/HANDOFF.md`](../docs/HANDOFF.md) (`ACTIVE AGENT` and
+   `Current task`), then the five documents below.
+
 ## Read in this order
 
 1. **`PLAYBOOK.md`** — the owner's Primary Developer mandate. Authority order:
@@ -46,11 +55,12 @@ The Consultant answers **in the issue** with a `DECISION:` block; the implemente
 implements it exactly as written, records it in `DECISIONS-GIVEN.md` with its
 commits, and closes the issue listing each acceptance criterion.
 
-Open at session 5:
+Open at session 7:
 
 | Issue | Question |
 | --- | --- |
-| [#7](../../issues/7) | `ResolveChain::resolve` reports "all sources failed" as Permanent even when every source failed transiently |
+| [#8](../../issues/8) | `Stop` is queued, not answered, while a refresh is in flight (up to 20 s) |
+| [#9](../../issues/9) | Opus seek lands 2 ms before the target, not sample-exact |
 
 Answered (ruling recorded in `DECISIONS-GIVEN.md`):
 
@@ -62,12 +72,15 @@ Answered (ruling recorded in `DECISIONS-GIVEN.md`):
 | #4 | Pure-Rust Opus via `opus-decoder` 0.1.1; no FFmpeg, no libclang |
 | #5 | `consult/` holds the only authoritative architecture and project docs |
 | #6 | Refresher is mandatory and returns only a URL; the engine owns resume |
+| #7 | An exhausted chain is Transient unless every client lacked AAC; classified from all failures |
 
 ## What is in this folder
 
 | File | Who writes it | Purpose |
 | --- | --- | --- |
 | `PLAYBOOK.md` | the owner | the mandate (doctrines, hard rules, escalation protocol, pre-commit checklist) |
+| `IMPLEMENTER.md` | implementer | the role prompt and the shift rules shared by both implementers |
+| `spec/` | **the owner only** | the owner's original notes, committed verbatim; see `spec/README.md` |
 | `PROJECT.md` | implementer, reviewed by Consultant | product definition and success criteria |
 | `ARCHITECTURE.md` | implementer, reviewed by Consultant | system architecture and the fallback chains |
 | `STATE.md` | implementer | verified/unverified snapshot at the end of each session |
@@ -76,7 +89,9 @@ Answered (ruling recorded in `DECISIONS-GIVEN.md`):
 
 ## Repo conventions the Consultant should know
 
-- `docs/HANDOFF.md` — newest session first; the implementer's trail.
+- `docs/HANDOFF.md` — newest session first; the implementer's trail, with
+  `ACTIVE AGENT` and `Current task` at the top.
+- `docs/ONBOARDING.md` — cold start for a fresh machine.
 - `docs/BUILD-PLAN.md` — milestones and the verification gate.
 - `docs/ERRORS.md` — every real failure, cause, fix, and the lesson.
 - `docs/API_DECISIONS.md` — dependency and licence decisions.

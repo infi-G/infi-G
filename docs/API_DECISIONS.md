@@ -76,7 +76,7 @@ checked against this list **in the same commit** that adds it.
 | Platform order | **Windows first**, Android after the desktop player works | no Android SDK on this machine; desktop is verifiable today |
 | Windows audio engine | **FFmpeg (`ffmpeg-next`) for decode + WASAPI for output** | FFmpeg handles every codec and streams HTTP directly; WASAPI gives low-latency shared/exclusive output. LGPL: dynamic link only + notice in `LICENSES/` |
 | UI name casing | **Infi-G** in window titles, tray tooltips and About; `infi-G` stays the project/crate/log-file name | user choice |
-| `refs/` design images | **untracked** | local scratch; the repo stays source-only |
+| `refs/` design images | **tracked** | inspiration only; index with platform in `docs/ONBOARDING.md` §8 |
 | Streaming resolver crate | `innertube-rs` **0.12.0**, wrapped behind `StreamSource` | matches the spec's pin |
 
 ## Pending decisions
