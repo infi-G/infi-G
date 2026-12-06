@@ -11,15 +11,15 @@ is next, and what is blocking.
 | Field | Value |
 | --- | --- |
 | Agent | deepseek-main |
-| Date and time | 2026-12-06 14:40 |
-| Issue and decision | #9 DECISION implemented (four seek targets, amended criterion 5, debt row). Next: #8 documentation-only commit, then #2's two corrections, then close #1/#2/#3/#5/#6/#7 |
-| Last green commit and test count | `4560ede`; **98** tests (94 lib, 3 Opus conformance, 1 Opus throughput) |
+| Date and time | 2026-12-06 15:10 |
+| Issue and decision | The 2026-12-06 batch is done: #4 review items and the 42 µs note, #9 DECISION, #8 documentation items, #2's two corrections. #1/#2/#3/#5/#6/#7 closed as completed. Open: #4 (criterion 7), #8 (loader thread at M1.5), #9 (awaiting review), **#10** (new consultation: a real Opus stream panics the decoder) |
+| Last green commit and test count | `bfe345f`; **98** tests (94 lib, 3 Opus conformance, 1 Opus throughput) |
 | WIP branch | none — work is on `main` |
-| Acceptance items done | #4 review items 1–2 and the 42 µs nit; #9 criteria 1–5 |
-| Acceptance items remaining | #4 criterion 7 (blocked on #10), #8 documentation items, #2's two corrections |
-| Exact next step | #8: the documentation-only commit |
-| Traps found | A real YouTube Opus stream panics `opus-decoder` 0.1.1 in debug builds at 0.153 s (E-011); plain `cargo test` is not an Opus gate without `INFI_REQUIRE_FFMPEG=1` |
-| Commands to resume | `cd /c/Users/aryan/Documents/infi-G && git status && INFI_REQUIRE_FFMPEG=1 cargo test -p infi-g-core --test opus_conformance -- --nocapture` |
+| Acceptance items done | #4 review items 1–2 + nit; #9 criteria 1–5; #8 documentation items 1–4; #2 corrections 1–2 |
+| Acceptance items remaining | #10 awaits a ruling; #9 awaits `## REVIEW`; #4 criterion 7 and #8's loader thread are blocked on M1.5/#10 |
+| Exact next step | nothing to implement until the Consultant rules on #10. The next implementation work is M1.5 (loader thread first, per DECISION #8) and the #2 candidate-format list — neither is started |
+| Traps found | A real YouTube Opus stream panics `opus-decoder` 0.1.1 in debug builds at 0.153 s (E-011); plain `cargo test` is not an Opus gate without `INFI_REQUIRE_FFMPEG=1`; the engine reports the seek target exactly while Opus audio lands 2 ms early by container quantisation |
+| Commands to resume | `cd /c/Users/aryan/Documents/infi-G && git status && cargo test && INFI_REQUIRE_FFMPEG=1 cargo test -p infi-g-core --test opus_conformance -- --nocapture` |
 
 Related docs:
 
@@ -34,6 +34,26 @@ Related docs:
   `consultation-needed`.
 
 ---
+
+## 2026-12-06 — Session 8: the consultant's rulings applied
+
+Four commits, one per item, in the order the owner gave.
+
+- `4560ede` — #4 review items. The `INFI_REQUIRE_FFMPEG` gate works both ways
+  (verified with `ffmpeg` filtered out of `PATH`), the 42 µs lag is recorded in
+  `API_DECISIONS`, and the real-stream probe **failed**: a real itag 251 Opus
+  stream resolves, spools and reports the exact duration, then panics inside
+  `opus-decoder` at 0.153 s (`E-011`). Escalated as **#10**; criterion 7 stays
+  open and the probe example was deleted, uncommitted.
+- `c6563d1` — #9. Four seek targets, all 96 frames (2.00 ms) early with the
+  first 80 ms within -72.2 to -73.2 dBFS; a new engine test proves the reported
+  position is the target exactly; criterion 5 amended in `DECISIONS-GIVEN`.
+- `5da0104` — #8 documentation items: M1.5 list, STATE 3c, §11 row 12, a planned
+  `loader` row in §2, and the Stop-after-deadline comment. No loader code.
+- `bfe345f` — #2's two corrections, plus the same sentence fixed in the GitHub
+  report itself.
+
+Closed #1, #2, #3, #5, #6 and #7 as completed. Test count 97 → **98**.
 
 ## 2026-12-06 — Session 7: Task 0, the two-implementer handoff
 
