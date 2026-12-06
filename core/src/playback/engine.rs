@@ -155,6 +155,7 @@ impl Player {
                     volume: 1.0,
                     last_progress: Instant::now(),
                     play_when_ready: false,
+                    seek_when_ready: None,
                 };
 
                 engine.run();
@@ -225,6 +226,13 @@ impl Player {
         self.shared.duration_ms.load(Ordering::Relaxed)
     }
 
+    /// The gain the engine last applied to the output. Exposed to the in-crate
+    /// tests only; the UI sets volume without reading it back.
+    #[cfg(test)]
+    pub fn applied_volume(&self) -> f32 {
+        f32::from_bits(self.shared.volume.load(Ordering::Relaxed))
+    }
+
     /// Whether the loader thread of the most recent [`Player::load`] is still
     /// running. Exposed for the cancellation tests (DECISION #8); the UI does
     /// not need it.
@@ -259,6 +267,8 @@ struct Shared {
     position_frames: AtomicU64,
     duration_ms: AtomicU64,
     sample_rate: AtomicU32,
+    /// The gain last applied to the output, as `f32` bits.
+    volume: AtomicU32,
     /// True while the loader thread of the current load is alive.
     loader_running: AtomicBool,
     /// Set by `Player` before a command that must interrupt a read waiting on
@@ -273,6 +283,7 @@ impl Shared {
             position_frames: AtomicU64::new(0),
             duration_ms: AtomicU64::new(0),
             sample_rate: AtomicU32::new(48_000),
+            volume: AtomicU32::new(1.0f32.to_bits()),
             loader_running: AtomicBool::new(false),
             abort: Arc::new(AtomicBool::new(false)),
         }
@@ -334,6 +345,10 @@ struct Engine {
     /// Applied when the loader hands the stream over, so `load(); play()`
     /// starts playback instead of dropping the command.
     play_when_ready: bool,
+    /// The latest `Seek` that arrived while a load was still running (issue
+    /// #11 DECISION). Applied before the output starts, so the first audible
+    /// sample is at the target instead of 0.
+    seek_when_ready: Option<u64>,
 }
 
 impl Engine {
@@ -381,7 +396,12 @@ impl Engine {
                 self.volume = volume.clamp(0.0, 1.0);
                 if let Some(stream) = &self.stream {
                     stream.output.set_volume(self.volume);
+                    self.shared
+                        .volume
+                        .store(self.volume.to_bits(), Ordering::Relaxed);
                 }
+                // While Loading no stream exists: `start_stream` applies the
+                // stored gain and publishes it once the output is open.
             }
         }
     }
@@ -473,6 +493,9 @@ impl Engine {
         };
 
         output.set_volume(self.volume);
+        self.shared
+            .volume
+            .store(self.volume.to_bits(), Ordering::Relaxed);
         output.set_active(false);
 
         let duration_ms = decoded.duration_ms;
@@ -497,30 +520,66 @@ impl Engine {
             decoded.spooled_bytes
         );
 
-        self.emit(PlayerEvent::Loaded {
-            duration_ms,
-            sample_rate: output.sample_rate(),
-            channels: output.channels(),
-        });
-
-        // Issue #11: apply a `Play` that arrived while the loader was running.
-        let paused = !self.play_when_ready;
-        self.play_when_ready = false;
-
-        if !paused {
-            output.set_active(true);
-        }
-
-        self.stream = Some(OpenStream {
+        let mut stream = OpenStream {
             decoded,
             output,
             converter,
             pending: Vec::new(),
-            paused,
+            paused: true,
             skip_source_frames: 0,
             eof: false,
             base_frames: 0,
+        };
+
+        // Issue #11 DECISION: position a `Seek` that arrived while the loader
+        // was running before the output can start, so the first audible sample
+        // is at the target. If the target is past the downloaded edge the seek
+        // waits; a command that interrupts it leaves the output inactive and
+        // `maintain` retries, so nothing before the target is heard.
+        let mut deferred = false;
+        if let Some(position) = self.seek_when_ready.take() {
+            let target = if duration_ms > 0 {
+                position.min(duration_ms)
+            } else {
+                position
+            };
+            let rate = u64::from(stream.output.sample_rate());
+            let base = target.saturating_mul(rate) / 1000;
+
+            match stream.decoded.seek(target) {
+                Ok(Seeked::Moved) => {
+                    stream.base_frames = base;
+                    self.shared
+                        .position_frames
+                        .store(base, Ordering::Relaxed);
+                }
+                Ok(Seeked::Deferred) => {
+                    self.seek_when_ready = Some(target);
+                    deferred = true;
+                }
+                Err(error) => {
+                    self.fail(error);
+                    return;
+                }
+            }
+        }
+
+        self.emit(PlayerEvent::Loaded {
+            duration_ms,
+            sample_rate: stream.output.sample_rate(),
+            channels: stream.output.channels(),
         });
+
+        // Issue #11: apply a `Play` that arrived while the loader was running.
+        let paused = !self.play_when_ready || deferred;
+        self.play_when_ready = false;
+        stream.paused = paused;
+
+        if !paused {
+            stream.output.set_active(true);
+        }
+
+        self.stream = Some(stream);
 
         let state = if paused {
             PlaybackState::Paused
@@ -568,11 +627,26 @@ impl Engine {
 
     fn seek(&mut self, position_ms: u64) {
         let duration = self.shared.duration_ms.load(Ordering::Relaxed);
+
+        if self.stream.is_none() {
+            // Issue #11 DECISION: a `Seek` during Loading is remembered (latest
+            // wins) and applied before the output starts. It is not clamped
+            // yet: `duration_ms` still belongs to the previous track.
+            if self.shared.state() == PlaybackState::Loading {
+                self.seek_when_ready = Some(position_ms);
+            }
+            return;
+        }
+
         let target = if duration > 0 {
             position_ms.min(duration)
         } else {
             position_ms
         };
+
+        // An explicit seek supersedes a remembered one, whether this stream
+        // was positioned already or a retry is still pending.
+        self.seek_when_ready = None;
 
         let Some(stream) = self.stream.as_mut() else {
             return;
@@ -624,6 +698,66 @@ impl Engine {
         }
     }
 
+    /// Finish a remembered seek whose first attempt hit the download edge and
+    /// was interrupted by a command (M1.5 progressive spooling).
+    ///
+    /// The output stays inactive while it waits, so no audio before the target
+    /// is heard; a second interruption just leaves the intent pending.
+    fn retry_pending_seek(&mut self) {
+        let Some(position) = self.seek_when_ready else {
+            return;
+        };
+        if self.stream.is_none() {
+            return;
+        }
+
+        let duration = self.shared.duration_ms.load(Ordering::Relaxed);
+        let target = if duration > 0 {
+            position.min(duration)
+        } else {
+            position
+        };
+
+        enum Outcome {
+            Moved(u64),
+            Deferred,
+            Failed(AppError),
+        }
+
+        let outcome = {
+            let stream = self.stream.as_mut().expect("checked above");
+            let rate = u64::from(stream.output.sample_rate());
+            let base = target.saturating_mul(rate) / 1000;
+
+            match stream.decoded.seek(target) {
+                Ok(Seeked::Moved) => {
+                    stream.base_frames = base;
+                    Outcome::Moved(base)
+                }
+                Ok(Seeked::Deferred) => Outcome::Deferred,
+                Err(error) => Outcome::Failed(error),
+            }
+        };
+
+        match outcome {
+            Outcome::Moved(base) => {
+                self.seek_when_ready = None;
+                self.shared
+                    .position_frames
+                    .store(base, Ordering::Relaxed);
+                self.emit(PlayerEvent::Progress {
+                    position_ms: target,
+                    duration_ms: duration,
+                });
+            }
+            Outcome::Deferred => {}
+            Outcome::Failed(error) => {
+                self.seek_when_ready = None;
+                self.fail(error);
+            }
+        }
+    }
+
     fn stop(&mut self) {
         self.close();
         self.shared.position_frames.store(0, Ordering::Relaxed);
@@ -634,12 +768,18 @@ impl Engine {
 
     fn maintain(&mut self) {
         self.poll_loader();
+        self.retry_pending_seek();
 
         self.shared
             .loader_running
             .store(self.loader_alive.load(Ordering::Relaxed), Ordering::Relaxed);
 
-        self.fill();
+        // While a remembered seek is still waiting for the download, decoding
+        // from 0 would only fill the queue with audio that is about to be
+        // discarded.
+        if self.seek_when_ready.is_none() {
+            self.fill();
+        }
 
         if self.stream.is_some() {
             let frames = self.position_frames();
@@ -771,8 +911,10 @@ impl Engine {
             stream.output.clear();
         }
 
-        // A pending `Play` belongs to the track that was just dropped.
+        // A pending `Play` or `Seek` belongs to the track that was just
+        // dropped (issue #11 DECISION: Stop and a newer Load clear intent).
         self.play_when_ready = false;
+        self.seek_when_ready = None;
     }
 
     fn fail(&mut self, error: AppError) {
@@ -1232,6 +1374,200 @@ mod tests {
             advanced,
             "playback must advance after load(); play(); position is {} ms",
             player.position_ms()
+        );
+
+        player.stop();
+    }
+
+    /// A load that stays in `Loading` long enough to send commands into it: the
+    /// first request is refused, and the refresher sleeps before answering.
+    /// The extra server handles are returned so the URLs stay alive for the
+    /// whole test.
+    fn slow_load() -> (
+        Player,
+        crate::test_support::http::Server,
+        crate::test_support::http::Server,
+    ) {
+        use crate::test_support::http::{serve, Step};
+        use crate::test_support::wav_bytes;
+
+        let audio = wav_bytes(2.0, 8_000);
+        let dead = serve(audio.clone(), vec![Step::Refuse(403)]);
+        let fresh = serve(audio, vec![Step::Send { limit: None }]);
+
+        let player = Player::start(Arc::new(DelayedPoint {
+            url: fresh.url.clone(),
+            delay: Duration::from_millis(300),
+        }))
+        .expect("engine starts");
+
+        player.load("yt:test", dead.url.clone());
+        (player, dead, fresh)
+    }
+
+    fn wait_for_state(player: &Player, want: PlaybackState) -> bool {
+        let deadline = std::time::Instant::now() + Duration::from_secs(20);
+        while std::time::Instant::now() < deadline {
+            if player.state() == want {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        player.state() == want
+    }
+
+    /// Positions reported after `Loaded`, until one reaches `min` (or timeout).
+    fn positions_after_loaded(player: &Player, min: u64) -> Vec<u64> {
+        let deadline = std::time::Instant::now() + Duration::from_secs(20);
+        let mut loaded = false;
+        let mut seen = Vec::new();
+
+        while std::time::Instant::now() < deadline {
+            while let Ok(event) = player.events().try_recv() {
+                match event {
+                    PlayerEvent::Loaded { .. } => loaded = true,
+                    PlayerEvent::Progress { position_ms, .. } if loaded => {
+                        seen.push(position_ms);
+                        if position_ms >= min {
+                            return seen;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+
+        seen
+    }
+
+    /// Issue #11 DECISION, Seek row: a seek sent while the loader runs is
+    /// applied before the output starts, so the first reported position is at
+    /// the target, never at 0.
+    #[test]
+    fn seek_during_loading_positions_the_stream_before_audio() {
+        let (player, _dead, _fresh) = slow_load();
+        player.seek(1_000);
+        player.play();
+
+        let seen = positions_after_loaded(&player, 1_000);
+        assert!(
+            seen.last().is_some_and(|position| *position >= 1_000),
+            "the remembered seek must be applied: {seen:?}"
+        );
+        assert!(
+            seen.iter().all(|position| *position >= 1_000),
+            "no position before the target may be reported after Loaded: {seen:?}"
+        );
+
+        player.stop();
+    }
+
+    /// Issue #11 DECISION: remembered intent is "latest wins".
+    #[test]
+    fn the_latest_seek_during_loading_wins() {
+        let (player, _dead, _fresh) = slow_load();
+        player.seek(500);
+        player.seek(1_500);
+        player.play();
+
+        let seen = positions_after_loaded(&player, 1_500);
+        assert!(
+            seen.last().is_some_and(|position| *position >= 1_500),
+            "only the last seek may be applied: {seen:?}"
+        );
+
+        player.stop();
+    }
+
+    /// `load(); play(); pause()` ends Paused: the last intent wins.
+    #[test]
+    fn play_then_pause_during_loading_ends_paused() {
+        let (player, _dead, _fresh) = slow_load();
+        player.play();
+        player.pause();
+
+        assert!(
+            wait_for_state(&player, PlaybackState::Paused),
+            "the last intent is Pause; state is {:?}",
+            player.state()
+        );
+        assert_eq!(player.position_ms(), 0);
+
+        player.stop();
+    }
+
+    /// `load(); pause(); play()` ends Playing: the last intent wins.
+    #[test]
+    fn pause_then_play_during_loading_ends_playing() {
+        let (player, _dead, _fresh) = slow_load();
+        player.pause();
+        player.play();
+
+        assert!(
+            wait_for_state(&player, PlaybackState::Playing),
+            "the last intent is Play; state is {:?}",
+            player.state()
+        );
+
+        player.stop();
+    }
+
+    /// `load(); play(); stop()` ends Idle, and the remembered Play cannot
+    /// resurrect the cancelled load.
+    #[test]
+    fn stop_during_loading_cancels_the_intent() {
+        let (player, _dead, _fresh) = slow_load();
+        player.play();
+        player.stop();
+
+        assert!(wait_for_state(&player, PlaybackState::Idle));
+
+        // The cancelled loader's delayed refresh answers after this point; it
+        // must be dropped by generation and must not start playback.
+        std::thread::sleep(Duration::from_millis(500));
+        assert_eq!(player.state(), PlaybackState::Idle);
+    }
+
+    /// A newer `Load` clears the remembered Play and Seek of the previous one.
+    #[test]
+    fn a_new_load_clears_the_intent_of_the_previous_one() {
+        let (player, _dead, fresh) = slow_load();
+        player.play();
+        player.seek(1_500);
+
+        player.load("yt:two", fresh.url.clone());
+
+        assert!(
+            wait_for_state(&player, PlaybackState::Paused),
+            "the new load must open paused; state is {:?}",
+            player.state()
+        );
+        assert_eq!(
+            player.position_ms(),
+            0,
+            "the previous seek must not survive the new load"
+        );
+
+        std::thread::sleep(Duration::from_millis(500));
+        assert_eq!(player.state(), PlaybackState::Paused);
+        assert_eq!(player.position_ms(), 0);
+
+        player.stop();
+    }
+
+    /// Issue #11 DECISION, SetVolume row: gain set during Loading is in effect
+    /// when the stream starts.
+    #[test]
+    fn volume_set_during_loading_is_applied_when_the_stream_starts() {
+        let (player, _dead, _fresh) = slow_load();
+        player.set_volume(0.25);
+
+        assert!(wait_for_state(&player, PlaybackState::Paused));
+        assert!(
+            (player.applied_volume() - 0.25).abs() < 1e-6,
+            "the stream started at {} instead of 0.25",
+            player.applied_volume()
         );
 
         player.stop();

@@ -150,6 +150,13 @@ PlayerEvent::Ended                             when decoder EOF **and** queue dr
 Seek: silence output → clear queue → reset converter → decoder seeks (local
 file, 0 ms measured) → set position base → resume if it was playing.
 
+Commands that arrive while a load is still running are remembered, never
+dropped (DECISION #11): `Seek` keeps the latest target, `Play`/`Pause` the
+latest intent, and `start_stream` applies both before the output is activated,
+so the first audible sample is at the seek target. `Stop` and a newer `Load`
+clear the remembered intent; `SetVolume` is stored and applied when the output
+opens. There is no command queue.
+
 The refresher call happens **inside the spool step**, executed by caller-owned
 code through `StreamRefresher`: the engine never touches the network or a
 runtime itself. A refreshed stream resumes at the next unwritten byte; if the

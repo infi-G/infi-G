@@ -367,3 +367,30 @@ file). Repayment triggers, any one of: (a) a measured placement error above
 alignment; (c) a lyrics or position lag traced to seek placement.
 
 Status: implemented.
+
+---
+
+## #11 — Commands that arrive while a stream is `Loading`
+
+Ruling (2026-12-06, Two-Way Door): intent is remembered, latest wins, and
+`Stop` or a newer `Load` clears it. No command is dropped silently, and no
+command queue is added.
+
+- `Play` / `Pause`: one bit of intent. The last one wins; `start_stream` opens
+  Playing or Paused accordingly.
+- `Seek`: one remembered target, latest wins. It is applied in `start_stream`
+  before the output is activated, so the first audible sample is at the target.
+  It is not clamped until the new duration is known. If the target is past the
+  progressive download edge, the seek waits silently and is retried; a command
+  that interrupts the wait leaves the target remembered and the output silent.
+- `SetVolume`: stored; applied when the output opens.
+- `Load`: cancels the previous loader, clears the remembered Play/Pause and
+  Seek, and starts a new load.
+- `Stop`: cancels the loader, clears the intent, returns to `Idle`.
+
+Status: implemented. Every variant is covered by a test in
+`core/src/playback/engine.rs`; the per-command table is in the issue #11
+implementation report.
+
+The one case the rule cannot cover: `Seek` was previously dropped during
+`Loading`; that gap is what this decision closes.

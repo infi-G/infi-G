@@ -46,11 +46,18 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let player = Player::start(refresher)?;
     let load_started = Instant::now();
     player.load(track_id.clone(), resolved.url.clone());
+
+    // Issue #11 DECISION smoke test: seek immediately after `load()`, while the
+    // loader is still running, then play. The engine must apply the seek before
+    // the first audible sample.
+    if let Some(target) = seek_to {
+        println!("seek -> {:.1} s (before Loaded)", target as f64 / 1000.0);
+        player.seek(target);
+    }
+
     player.play();
 
     let deadline = Instant::now() + Duration::from_secs(seconds);
-    let seek_at = Instant::now() + Duration::from_secs(seconds / 2);
-    let mut seeked = false;
     let mut last_printed = u64::MAX;
 
     while Instant::now() < deadline {
@@ -88,15 +95,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     println!("failed: {error}");
                     break;
                 }
-            }
-        }
-
-        if let Some(target) = seek_to {
-            if !seeked && Instant::now() >= seek_at {
-                seeked = true;
-                println!("seek -> {:.1} s", target as f64 / 1000.0);
-                player.seek(target);
-                last_printed = u64::MAX;
             }
         }
 
