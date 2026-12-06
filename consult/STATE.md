@@ -138,8 +138,10 @@ Examples: `resolve` (URL only), `play` (live playback + optional seek), `probe`
 1. First note waits for the full spool (trigger: **M1.5, before M4**).
 2. ~~An in-flight download cannot be cancelled~~ — **repaid** by DECISION #8:
    the loader checks one cancellation flag between range requests.
-3. A crash leaves `infi-g-stream-*.m4a` in temp, because cleanup runs only on
-   drop (trigger: **M1.5, before M4**).
+3. ~~A crash leaves `infi-g-stream-*.m4a` in temp, because cleanup runs only on
+   drop~~ — **repaid**: `decoder::sweep_orphan_spools` runs at engine start and
+   deletes spool-shaped files older than 24 h (the M1.5 threshold), so a live
+   instance's fresh spool is never touched.
 3a. Format chain narrowed to MP4/AAC, approved temporary on 2026-12-04.
    The Opus decoder half is **done** (DECISION #4); the candidate list that
    offers Opus second is still owed **before M4**.

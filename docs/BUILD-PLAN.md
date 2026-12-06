@@ -51,7 +51,10 @@ these exit criteria close the debt before M4 starts.
 - Stop and Load cancel an in-flight download within 250 ms. ✅
 - Seeks inside the downloaded range stay local.
 - The refresher contract from #6 still holds.
-- Orphan spool files older than 24 h are swept at engine start.
+- **Orphan spool files older than 24 h are swept at engine start.** ✅ The
+  sweep runs on the engine thread before the command loop and only touches
+  `infi-g-stream-*.m4a` files past the age threshold, so a second live
+  instance is never affected.
 
 ### M2 — Search (in progress)
 

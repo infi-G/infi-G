@@ -275,7 +275,7 @@ Degradation rules already honoured:
 | 1 | First note waits for the full spool | M1.5, before M4 | #3 |
 | 2 | ~~An in-flight download cannot be cancelled~~ — repaid: the loader reads one flag between range requests, so Stop and Load cancel it | — | #3, #8 |
 | 12 | ~~An in-flight refresh blocks the engine thread for up to 20 s~~ — repaid: acquisition runs on the loader thread, so Stop is answered within 250 ms | — | #8 |
-| 3 | A crash leaves `infi-g-stream-*.m4a` in temp; cleanup only runs on drop | M1.5, before M4 | #3 |
+| 3 | ~~A crash leaves `infi-g-stream-*.m4a` in temp; cleanup only runs on drop~~ — repaid: `decoder::sweep_orphan_spools` sweeps spool-shaped files older than 24 h at engine start | — | #3 |
 | 9 | Format chain narrowed to MP4/AAC (approved temporary) | before M4: candidate list + Opus decoder | #2, #4 |
 | 10 | ~~No re-resolve on a 403 during playback~~ — repaid: mandatory refresher, refresh inside the spool | — | #6 |
 | 4 | ~~`symphonia` MPL-2.0 unconfirmed~~ — repaid: MPL approved for unmodified dependencies, notice shipped | — | #1 |

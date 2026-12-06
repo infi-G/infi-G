@@ -25,7 +25,7 @@ use std::fs::{self, File};
 use std::io::{self, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use reqwest::blocking::{Client, Response};
 use reqwest::header::RANGE;
@@ -279,19 +279,102 @@ fn total_len(response: &Response, start: u64) -> Option<u64> {
     response.content_length().map(|length| length + start)
 }
 
+/// Prefix every spool file carries, so a leftover can be recognised.
+const SPOOL_PREFIX: &str = "infi-g-stream-";
+/// Suffix of a spool file; matches the extension the container needs.
+const SPOOL_SUFFIX: &str = ".m4a";
+
+/// How old a leftover spool must be before it is swept. The M1.5 exit
+/// criterion names 24 h: far longer than any live spool, short enough that a
+/// crash does not leave the file behind indefinitely.
+const ORPHAN_SPOOL_AGE: Duration = Duration::from_secs(24 * 60 * 60);
+
 fn temp_path() -> PathBuf {
     static COUNTER: AtomicU64 = AtomicU64::new(0);
 
     let tick = COUNTER.fetch_add(1, Ordering::Relaxed);
-    let nanos = std::time::SystemTime::now()
+    let nanos = SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|elapsed| elapsed.as_nanos())
         .unwrap_or(0);
 
     std::env::temp_dir().join(format!(
-        "infi-g-stream-{}-{nanos}-{tick}.m4a",
+        "{SPOOL_PREFIX}{}-{nanos}-{tick}{SPOOL_SUFFIX}",
         std::process::id()
     ))
+}
+
+/// Delete spools left behind by a run that crashed before [`Spool::drop`].
+///
+/// Repays debt 3 (`STATE.md`): cleanup runs only on drop, so a crash leaves the
+/// temp file behind. Only files with this process's naming scheme **and** older
+/// than [`ORPHAN_SPOOL_AGE`] are removed, so a second live instance is never
+/// touched. A failed delete is logged and ignored: on Windows a file another
+/// process still holds open cannot be removed, and that is expected.
+///
+/// Returns how many files were removed, for the caller's log and the tests.
+pub fn sweep_orphan_spools() -> usize {
+    sweep_spools_in(&std::env::temp_dir(), ORPHAN_SPOOL_AGE)
+}
+
+/// Sweep `dir` for spool files at least `min_age` old, returning the count.
+///
+/// Split out so the tests can use a throwaway directory and an arbitrary
+/// threshold instead of touching the real temp dir.
+fn sweep_spools_in(dir: &Path, min_age: Duration) -> usize {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return 0;
+    };
+
+    let now = SystemTime::now();
+    let mut removed = 0;
+
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
+            continue;
+        };
+
+        if !name.starts_with(SPOOL_PREFIX) || !name.ends_with(SPOOL_SUFFIX) {
+            continue;
+        }
+
+        let Ok(metadata) = entry.metadata() else {
+            continue;
+        };
+        if !metadata.is_file() {
+            continue;
+        }
+        let Ok(modified) = metadata.modified() else {
+            continue;
+        };
+        let old_enough = now
+            .duration_since(modified)
+            .map(|age| age >= min_age)
+            .unwrap_or(false);
+        if !old_enough {
+            continue;
+        }
+
+        match fs::remove_file(&path) {
+            Ok(()) => {
+                removed += 1;
+                tracing::info!(
+                    target: "playback",
+                    "swept an orphaned stream spool: {}",
+                    path.display()
+                );
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => tracing::warn!(
+                target: "playback",
+                "could not delete an orphaned stream spool {}: {error}",
+                path.display()
+            ),
+        }
+    }
+
+    removed
 }
 
 /// Which codec path a stream takes. Symphonia covers everything it has a
@@ -853,4 +936,57 @@ mod tests {
         assert!(!path.exists(), "the spool file must be removed on drop");
     }
 
+    /// A directory of its own, so a sweep test never looks at the real temp dir.
+    fn sweep_test_dir() -> PathBuf {
+        let nanos = SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|elapsed| elapsed.as_nanos())
+            .unwrap_or(0);
+        let dir = std::env::temp_dir().join(format!(
+            "infi-g-sweep-test-{}-{nanos}",
+            std::process::id()
+        ));
+        fs::create_dir_all(&dir).expect("create the sweep test dir");
+        dir
+    }
+
+    #[test]
+    fn sweep_removes_only_spool_shaped_files() {
+        // A live spool is protected by age; the throwaway directory lets the
+        // test sweep with no age threshold at all.
+        let dir = sweep_test_dir();
+        let spool = dir.join("infi-g-stream-123-456-7.m4a");
+        let other_ext = dir.join("infi-g-stream-123-456-7.txt");
+        let other_name = dir.join("track.m4a");
+        let subdir = dir.join("infi-g-stream-dir.m4a");
+
+        for path in [&spool, &other_ext, &other_name] {
+            fs::write(path, b"audio").expect("write");
+        }
+        fs::create_dir(&subdir).expect("create subdir");
+
+        let removed = sweep_spools_in(&dir, Duration::ZERO);
+
+        assert_eq!(removed, 1, "only the spool-shaped file goes");
+        assert!(!spool.exists(), "the orphaned spool must be removed");
+        assert!(other_ext.exists(), "a different extension is not a spool");
+        assert!(other_name.exists(), "a different name is not a spool");
+        assert!(subdir.exists(), "a directory is never removed");
+
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn sweep_keeps_spools_younger_than_the_threshold() {
+        // The production threshold is an hour; a file just written is far
+        // younger, so a live instance's spool must survive the sweep.
+        let dir = sweep_test_dir();
+        let spool = dir.join("infi-g-stream-123-456-7.m4a");
+        fs::write(&spool, b"audio").expect("write");
+
+        assert_eq!(sweep_spools_in(&dir, ORPHAN_SPOOL_AGE), 0);
+        assert!(spool.exists(), "a fresh spool belongs to a live instance");
+
+        fs::remove_dir_all(&dir).ok();
+    }
 }

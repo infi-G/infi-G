@@ -324,6 +324,14 @@ struct Engine {
 
 impl Engine {
     fn run(mut self) {
+        // Repay debt 3: a crash leaves a spool in temp because cleanup only
+        // runs on drop. Sweep the leftovers once, before anything new is
+        // written, and only files old enough that no live instance owns them.
+        let swept = crate::playback::decoder::sweep_orphan_spools();
+        if swept > 0 {
+            tracing::info!(target: "playback", "swept {swept} orphaned stream spool(s)");
+        }
+
         loop {
             match self.commands.recv_timeout(TICK) {
                 Ok(command) => self.handle(command),

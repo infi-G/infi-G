@@ -13,12 +13,12 @@ is next, and what is blocking.
 | Agent | **deepseek-opencode** — deepseek-main handed over at its usage limit |
 | Date and time | 2026-12-06 15:50 |
 | Issue and decision | #8 DECISION, M1.5 first item: loader thread **implemented, reported and verified live** (`1223caa`; report posted 2026-12-06). The live run exposed a separate play-during-load defect, escalated as **#11** and awaiting a ruling |
-| Last green commit and test count | this commit; **102** tests (97 lib, 1 loader cancellation, 3 Opus conformance, 1 Opus throughput); clippy clean; live `play` example reaches `playing` and advances |
+| Last green commit and test count | this commit; **104** tests (99 lib, 1 loader cancellation, 3 Opus conformance, 1 Opus throughput); clippy clean; live `play` example reaches `playing` and advances |
 | WIP branch | none — work is on `main`, pushed |
 | Acceptance items done | #8 M1.5 items: loader thread, 250 ms Stop during a refresh wait, stale-load rejection, cancellation cleanup, `DecodedStream: Send` at compile time. Deadline/cap/403-only tests unedited. Live load verified: `213.1 s at 48000 Hz, 2 ch`, seek reported exactly at 90.0 s |
-| Acceptance items remaining | (a) #8 report posted, awaiting `REVIEW`; (b) #11 implemented on the owner's approval, live-verified, awaiting consultant review; (c) the rest of M1.5 — progressive spooling (first audio ≤ 2 s), orphan-spool sweep, seeks inside the downloaded range; (d) #2 candidate-format chain; (e) #4/#9 awaiting review, #10 ruling awaited |
-| Exact next step | #11 is closed out in code; wait for the consultant on #8 and #11. The next code item is M1.5 progressive spooling (first audio ≤ 2 s), which needs a shape ruling first — draft the consultation with the growing-file/EOF, seek-beyond-downloaded-range and cancellation questions rather than inventing it |
-| Traps found | A real YouTube Opus stream panics `opus-decoder` 0.1.1 in debug builds at 0.153 s (E-011, issue #10); plain `cargo test` is not an Opus gate without `INFI_REQUIRE_FFMPEG=1`; spool-file counting must run in its own test process (pid is in the filename) or it flakes against parallel tests; `play()` sent during `Loading` is dropped after the async load (#11); a CRLF checkout shows a phantom dirty tree (E-012, fix with `core.autocrlf true`) |
+| Acceptance items remaining | (a) #8 report posted, awaiting `REVIEW`; (b) #11 implemented on the owner's approval, live-verified, awaiting consultant review; (c) the rest of M1.5 — progressive spooling (first audio ≤ 2 s) and seeks inside a partially downloaded range; (d) #2 candidate-format chain; (e) #4/#9 awaiting review, #10 ruling awaited |
+| Exact next step | The orphan-spool sweep is done (debt 3 repaid). The one remaining M1.5 code item is progressive spooling — first audio ≤ 2 s, which needs a shape ruling first: draft the consultation (growing-file/EOF for the demuxer, seek beyond the downloaded range, cancellation, and what the refresher contract means mid-play) rather than inventing it |
+| Traps found | A real YouTube Opus stream panics `opus-decoder` 0.1.1 in debug builds at 0.153 s (E-011, issue #10); plain `cargo test` is not an Opus gate without `INFI_REQUIRE_FFMPEG=1`; spool-file counting must run in its own test process (pid is in the filename) or it flakes against parallel tests; `play()` sent during `Loading` is dropped after the async load unless `play_when_ready` is set (#11, fixed); a CRLF checkout shows a phantom dirty tree (E-012, fix with `core.autocrlf true`) |
 | Commands to resume | `cd /c/Users/aryan/Documents/infi-G && git status && cargo test && INFI_REQUIRE_FFMPEG=1 cargo test -p infi-g-core --test opus_conformance -- --nocapture` |
 
 Related docs:
@@ -34,6 +34,24 @@ Related docs:
   `consultation-needed`.
 
 ---
+
+## 2026-12-06 — Session 12: orphan spool sweep (M1.5, debt 3 repaid)
+
+- `decoder::sweep_orphan_spools` deletes `infi-g-stream-*.m4a` files in the
+  temp dir that are older than 24 h (the M1.5 threshold). It runs once at the
+  top of `Engine::run`, before the command loop, so it never delays
+  `Player::start` and never sees the spool of a live instance.
+- The sweep skips everything that is not both prefixed and suffixed correctly,
+  skips directories, and treats a failed delete as expected (Windows cannot
+  remove a file another process still holds open).
+- Split into `sweep_spools_in(dir, min_age)` so the tests use a throwaway
+  directory and an explicit age instead of the real temp dir: one test proves
+  only spool-shaped files go, one proves a fresh spool survives the production
+  threshold.
+- Gate: 104 tests (99 lib, 1 loader cancel, 3 Opus conformance, 1 throughput),
+  clippy and check clean; live `play` still reaches `playing` and advances.
+- Debt 3 marked repaid in `STATE.md` and `ARCHITECTURE.md` §11; BUILD-PLAN
+  M1.5 item ticked. Progressive spooling is now the only M1.5 code item left.
 
 ## 2026-12-06 — Session 11: #11 fixed — the play intent survives the load
 
