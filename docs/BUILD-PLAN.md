@@ -45,6 +45,9 @@ these exit criteria close the debt before M4 starts.
 
 - First audio within 2 s of `Load` on the 3.4 MB sample over the link where a
   full spool takes about 6 s.
+- **Stream acquisition runs on a cancellable loader thread (DECISION #8).**
+- **Stop, Pause and Load are answered within 250 ms while a download or a
+  refresh wait is in flight.**
 - Stop and Load cancel an in-flight download within 250 ms.
 - Seeks inside the downloaded range stay local.
 - The refresher contract from #6 still holds.

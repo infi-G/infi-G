@@ -143,8 +143,9 @@ Examples: `resolve` (URL only), `play` (live playback + optional seek), `probe`
    `StreamRefresher` is mandatory on `Player::start`, 403/410 only, at most two
    refreshes. Not yet exercised against a real expiry (see above).
 3c. An in-flight refresh blocks the engine thread for up to 20 s, so Stop is
-   queued rather than answered during it (issue #8, DECISION: M1.5 loader
-   thread).
+   queued rather than answered during it. Repaid by DECISION #8: stream
+   acquisition moves to a cancellable loader thread (trigger: **M1.5 (loader
+   thread), before M4**).
 3d. Opus seek placement is within one packet (measured 2 ms early), not
    sample-exact; the reported position is exact. Repayment triggers, any one:
    (a) a measured placement error above 10 ms on a real YouTube Opus stream;

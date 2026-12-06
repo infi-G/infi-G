@@ -785,6 +785,11 @@ mod tests {
         // A 403 makes the decoder refresh; the refresher then burns its whole
         // (shortened) deadline and fails. The engine must be back at its
         // command loop afterwards, ready to answer Stop.
+        //
+        // This proves Stop **after** the deadline only. While the refresh is in
+        // flight the engine thread is blocked and Stop is queued, not answered
+        // — that window is ruled on in DECISION #8 and closed by the loader
+        // thread in M1.5.
         use crate::test_support::http::{serve, Step};
         use crate::test_support::wav_bytes;
 

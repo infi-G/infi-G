@@ -48,6 +48,7 @@ Principles:
 | --- | --- | --- | --- |
 | UI thread | Compose | rendering, `Player::poll()` | must never block; no I/O |
 | `audio-engine` | `playback::engine::Player::start` | decoder, spool download, cpal stream | blocking HTTP is **allowed here**; no async runtime |
+| `loader` | planned, M1.5 | stream acquisition: spool, refresh, probe, decoder construction | cancellable (one atomic flag), one in flight at a time, never joined by the engine (DECISION #8) |
 | tokio workers | app runtime (planned wiring) | resolve chain, SQLite | must not use `reqwest::blocking` (E-009) |
 | cpal callback | OS audio thread | pops samples from the queue | never locks a decoder, never allocates, never blocks |
 | SQLite pool threads | sqlx | queries | writer is serialized (1 connection) |
@@ -272,7 +273,8 @@ Degradation rules already honoured:
 | # | Debt | Repayment trigger | Issue |
 | --- | --- | --- | --- |
 | 1 | First note waits for the full spool | M1.5, before M4 | #3 |
-| 2 | An in-flight download cannot be cancelled (Stop/Load wait for it) | M1.5, before M4 | #3 |
+| 2 | An in-flight download cannot be cancelled (Stop/Load wait for it) | M1.5 (loader thread), before M4 | #3 |
+| 12 | An in-flight refresh blocks the engine thread for up to 20 s, so Stop is queued | M1.5 (loader thread), before M4 | #8 |
 | 3 | A crash leaves `infi-g-stream-*.m4a` in temp; cleanup only runs on drop | M1.5, before M4 | #3 |
 | 9 | Format chain narrowed to MP4/AAC (approved temporary) | before M4: candidate list + Opus decoder | #2, #4 |
 | 10 | ~~No re-resolve on a 403 during playback~~ — repaid: mandatory refresher, refresh inside the spool | — | #6 |

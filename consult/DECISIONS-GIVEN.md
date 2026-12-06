@@ -262,6 +262,39 @@ variants; the repayment trigger is the first change to the FFI error envelope
 
 ---
 
+## #8 — Answering Stop, Pause and Load while a stream is being acquired
+
+Ruling (2026-12-06, Two-Way Door): stream acquisition (spool, refresh, probe,
+decoder construction) moves onto a cancellable loader thread, and the engine
+thread never waits on the network. It is built as the **first item of M1.5**,
+not before; until then the 20 s Stop window stays recorded as debt 3c.
+
+Why: repairing only the refresh wait leaves the download itself blocking, and
+makes the spool a state machine that M1.5's progressive spooling replaces.
+Option 2 is the shape M1.5 needs anyway (a download thread feeding a decoder),
+and one cancellation mechanism closes #8 and debt 2 together.
+
+Documentation items (this commit, documentation only):
+
+1. `docs/BUILD-PLAN.md` M1.5 gains the loader-thread item and the 250 ms
+   Stop/Pause/Load item. ✅
+2. `STATE.md` debt 3c and `ARCHITECTURE.md` §11 name the trigger "M1.5 (loader
+   thread), before M4" and link this decision. ✅ (STATE 3c, §11 row 12)
+3. `ARCHITECTURE.md` §2 thread table gains a `loader` row marked "planned,
+   M1.5"; invariants 5 and 9 are unchanged. ✅
+4. `the_engine_still_answers_stop_after_a_refresh_timeout` keeps its name and
+   says it proves Stop after the deadline only. ✅
+
+Items for M1.5 (copied into the M1.5 report when it lands): Stop, Pause and Load
+answered within 250 ms during a refresh wait; the stale-result test; the leak
+test; the 20 s deadline, two-refresh cap and 403/410-only rule keep their tests
+unedited.
+
+Status: documentation items done; the loader thread is open, scheduled as the
+first item of M1.5.
+
+---
+
 ## #9 — What "exact to the millisecond" means for an Opus seek
 
 Ruling (2026-12-06, Two-Way Door): the reported position must be exact to the
