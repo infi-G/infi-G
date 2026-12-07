@@ -276,7 +276,8 @@ Degradation rules already honoured:
 | Progress updates | 250 ms | `playback::engine` |
 | Output buffer | 2 s | `playback::output` |
 | Engine tick | 20 ms | `playback::engine` |
-| Decode budget | must exceed 1× realtime; measured 81× | `examples/probe_decode` (temp probe, removed) |
+| Decode budget | must exceed 1× realtime; the #4 criterion is **at least 10×**. AAC: 81×. **Opus: fails** — measured 2026-12-07 on three real 136 kbit/s streams | #4 criterion; `core/tests/opus_throughput.rs` covers only the 100 s 12 kbit/s fixture |
+| Opus decode, measured (2026-12-07) | decode-only, release, 30 s slices, 3 runs each, per 20 ms packet: `dQw4w9WgXcQ` **1.96×** best (1.87–1.96), `hTWKbfoikeg` **1.97×** (1.81–1.97), `WNcsUNKlAKw` **1.84×** (1.22–1.84); per-packet 10.2–11.4 ms average, p99 15–55 ms. Whole 213 s stream: **0.53×** (398.3 s wall) in one sustained run. End-to-end engine playback: **0.64–1.00×** with 0.0–9.9 s of wall time delivering no audio per 28 s. Overflow checks for the crate cost nothing measurable (1.28–1.43× without them) | temp probe, removed; numbers in the #4 report |
 | Seek | local, measured 0 ms | `docs/ERRORS.md` E-009 |
 
 ---
