@@ -10,15 +10,13 @@ is next, and what is blocking.
 
 | Field | Value |
 | --- | --- |
-| Agent | **deepseek-opencode** — deepseek-main handed over at its usage limit |
-| Date and time | 2026-12-06 15:50 |
-| Issue and decision | #8 DECISION, M1.5 **complete**: loader thread (`1223caa`), #11 (`80dc1b0`), debt 3 (`59ff39c`), progressive spooling (`908d24f`). M2 search: local FTS fallback, 0 ms first paint and prefix cache wired through `SearchService` (this commit) |
-| Last green commit and test count | this commit; **115** tests (110 lib, 1 loader cancellation, 3 Opus conformance, 1 Opus throughput); clippy clean; live `play` loads in **1.33 s** and seeks to 90 s; live `search` prints `local paint: 0`, 6 suggestions, `20/20/10/20` groups with `local: false` |
+| Agent | **deepseek-opencode** |
+| Date and time | 2026-12-07 02:50 |
+| Issue and decision | #10 implemented (`1e64015`): vendored `opus-decoder` 0.1.1 with the collapse-mask fix; #4 criterion 7 and #8 re-run reported; #9 closed `completed`. Next per the owner: #2 candidate format list before M4 |
+| Last green commit and test count | `1e64015`; **125** tests (119 lib, 1 loader cancellation, 4 Opus conformance, 1 Opus throughput); `cargo check --all-targets` and clippy `-D warnings` clean; debug + release conformance with `INFI_REQUIRE_FFMPEG=1`; live `play` loads in **1.66 s**, 30 s run advances, seek 60 s honoured |
 | WIP branch | none — work is on `main`, pushed |
-| Acceptance items done | #8 M1.5 items: loader thread, 250 ms Stop during a refresh wait, stale-load rejection, cancellation cleanup, `DecodedStream: Send` at compile time. Debt 3: orphan spool sweep at engine start. M1.5 progressive: first audio within 2 s (`loaded after 1.33 s` live), stream handover after 128 KiB while the download continues, seeks inside the downloaded range stay local, deferred seek past the edge is not fatal, `Stop` interrupts a blocked read. M2: local FTS wired into the search chain (`SearchService::all`/`songs` fallback with `local: true`), 0 ms `local()` paint, TTL prefix/query cache with `cached_suggestions`/`cached_results` |
-| Acceptance items remaining | (a) #8 report posted, awaiting `REVIEW`; (b) #11 implemented and live-verified, awaiting consultant review; (c) #2 candidate-format chain; (d) #4/#9 awaiting review, #10 ruling awaited; (e) M2 leftovers: UI-side 80 ms debounce + request cancellation, play-from-dropdown, then M3 home feed |
-| Exact next step | Search chain is wired and tested. The remaining M2 items need the UI shell (debounce, cancellation, play-from-dropdown), so the next core milestone is M3 home feed — unless #4/#9/#10 rulings land first and unblock #2 |
-| Traps found | A real YouTube Opus stream panics `opus-decoder` 0.1.1 in debug builds at 0.153 s (E-011, issue #10); plain `cargo test` is not an Opus gate without `INFI_REQUIRE_FFMPEG=1`; spool-file counting must run in its own test process (pid is in the filename) or it flakes against parallel tests; `play()` sent during `Loading` is dropped after the async load unless `play_when_ready` is set (#11, fixed); a CRLF checkout shows a phantom dirty tree (E-012, fix with `core.autocrlf true`) |
+| Acceptance items done | #8 M1.5 (loader thread, 250 ms Stop, stale-load rejection, leak test, `Send`), #11 remembered Seek, #10 (vendored patch, panic guard, transient fixture, three real streams, release overflow checks), #4 criterion 7, #9 |
+| Acceptance items remaining | (a) #2 candidate-format list before M4 (owner has not authorised start); (b) M2 UI-side 80 ms debounce + cancellation, play-from-dropdown; (c) decode-speed headroom: release decode of real 136 kbit/s music is 0.90-1.10x realtime |
 | Commands to resume | `cd /c/Users/aryan/Documents/infi-G && git status && cargo test && INFI_REQUIRE_FFMPEG=1 cargo test -p infi-g-core --test opus_conformance -- --nocapture` |
 
 Related docs:
@@ -34,6 +32,23 @@ Related docs:
   `consultation-needed`.
 
 ---
+
+## 2026-12-07 — Session 15: Opus on real streams fixed (#10)
+
+- `1e64015` vendors `opus-decoder` 0.1.1 with one 3-line change in
+  `src/celt/vq.rs` (mask in `u32`, stored as `u8`), `[patch.crates-io]`, the
+  `=0.1.1` pin and release `overflow-checks` for the crate. `PATCHES.md` and
+  `docs/upstream/opus-decoder-vq-mask.md` explain it; nothing filed upstream.
+- Panic guard in `core/src/playback/opus.rs`: `catch_unwind` returns
+  `opus decoder fault: <detail>`; unit test plus an engine test that corrupts
+  Opus frames and asserts `Failed`.
+- New 6 s transient fixture: unpatched crate panics, patched matches at
+  -94.6 dBFS. Three real streams inside 20 ms / -60 / -50 dBFS. Dense noise
+  bursts are not a usable reference (ffmpeg-native vs libopus differ by
+  -40.4 dBFS), documented instead of tuning the bound.
+- Release decode of real music: 0.90-1.10x realtime, recorded as risk (debt
+  3a), not tuned.
+- #4 criterion 7 and #8 re-run reports posted; #9 closed as completed.
 
 ## 2026-12-06 — Session 14: local FTS wired into the search chain (M2)
 
