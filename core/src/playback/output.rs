@@ -44,6 +44,15 @@ impl AudioOutput {
     /// set `AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM`), and the mix format is
     /// 32-bit float on every modern Windows install.
     pub fn open() -> Result<Self, AppError> {
+        // Opening a device is the slowest thing the engine does on Windows, and
+        // it is *much* slower when several tests open one at the same time: 8 s
+        // against 0.75 s idle, which is what made a_refused_stream_is_refreshed_
+        // and_loads flaky under the parallel suite. The lib suite therefore takes
+        // this lock for the open itself and lets go before returning, so a test
+        // waits at most one device open.
+        #[cfg(test)]
+        let device_gate = crate::test_support::audio_device();
+
         let host = cpal::default_host();
         let device = host
             .default_output_device()
@@ -117,6 +126,9 @@ impl AudioOutput {
         stream
             .play()
             .map_err(|error| unavailable(format!("cannot start the audio output: {error}")))?;
+
+        #[cfg(test)]
+        drop(device_gate);
 
         Ok(Self {
             _stream: stream,

@@ -4,6 +4,18 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::db::Database;
 
+/// One audio device at a time across the lib suite.
+///
+/// Opening the Windows output device costs ~0.75 s idle and up to 10 s when
+/// several tests open devices at once, which is long enough to starve a test's
+/// event timeout (`a_refused_stream_is_refreshed_and_loads`, #8). The guard is
+/// held for as long as the output stream is alive, so tests take turns. Nothing
+/// in production takes this lock.
+pub(crate) fn audio_device() -> std::sync::MutexGuard<'static, ()> {
+    static DEVICE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    DEVICE.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
 /// A fresh, migrated database in the OS temp directory.
 ///
 /// Each call gets its own file, so tests can run in parallel.
