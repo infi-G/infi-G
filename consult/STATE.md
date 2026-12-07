@@ -183,6 +183,13 @@ Examples: `resolve` (URL only), `play` (live playback + optional seek), `probe`
 3c. ~~An in-flight refresh blocks the engine thread for up to 20 s~~ —
    **repaid** by DECISION #8: spool, refresh, probe and decoder construction run
    on a cancellable loader thread; Stop is answered well inside 250 ms.
+3e. A seek past the downloaded edge waits for the sequential download to reach
+   the target (live: 7.28 s to 90 s of a 213 s track) instead of fetching that
+   range. Today the target is remembered, the output stays silent while it
+   waits, and playback resumes there once the download reaches it; a long
+   recording would wait much longer. Trigger: **M4 or the first scrubbing UI**
+   — a seek beyond the downloaded range needs a ranged fetch at the target
+   (#11).
 3d. Opus seek placement is within one packet (measured 2 ms early), not
    sample-exact; the reported position is exact. Repayment triggers, any one:
    (a) a measured placement error above 10 ms on a real YouTube Opus stream;

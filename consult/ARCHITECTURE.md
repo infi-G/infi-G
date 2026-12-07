@@ -297,6 +297,7 @@ Degradation rules already honoured:
 | 5 | Output is F32-only | if a device reports an I16 mix format | — |
 | 6 | No UI/FFI layer, so nothing is verified end-to-end through Compose | M7 | — |
 | 11 | Opus seek placement within one packet (measured 2 ms early); reported position exact | (a) >10 ms on a real Opus stream, (b) a feature needing sub-packet alignment, (c) a lyrics/position lag traced to seek placement | #9 |
+| 14 | A seek past the downloaded edge waits for the sequential download (7.28 s to 90 s of a 213 s track, live); the target is remembered, the output stays silent while it waits, then playback resumes there | M4 or the first scrubbing UI: seek beyond the downloaded range needs a ranged fetch at the target | #11 |
 | 13 | `opus-decoder` 0.1.1 is vendored with one local patch (anti-collapse mask in `u32`) | an upstream release carrying the fix whose whole conformance gate passes unpatched; any further panic or real-music divergence moves Opus to hold | #10 |
 | 7 | Android untestable (no SDK on the build machine) | M8 | E-002 |
 
