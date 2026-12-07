@@ -4,7 +4,11 @@ Authoritative architecture document for review. Reconstructed from the code in
 the repository, not from memory. If this file and the code disagree, the code is
 wrong **or** this file is stale — raise it; do not silently pick one.
 
-Status: 2026-12-03, end of session 3. Windows desktop only; no UI layer yet.
+Status: 2026-12-07, end of session 15. Windows desktop only; no UI layer yet.
+M1 streaming and M1.5 progressive spooling are complete: a real Opus stream
+loads, seeks and plays, but the pure-Rust decoder is **slower than realtime**, so
+the Opus decode budget fails (§10, #4). M2 search has its network and local
+halves; M3 and later are not started.
 
 Companion documents: `consult/PROJECT.md` (what the product is),
 `docs/ERRORS.md` (every real failure with its fix), `docs/API_DECISIONS.md`
@@ -206,6 +210,7 @@ This section is the reason this document exists. **Weakening any row requires a
 | Chain | Order | State |
 | --- | --- | --- |
 | Stream resolve | cache → `WEB_REMIX` → `ANDROID_VR` → `yt-dlp` | first three implemented (yt-dlp source not written) |
+| Search (M2) | network answer → local FTS only after a failure | implemented: the network answer always wins; the local library answers only once the network search has failed, and an empty library keeps the network error instead of an empty screen (`SearchResults::local` / `SearchPage::local` mark a local answer) |
 | Format (per stream) | AAC/MP4 → Opus/WebM | **narrowed to MP4/AAC**, approved temporary on 2026-12-04; repaid by the candidate list before M4 (#2) |
 | Expired URL mid-playback | `ResolveChain::refresh` (invalidate + resolve) | **implemented and wired** (DECISION #6): a 403/410 in the spool refreshes and resumes at the next unwritten byte |
 | Decoder | symphonia → Opus wrapper → FFmpeg | symphonia for AAC/FLAC/MP3 and the demuxers; **Opus in WebM decoded by the pure-Rust `opus-decoder`** (DECISION #4, 2026-12-05); FFmpeg still not linked |
@@ -314,7 +319,10 @@ fix by hand.
 
 ```bash
 cargo check --all-targets
-cargo test                      # 42 tests at session 3
+cargo test                      # 125 tests at session 15 (2026-12-07)
+INFI_REQUIRE_FFMPEG=1 cargo test -p infi-g-core --test opus_conformance
+                                # the Opus gate: a missing ffmpeg CLI fails here
+cargo test --release --test opus_conformance   # same gate with overflow checks
 cargo clippy --all-targets -- -D warnings
 
 # live, needs network and an audio device
@@ -323,6 +331,9 @@ cargo run --example play -- dQw4w9WgXcQ 12 90000   # 12 s, seek to 90 s
 ```
 
 Acceptance for playback, as measured: `loaded` reports the real duration and
-device format, the position advances at 1.0× wall clock, a seek lands on the
-requested millisecond, and no `Failed` event is emitted. Audio content itself
-has **not** been confirmed by a human listener.
+device format, a seek lands on the requested millisecond, and no `Failed` event
+is emitted. For AAC the position advances at 1.0× wall clock. For Opus it
+advances at **0.64–1.00×** on this machine, because the pure-Rust decoder is
+slower than realtime (§10); that is a known failure against the budget, not an
+accepted state. Audio content itself has **not** been confirmed by a human
+listener.

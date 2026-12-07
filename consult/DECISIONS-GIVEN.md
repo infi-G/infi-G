@@ -448,3 +448,23 @@ real-music divergence, which moves Opus to a hold through a new DECISION.
 
 Commit: the DECISION #10 implementation commit on `main` (report on issue #10).
 Status: implemented.
+
+---
+
+## M2 search — the `local` flag on the result types (recorded, no `DECISION` needed)
+
+Not a ruling, a record: `SearchResults` and `SearchPage` in
+`core/src/streaming/search.rs` carry `pub local: bool`. It is `true` only when
+the page is the local-FTS fallback taken *after* the network search failed (or
+when the query was answered locally with no request at all); a network answer is
+always `local: false`. The UI uses it to label an offline answer instead of
+presenting library hits as search hits.
+
+It does not weaken the chain and does not change the degradation rule: the
+network answer wins, the library answers only after a failure, and an empty
+library keeps the network error — there is no "empty but local" state for the
+UI to render. Recorded here because the field is part of the search contract the
+UI will read, not an implementation detail.
+
+Commit: `98269ac` (M2: answer search from the local library when the network
+fails). Status: implemented.
