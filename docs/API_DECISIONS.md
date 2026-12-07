@@ -42,7 +42,7 @@ checked against this list **in the same commit** that adds it.
 | `tracing` | MIT | structured logging for libraries |
 | `innertube-rs` 0.12.0 (**vendored**, `vendor/innertube-rs`) | MIT | spec pin; one local patch adds `.http1_only()` to its reqwest builder (E-005). License file kept in the vendor dir |
 | `symphonia` 0.5.5 (lock) | **MPL-2.0**, approved unmodified | decode AAC/ALAC/FLAC/MP3/Vorbis/PCM from MP4, ADTS, Ogg, MKV, WAV. File-level copyleft: used unmodified, no code copied; notice + full text in `LICENSES/` |
-| `opus-decoder` =0.1.1 | MIT OR Apache-2.0 | pure-Rust Opus decoder for the WebM fallback (DECISION #4). Pinned; wrapped in-house |
+| `opus-decoder` =0.1.1 (**vendored**, `vendor/opus-decoder`) | MIT OR Apache-2.0 | pure-Rust Opus decoder for the WebM fallback (DECISION #4). Pinned; wrapped in-house. One local patch computes the anti-collapse mask in `u32` (DECISION #10, E-011); `PATCHES.md` in the vendor dir |
 | `cpal` 0.15.3 | Apache-2.0 | output stream; WASAPI on Windows without hand-written COM |
 | `rubato` 0.15 | MIT | sample-rate conversion to the device mix rate (E-008) |
 
@@ -112,7 +112,7 @@ second) and an Opus decoder exists — both due before M4 starts. The debt row i
   resolved at **0.5.5** by `Cargo.lock`, all used unmodified. `LICENSES/NOTICE`
   lists each with its source URL.
 - No `symphonia*` crate is vendored and none appears in a `[patch]` section;
-  the only patch is `innertube-rs`.
+  the only patched crates are `innertube-rs` and `opus-decoder`.
 
 ## Opus decoder (issue #4, DECISION #4)
 
@@ -128,10 +128,32 @@ bump is a reviewed change rather than a silent `cargo update`.
   Symphonia stays the demuxer and the AAC/FLAC/MP3 decoder; the wrapper lives in
   `core/src/playback/opus.rs` and returns interleaved `f32`.
 - **Conformance:** `core/tests/opus_conformance.rs` (committed 100 s fixture,
-  180 KB, generated with the `ffmpeg` CLI) plus `core/tests/opus_throughput.rs`.
-  `ffmpeg` is a development tool for the reference decode, never a build
-  dependency. The gate run sets `INFI_REQUIRE_FFMPEG=1`, which turns a missing
-  `ffmpeg` into a failure instead of a silent skip.
+  180 KB, generated with the `ffmpeg` CLI, plus a 6 s transient-rich tone-burst
+  fixture, 152 KB, that reaches a short-block count above 8) plus
+  `core/tests/opus_throughput.rs`. `ffmpeg` is a development tool for the
+  reference decode, never a build dependency. The gate run sets
+  `INFI_REQUIRE_FFMPEG=1`, which turns a missing `ffmpeg` into a failure instead
+  of a silent skip.
+- **Vendored patch (DECISION #10, E-011):** `vendor/opus-decoder` is the
+  crates.io 0.1.1 archive (SHA-256
+  `15ae32c275dabb0cd2c863460bf349e9abc3568ba2abf0f9eb7b7d2edeeed07e`) with one
+  change in `src/celt/vq.rs`: `extract_collapse_mask` computes the mask in
+  `u32` and stores the low byte, as libopus does with `unsigned` /
+  `unsigned char`. `[patch.crates-io]` points at it; the `=0.1.1` pin is
+  unchanged. Release builds enable `overflow-checks` for this crate, so a
+  wrapping shift cannot pass silently again. `vendor/opus-decoder/PATCHES.md`
+  states the change; `docs/upstream/opus-decoder-vq-mask.md` is the ready-to-file
+  upstream report (the owner decides whether to file it).
+  **Removal trigger:** delete `vendor/opus-decoder` and the `[patch]` entry once
+  an upstream release contains the fix and the whole conformance gate
+  (including the transient fixture) passes unpatched. Any further decoder panic,
+  or a real-music divergence that breaks the gate, moves Opus to a hold through
+  a new DECISION (and owner sign-off to extend the #2 narrowing).
+- **Reference limits:** anti-collapse fills collapsed bands with
+  implementation-defined noise. On dense broadband transient content, ffmpeg's
+  native Opus decoder and libopus themselves differ by −40.4 dBFS, so a
+  sample-RMS gate on noise bursts is not meaningful; real music and tone bursts
+  are stable references (−101 to −76 dBFS and −94.6 dBFS whole-file).
 - **Known property — 2-frame (42 µs) lag behind libopus:** the pure-Rust
   decoder emits samples 2 frames (42 µs at 48 kHz) behind libopus for the same
   bitstream. It is a constant offset, not drift (identical at 10 s, 50 s and

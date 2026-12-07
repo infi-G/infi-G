@@ -27,4 +27,17 @@ each component is available from the URL below, at the listed version.
 
 MPL-2.0 text: see LICENSES/MPL-2.0.txt
 
+Vendored components with local patches
+--------------------------------------
+
+These crates keep their upstream licence (both are permissive, so no extra
+obligation beyond attribution) and carry a reviewed local change recorded in
+their vendor directory. The copies are not MPL-2.0.
+
+- innertube-rs 0.12.0 (MIT) — `vendor/innertube-rs`; one patch adds
+  `.http1_only()` to its reqwest builder (see `docs/ERRORS.md` E-005).
+- opus-decoder 0.1.1 (MIT OR Apache-2.0, MIT elected) — `vendor/opus-decoder`;
+  one patch computes the anti-collapse mask in `u32` in `src/celt/vq.rs` (see
+  `vendor/opus-decoder/PATCHES.md` and `docs/ERRORS.md` E-011).
+
 Questions about this notice: https://github.com/infi-G/infi-G/issues

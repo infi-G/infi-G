@@ -1,6 +1,6 @@
 # INFI-G — State Snapshot for the Senior Consultant
 
-Snapshot: 2026-12-04, end of session 4.
+Snapshot: 2026-12-07, end of session 15.
 Repo: `infi-G/infi-G` (**public**), branch `main`, MIT, no GPL/AGPL code.
 Trail: `docs/HANDOFF.md` (sessions, newest first), `docs/BUILD-PLAN.md`
 (milestones), `docs/ERRORS.md` (every real failure + fix), `docs/API_DECISIONS.md`
@@ -17,8 +17,8 @@ features (playlist import, scrobbling, private playlists).
 | Milestone | Status |
 | --- | --- |
 | M0 workspace + core skeleton | complete, verified |
-| M1 streaming resolve + Windows playback | **nearly complete** (open items below) |
-| M2 search | **network half built**: suggestions, songs + videos merge, pagination; debounce, local FTS fallback and album/artist/playlist groups open |
+| M1 streaming resolve + Windows playback | **complete**: resolve, progressive spool, decode, seek, refresh and Opus on real streams verified (#4/#8/#9/#10) |
+| M2 search | **network + local half built**: suggestions, songs + videos merge, pagination, local FTS fallback, offline prefix cache; UI-side debounce/cancellation, play-from-dropdown and album/artist/playlist groups open |
 | M3 home feed | not started |
 | M4 library/playlists/queue | queue state machine done (`playback::queue`, 12 tests); library and playlists not started |
 | M5 lyrics/metadata | not started |
@@ -51,10 +51,12 @@ Examples: `resolve` (URL only), `play` (live playback + optional seek), `probe`
 
 ## Verified this session (numbers, not adjectives)
 
-- `cargo check --all-targets` clean; `cargo test` **115/115** (110 lib, 1 loader
-  cancellation, 3 Opus conformance, 1 Opus throughput); `cargo clippy
+- `cargo check --all-targets` clean; `cargo test` **125/125** (119 lib, 1 loader
+  cancellation, 4 Opus conformance, 1 Opus throughput); `cargo clippy
   --all-targets -- -D warnings` clean. The Opus gate is run as
-  `INFI_REQUIRE_FFMPEG=1 cargo test -p infi-g-core --test opus_conformance`.
+  `INFI_REQUIRE_FFMPEG=1 cargo test -p infi-g-core --test opus_conformance`
+  and in release (`cargo test --release --test opus_conformance`), because the
+  vendored decoder has overflow checks on in release (DECISION #10).
 - Search chain (M2): `SearchService` answers from the local FTS index when the
   network fails (`local: true`), keeps the network error when the library has
   no match, serves a cached prefix while offline, and never calls the network
@@ -77,7 +79,9 @@ Examples: `resolve` (URL only), `play` (live playback + optional seek), `probe`
 - Live playback: `loaded: 213.1 s at 48000 Hz, 2 ch`; position 1.0 → 10.0 s over
   ~11 s wall clock.
 - Live seek: `seek -> 90.0 s` lands exactly, playback continues in time.
-- Decode throughput 81× realtime; seek 0 ms (local spool).
+- Decode throughput: the 100 s 12 kbit/s fixture stays above the 10× throughput
+  test; a real 136 kbit/s stream decodes at **0.90-1.10× realtime** in release
+  (194-237 s for 213 s) — see the risk below. Seek 0 ms (local spool).
 - Output clock 1.00–1.01× realtime; resampler unit test: 400 ms of 44.1 kHz →
   ~19 200 frames at 48 kHz.
 - Refresher adapter: a still-valid dead cache row is replaced by exactly one
@@ -91,7 +95,11 @@ Examples: `resolve` (URL only), `play` (live playback + optional seek), `probe`
 - Opus (DECISION #4): full 100 s fixture decodes to 4,800,024 frames against
   4,800,000 from ffmpeg (`-67.4 dBFS` at a 2-frame offset); seek to 90 s lands
   2 ms early with the first 80 ms matching the continuous decode at
-  `-73.2 dBFS`; throughput **14.3× realtime** in a debug build.
+  `-73.2 dBFS`; throughput **14.3× realtime** in a debug build. Real itag 251
+  streams (DECISION #10): `dQw4w9WgXcQ` whole-file -84.9 dBFS / worst second
+  -69.3; `hTWKbfoikeg` -76.4 / -53.3; `WNcsUNKlAKw` -101.0 / -99.4, all inside
+  20 ms sample-count error. The new transient fixture panics on the unpatched
+  crate and matches at -94.6 dBFS with the vendored fix.
 - `Play` sent while a load is still running is remembered and applied when the
   loader hands the stream over (issue #11): `play_before_the_load_finishes_starts_playback`,
   and the live example reaches `playing` and advances after `load(); play()`.
@@ -111,13 +119,16 @@ Examples: `resolve` (URL only), `play` (live playback + optional seek), `probe`
   refresher (DECISION #6) and resumes at the next unwritten byte. A real URL
   expiry cannot be forced on demand, so the live path is **unverified**;
   synthetic 403/410 paths are covered by tests.
-- **A real YouTube Opus stream does not decode.** The first one probed (itag
-  251, audio/webm, 213 s) resolves, spools, opens, and reports the exact
-  duration, then panics inside `opus-decoder` 0.1.1 at 0.153 s in a debug build
-  (`attempt to shift left with overflow`, `celt/vq.rs:118`) — E-011, escalated
-  as issue #10. Criterion 7 of #4 is unmet; the Opus gate is proven on the
-  synthetic fixture only. `ffmpeg` decodes the same bytes cleanly, so the file
-  and the demuxer are fine.
+- Opus real streams now decode (DECISION #10, E-011): the panic is fixed by the
+  vendored `u32` mask, and the panic guard turns any future fault into
+  `opus decoder fault: …` / `Failed` instead of a crash. What is **not** proven:
+  (a) playback headroom — release decode of real music measures 0.90-1.10×
+  realtime, so a slower machine would stutter; (b) dense broadband transient
+  content (noise bursts at 64-128 kbit/s) does not track ffmpeg's native
+  decoder (-37 to -41 dBFS), because anti-collapse noise is
+  implementation-defined (ffmpeg-native vs libopus themselves differ by
+  -40.4 dBFS there); real music and tone bursts do track. The production
+  resolve filter is still MP4/AAC (the #2 candidate list is not built).
 
 ## Decisions already taken (details in `docs/API_DECISIONS.md`)
 
@@ -159,8 +170,13 @@ Examples: `resolve` (URL only), `play` (live playback + optional seek), `probe`
    deletes spool-shaped files older than 24 h (the M1.5 threshold), so a live
    instance's fresh spool is never touched.
 3a. Format chain narrowed to MP4/AAC, approved temporary on 2026-12-04.
-   The Opus decoder half is **done** (DECISION #4); the candidate list that
-   offers Opus second is still owed **before M4**.
+   The Opus decoder half is **done** (DECISION #4) and real streams decode
+   (DECISION #10), carried as a second vendored patch; the candidate list that
+   offers Opus second is still owed **before M4**. New risks from #10: release
+   decode of real 136 kbit/s music measures 0.90-1.10× realtime, and dense
+   broadband transients do not match ffmpeg's native decoder (anti-collapse
+   noise is implementation-defined). Repayment: profile/optimise or move Opus
+   to a hold before the #2 list ships it.
 3b. ~~No re-resolve on a 403 during playback~~ — **repaid** (DECISION #6):
    `StreamRefresher` is mandatory on `Player::start`, 403/410 only, at most two
    refreshes. Not yet exercised against a real expiry (see above).

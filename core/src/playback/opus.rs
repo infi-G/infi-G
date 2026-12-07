@@ -15,6 +15,8 @@
 //!    the exact trim to the target is applied from the packet timestamps, so
 //!    the engine's position stays honest to the sample.
 
+use std::panic::{catch_unwind, AssertUnwindSafe};
+
 use opus_decoder::OpusDecoder;
 
 use crate::error::{AppError, ErrorSource};
@@ -78,6 +80,8 @@ pub struct OpusAudio {
     skip_frames: u64,
     /// Reused output buffer, so a packet does not allocate.
     buffer: Vec<f32>,
+    /// Test-only seam: panic inside the next decode call (DECISION #10).
+    panic_next: bool,
 }
 
 impl OpusAudio {
@@ -91,11 +95,20 @@ impl OpusAudio {
             channels,
             skip_frames: head.pre_skip,
             buffer: Vec::new(),
+            panic_next: false,
         })
     }
 
     pub fn channels(&self) -> u16 {
         self.channels
+    }
+
+    /// Test-only seam for the panic guard (DECISION #10). Deliberately not
+    /// `#[cfg(test)]`: the integration and release gates exercise the same
+    /// code the app runs.
+    #[doc(hidden)]
+    pub fn panic_on_next_decode(&mut self) {
+        self.panic_next = true;
     }
 
     /// Decode one Opus packet into interleaved `f32`, dropping any preroll that
@@ -104,10 +117,30 @@ impl OpusAudio {
         let capacity = self.decoder.max_frame_size_per_channel() * self.channels as usize;
         self.buffer.resize(capacity, 0.0);
 
-        let frames = self
-            .decoder
-            .decode_float(packet, &mut self.buffer, false)
-            .map_err(|error| permanent(format!("cannot decode the Opus packet: {error}")))?;
+        // The crate has already panicked on one real stream (DECISION #10), so a
+        // fault must surface as `Failed`, never as a crash in the audio thread.
+        let decoded = catch_unwind(AssertUnwindSafe(|| {
+            if self.panic_next {
+                self.panic_next = false;
+                panic!("test seam: opus decoder panic");
+            }
+            self.decoder.decode_float(packet, &mut self.buffer, false)
+        }));
+
+        let frames = match decoded {
+            Ok(Ok(frames)) => frames,
+            Ok(Err(error)) => {
+                return Err(permanent(format!("cannot decode the Opus packet: {error}")));
+            }
+            Err(payload) => {
+                let detail = payload
+                    .downcast_ref::<&str>()
+                    .map(|text| (*text).to_owned())
+                    .or_else(|| payload.downcast_ref::<String>().cloned())
+                    .unwrap_or_else(|| "panic without a message".to_owned());
+                return Err(permanent(format!("opus decoder fault: {detail}")));
+            }
+        };
 
         let interleaved = frames * self.channels as usize;
         Ok(self.drop_preroll(self.buffer[..interleaved].to_vec()))
@@ -180,6 +213,33 @@ mod tests {
         let defaults = OpusHead::default();
         assert_eq!(defaults.pre_skip, 0);
         assert_eq!(defaults.channels, 2);
+    }
+
+    #[test]
+    fn a_panic_inside_the_decoder_becomes_an_opus_fault_error() {
+        let mut audio = OpusAudio::new(OpusHead::default()).expect("decoder");
+        audio.panic_on_next_decode();
+
+        let error = audio.decode(&[0u8; 2]).expect_err("the seam must panic");
+
+        match error {
+            AppError::Permanent { message, .. } => assert!(
+                message.starts_with("opus decoder fault: "),
+                "message was {message}"
+            ),
+            other => panic!("expected a permanent error, got {other:?}"),
+        }
+
+        // The decoder is still usable after a caught fault: the seam fires
+        // once, so the next call runs the decoder instead of faulting again.
+        match audio.decode(&[0u8; 2]) {
+            Err(AppError::Permanent { message, .. })
+                if message.starts_with("opus decoder fault: ") =>
+            {
+                panic!("the seam must fire only once")
+            }
+            Ok(_) | Err(_) => {}
+        }
     }
 
     #[test]

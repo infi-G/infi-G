@@ -1138,6 +1138,120 @@ mod tests {
         assert_eq!(player.state(), PlaybackState::Idle);
     }
 
+    /// Corrupt the first byte of a run of Opus frames in a WebM file, so the
+    /// decoder answers `invalid packet` instead of decoding. The fixture comes
+    /// from `ffmpeg`, so every audio frame sits in a SimpleBlock inside a
+    /// Cluster and the container itself stays valid.
+    fn corrupt_opus_frames(bytes: &mut [u8]) {
+        fn varint(bytes: &[u8], at: usize, keep_marker: bool) -> Option<(usize, usize)> {
+            let first = *bytes.get(at)?;
+            let mut length = 1usize;
+            let mut marker = 0x80u8;
+            while length <= 8 && first & marker == 0 {
+                marker >>= 1;
+                length += 1;
+            }
+            if length > 8 {
+                return None;
+            }
+            let mut value = if keep_marker {
+                usize::from(first)
+            } else {
+                usize::from(first & (marker - 1))
+            };
+            for offset in 1..length {
+                value = (value << 8) | usize::from(*bytes.get(at + offset)?);
+            }
+            Some((value, length))
+        }
+
+        fn walk(bytes: &[u8], start: usize, end: usize, blocks: &mut Vec<usize>) {
+            let mut at = start;
+            while at < end {
+                let Some((id, id_len)) = varint(bytes, at, true) else {
+                    return;
+                };
+                let Some((size, size_len)) = varint(bytes, at + id_len, false) else {
+                    return;
+                };
+                let payload = at + id_len + size_len;
+                if payload + size > end {
+                    return;
+                }
+                if id == 0xA3 {
+                    blocks.push(payload);
+                } else if id == 0x1F43_B675 {
+                    walk(bytes, payload, payload + size, blocks);
+                }
+                at = payload + size;
+            }
+        }
+
+        let mut blocks = Vec::new();
+        let mut at = 0;
+        while at < bytes.len() {
+            let Some((id, id_len)) = varint(bytes, at, true) else {
+                break;
+            };
+            let Some((size, size_len)) = varint(bytes, at + id_len, false) else {
+                break;
+            };
+            let payload = at + id_len + size_len;
+            if id == 0x1853_8067 {
+                let end = (payload + size).min(bytes.len());
+                walk(bytes, payload, end, &mut blocks);
+                break;
+            }
+            at = payload + size;
+        }
+
+        for payload in blocks.iter().skip(100).take(10).copied() {
+            let Some((_, track_len)) = varint(bytes, payload, false) else {
+                continue;
+            };
+            // Track number, two timecode bytes, one flags byte, then the frame.
+            let frame = payload + track_len + 3;
+            if let Some(byte) = bytes.get_mut(frame) {
+                *byte = 0xFF;
+            }
+        }
+    }
+
+    #[test]
+    fn a_decoder_error_fails_the_track_instead_of_crashing() {
+        // DECISION #10: the panic guard turns a fault into an `AppError`; this
+        // proves the engine surface for the same path, with a packet the
+        // decoder rejects (`invalid packet`) instead of a panic.
+        use crate::test_support::http::{serve, Step};
+
+        let mut bytes = std::fs::read(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/opus_transient.webm"
+        ))
+        .expect("transient fixture");
+        corrupt_opus_frames(&mut bytes);
+
+        let server = serve(bytes, vec![Step::Send { limit: None }]);
+        let player = Player::start(Arc::new(NoRefresh)).expect("engine");
+        player.load("yt:test", server.url.clone());
+        player.play();
+
+        let mut failure = None;
+        while let Ok(event) = player.events().recv_timeout(Duration::from_secs(15)) {
+            if let PlayerEvent::Failed(error) = event {
+                failure = Some(error);
+                break;
+            }
+        }
+
+        let error = failure.expect("a corrupt Opus packet must surface as Failed");
+        assert!(
+            format!("{error}").contains("Opus packet"),
+            "the failure must name the decoder error, got {error}"
+        );
+        assert_eq!(player.state(), PlaybackState::Failed);
+    }
+
     /// A refresher that never answers, for the DECISION #8 tests.
     struct NeverReturns;
 
@@ -1197,6 +1311,7 @@ mod tests {
         }
 
         let idle_after = idle_after.expect("Stop must be answered while a refresh waits");
+        println!("Stop answered in {idle_after:?} during a refresh wait");
         assert!(
             idle_after < Duration::from_millis(250),
             "Stop took {idle_after:?} during a refresh wait"

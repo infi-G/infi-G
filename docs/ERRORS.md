@@ -225,7 +225,8 @@ decoder and the output queue; same-rate tracks bypass it entirely.
 
 ## E-011 — A real YouTube Opus stream panics the decoder in a debug build
 
-- **Status:** open — escalated as issue #10; no ruling yet
+- **Status:** fixed (2026-12-07, DECISION #10) — vendored `opus-decoder` 0.1.1,
+  `src/celt/vq.rs` only; panic guard added
 - **Area:** rust / network
 - **Symptom:** the first real itag 251 stream (audio/webm, Opus, 213 s,
   3 433 755 bytes) spools and opens correctly, then every decode run dies at
@@ -241,15 +242,36 @@ decoder and the output queue; same-rate tracks bypass it entirely.
   wrap instead and silently drop the collapse bit, which can misapply
   anti-collapse on transient frames — not measured here, because a release
   build of this tree was not completed.
-- **Fix:** none. The crate has only 0.1.0 and 0.1.1, so there is no bump to
-  take. Either patch the vendored crate (a dependency decision, like the
-  `innertube-rs` patch) or keep the resolve chain on MP4/AAC. Both need a
-  ruling — see issue #10.
+- **Fix:** DECISION #10 approved option 1. `vendor/opus-decoder` is the
+  crates.io 0.1.1 archive with one change in `extract_collapse_mask`: the mask is
+  built in `u32` (`mask |= 1u32 << i`) and cast once at the end, mirroring
+  libopus's `unsigned` arithmetic plus `unsigned char` storage. The `=0.1.1` pin
+  is unchanged; `[patch.crates-io]` points at the vendor copy, and
+  `vendor/opus-decoder/PATCHES.md` states the change. Release builds enable
+  overflow checks for this crate, so a wrapping shift cannot pass silently
+  again. `core/src/playback/opus.rs` now wraps `decode_float` in
+  `catch_unwind`; a decoder panic becomes a permanent error starting
+  `opus decoder fault:`, which the engine reports as `Failed` instead of
+  crashing. Gates (all on this tree): the real 213 s stream decodes end to end
+  (10 226 568 vs 10 226 069 frames, 10.4 ms after pre-skip, whole-file
+  −84.9 dBFS, worst second −69.3 dBFS); a loud/percussive stream
+  (`hTWKbfoikeg`, 278 s) measures −76.4 dBFS whole-file and −53.3 dBFS worst
+  second; a quiet stream (`WNcsUNKlAKw`, 313 s) measures −101.0 and −99.4 dBFS.
+  The new 6 s tone-burst fixture (`core/tests/fixtures/opus_transient.webm`,
+  152 KB) panics with the unpatched crate at `vq.rs:118` and matches `ffmpeg` at
+  −94.6 dBFS with the patch; the full conformance suite passes with
+  `INFI_REQUIRE_FFMPEG=1`.
+- **Known divergence:** dense broadband transient content (noise bursts and
+  clicks at 64 kbit/s) still differs from libopus after the fix (about
+  −37 dBFS whole-file). Steady noise, tone bursts and three real music streams
+  match, so this is confined to content where anti-collapse injects noise into
+  many collapsed bands; see `docs/upstream/opus-decoder-vq-mask.md`. Opus stays
+  out of the production resolve filter until the #2 candidate list lands.
 - **Verified:** the same bytes decode cleanly with `ffmpeg -i target/tmp/real.webm
   -f null -` (exit 0, full 213 s), `ffprobe` reports `codec_name=opus`,
   `sample_rate=48000`, `channels=2`; the reported duration matches the player
   response exactly (213 061 ms vs 213 061 ms). So the file is valid and the
-  fault is in the decoder, not the stream or the demuxer.
+  fault was in the decoder, not the stream or the demuxer.
 - **Rule:** a synthetic conformance fixture proves the happy path only. A codec
   backend is not done until one real file from the production source has been
   decoded end to end — different content exercises different bitstream

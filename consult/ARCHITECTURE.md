@@ -250,11 +250,16 @@ Degradation rules already honoured:
   `LICENSES/` (DECISION #1, 2026-12-04). Modifying or vendoring an MPL crate
   needs a new DECISION.
 - `opus-decoder 0.1.1`: MIT OR Apache-2.0 (MIT elected), pure Rust, no
-  libclang (DECISION #4).
+  libclang (DECISION #4). **Vendored, one local patch** (DECISION #10):
+  `vendor/opus-decoder` is the crates.io archive with only the anti-collapse
+  mask computed in `u32` (`src/celt/vq.rs`, E-011); the `=0.1.1` pin stands, and
+  release builds enable overflow checks for this crate so a wrapping shift
+  cannot pass silently.
 - LGPL: dynamic link only, with a notice (`LICENSES/`).
 - GPL/AGPL: study only, no code.
 - Current non-trivial dependencies: `innertube-rs` 0.12.0 (vendored, MIT, one
-  local patch), `sqlx`, `tokio`, `serde`, `chrono`, `thiserror`, `tracing`,
+  local patch), `opus-decoder` 0.1.1 (vendored, MIT/Apache-2.0, one local
+  patch), `sqlx`, `tokio`, `serde`, `chrono`, `thiserror`, `tracing`,
   `moka`, `reqwest`, `cpal` (Apache-2.0), `rubato` (MIT), `symphonia` 0.5.5
   (**MPL-2.0**, approved unmodified; notice in `LICENSES/NOTICE`).
 - `vendor/ffmpeg` is a local, gitignored LGPL shared build; it is not linked
@@ -291,11 +296,15 @@ Degradation rules already honoured:
 | 5 | Output is F32-only | if a device reports an I16 mix format | — |
 | 6 | No UI/FFI layer, so nothing is verified end-to-end through Compose | M7 | — |
 | 11 | Opus seek placement within one packet (measured 2 ms early); reported position exact | (a) >10 ms on a real Opus stream, (b) a feature needing sub-packet alignment, (c) a lyrics/position lag traced to seek placement | #9 |
+| 13 | `opus-decoder` 0.1.1 is vendored with one local patch (anti-collapse mask in `u32`) | an upstream release carrying the fix whose whole conformance gate passes unpatched; any further panic or real-music divergence moves Opus to hold | #10 |
 | 7 | Android untestable (no SDK on the build machine) | M8 | E-002 |
 
 Risk: the whole streaming path depends on `innertube-rs` internals and one
 vendored patch. An upstream bump must re-apply `.http1_only()` (E-005) or the
-session bootstrap fails with HTTP/2 resets.
+session bootstrap fails with HTTP/2 resets. The Opus path depends on a second
+vendored patch (E-011); a crate bump must re-check `PATCHES.md`, because the
+`=0.1.1` pin only protects against a silent change, not against re-applying the
+fix by hand.
 
 ---
 

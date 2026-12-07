@@ -10,6 +10,24 @@
 //!        -c:a libopus -b:a 12k -ar 48000 -ac 2 core/tests/fixtures/opus_100s.webm
 //! ```
 //!
+//! A second fixture is transient-rich on purpose. The sine never reaches a band
+//! with more than eight short blocks, which is where the vendored collapse-mask
+//! fix lives (DECISION #10). Bursts of decaying tones do:
+//!
+//! ```bash
+//! ffmpeg -f lavfi -i "aevalsrc=0.9*sin(2*PI*440*t)*exp(-25*mod(t\,0.11))|\
+//!        0.9*sin(2*PI*554.37*t)*exp(-25*mod(t+0.04\,0.13)):s=48000:d=6" \
+//!        -ac 2 -c:a libopus -b:a 128k -frame_duration 20 -application audio \
+//!        core/tests/fixtures/opus_transient.webm
+//! ```
+//!
+//! A denser variant built from broadband noise bursts also reaches the wide
+//! mask, but its decoded audio is far from the reference (`ffmpeg` and this
+//! decoder inject different anti-collapse noise into the collapsed bands).
+//! That divergence is not the mask bug; the tone bursts isolate it, and the
+//! three real streams in the gate cover dense material. See
+//! `docs/upstream/opus-decoder-vq-mask.md`.
+//!
 //! `ffmpeg` is a development tool for the reference decode, not a build
 //! dependency: the decoder itself is pure Rust. Without it these tests print a
 //! skip line and pass, because the gate is meaningless without a reference —
@@ -46,6 +64,13 @@ fn fixture() -> PathBuf {
         .join("tests")
         .join("fixtures")
         .join("opus_100s.webm")
+}
+
+fn transient_fixture() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests")
+        .join("fixtures")
+        .join("opus_transient.webm")
 }
 
 /// Serve the fixture over HTTP with a real `Content-Range`, so `spool` sees one
@@ -297,6 +322,51 @@ fn opus_decodes_the_whole_track_and_matches_the_reference() {
 
     println!(
         "opus: {} frames vs {} reference, best offset {offset} frames, difference {dbfs:.1} dBFS",
+        frames(&decoded),
+        frames(&expected)
+    );
+}
+
+/// DECISION #10: the fixture that reaches a band with more than eight short
+/// blocks (and therefore the `u8` shift mask that panicked on real music).
+///
+/// Before the vendored fix this test panics inside the decoder
+/// (`attempt to shift left with overflow` at `src/celt/vq.rs`); after it, the
+/// bytes decode and match the `ffmpeg` reference within the same bounds as the
+/// long fixture.
+#[test]
+fn transient_fixture_reaches_the_wide_collapse_mask_and_matches_the_reference() {
+    if skip_without_ffmpeg() {
+        return;
+    }
+
+    let path = transient_fixture();
+    let url = serve(std::fs::read(&path).expect("transient fixture"));
+    let mut stream = open(&url);
+
+    assert_eq!(stream.sample_rate, 48_000);
+    assert_eq!(stream.channels, 2);
+
+    let decoded = drain(&mut stream);
+    let expected = ffmpeg(&["-i".to_owned(), path.to_string_lossy().into_owned()])
+        .expect("reference decode");
+
+    let difference = frames(&decoded).abs_diff(frames(&expected));
+    assert!(
+        difference <= 960,
+        "sample count differs by {difference} frames ({} vs {})",
+        frames(&decoded),
+        frames(&expected)
+    );
+
+    let (offset, dbfs) = align(&decoded, &expected, 4);
+    assert!(
+        dbfs <= -60.0,
+        "decoded audio differs from the reference by {dbfs:.1} dBFS at the best offset ({offset})"
+    );
+
+    println!(
+        "opus transient: {} frames vs {} reference, best offset {offset} frames, difference {dbfs:.1} dBFS",
         frames(&decoded),
         frames(&expected)
     );

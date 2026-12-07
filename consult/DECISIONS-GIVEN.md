@@ -394,3 +394,57 @@ implementation report.
 
 The one case the rule cannot cover: `Seek` was previously dropped during
 `Loading`; that gap is what this decision closes.
+
+---
+
+## #10 — A real YouTube Opus stream panics `opus-decoder` 0.1.1
+
+Ruling (2026-12-06, Two-Way Door): option 1 — vendor `opus-decoder` 0.1.1 and
+change only the collapse-mask computation in `src/celt/vq.rs`, computing it in
+`u32` and storing it in a byte as libopus does. The `=0.1.1` pin stands. The
+bulk of the issue text is the gate list; anything not measured on real music
+would not count.
+
+Acceptance criteria and measurements:
+
+1. `vendor/opus-decoder` is the crates.io 0.1.1 archive (SHA-256
+   `15ae32c275dabb0cd2c863460bf349e9abc3568ba2abf0f9eb7b7d2edeeed07e`); a
+   recursive diff shows one file and three lines in `src/celt/vq.rs`. ✅
+2. `[patch.crates-io]` points at it, the pin is unchanged, and `PATCHES.md`
+   states the change. ✅
+3. A committed transient-rich fixture fails before and passes after. ✅ The
+   6 s tone-burst fixture (152 KB) panics on the unpatched crate at
+   `vq.rs:118` (`attempt to shift left with overflow`) and matches `ffmpeg` at
+   −94.6 dBFS with the patch (288 072 vs 288 000 frames). A literal broadband
+   noise-burst fixture cannot serve as a reference: ffmpeg's native Opus decoder
+   and libopus differ by −40.4 dBFS on it (anti-collapse noise is
+   implementation-defined), so the fixture uses sharp tone-burst onsets, which
+   reach the same `b = 16` parameter.
+4. Three real streams decode through `DecodedStream::open` and match `ffmpeg`:
+   - `dQw4w9WgXcQ` (213 s): 10 226 568 vs 10 226 069 frames (10.4 ms),
+     whole-file −84.9 dBFS, worst second −69.3 dBFS.
+   - `hTWKbfoikeg` (278 s, loud/percussive): 13 360 968 vs 13 360 762 frames,
+     −76.4 dBFS, worst second −53.3 dBFS.
+   - `WNcsUNKlAKw` (313 s, quiet): 15 066 888 vs 15 066 593 frames,
+     −101.0 dBFS, worst second −99.4 dBFS.
+   All are inside 20 ms / −60 dBFS whole-file / −50 dBFS worst second. ✅
+5. #4 review items are reported on #4 (first 30 s, seek to 60 s, speed,
+   container/codec). ✅
+6. A decoder panic is caught: `opus decoder fault: …`; a unit test proves it,
+   and the engine turns a decoder error into `State(Failed)` + `Failed`. ✅
+7. Release enables `overflow-checks` for `opus-decoder`;
+   `cargo test --release --test opus_conformance` passes. ✅
+8. `LICENSES/NOTICE`, `docs/API_DECISIONS.md`, `docs/ERRORS.md` E-011,
+   `consult/ARCHITECTURE.md` §9 and §11, `consult/STATE.md` and this file are
+   updated. ✅
+9. `docs/upstream/opus-decoder-vq-mask.md` is a ready-to-file upstream report;
+   nothing is filed on another repository. ✅
+10. `cargo check --all-targets`, `cargo test`, `cargo clippy --all-targets --
+    -D warnings` pass; the conformance gate runs with `INFI_REQUIRE_FFMPEG=1`. ✅
+
+Debt: the patched copy travels with the repo. Trigger: an upstream release with
+the fix whose full gate passes unpatched; or any further decoder fault or
+real-music divergence, which moves Opus to a hold through a new DECISION.
+
+Commit: the DECISION #10 implementation commit on `main` (report on issue #10).
+Status: implemented.

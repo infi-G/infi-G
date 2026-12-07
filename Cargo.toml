@@ -43,8 +43,16 @@ tracing = "0.1"
 # Vendor source: innertube-rs 0.12.0 (MIT). See docs/ERRORS.md E-005.
 [patch.crates-io]
 innertube-rs = { path = "vendor/innertube-rs" }
+# One-line fix for a panic on real music: the collapse mask is built in u32
+# (DECISION #10). Remove with the vendor directory once upstream fixes 0.1.1.
+opus-decoder = { path = "vendor/opus-decoder" }
 
 [profile.release]
 lto = "thin"
 codegen-units = 1
 strip = "debuginfo"
+
+# A wrap where a debug build panics must not pass silently: the Opus decoder
+# runs its release conformance gate with overflow checks on (DECISION #10).
+[profile.release.package.opus-decoder]
+overflow-checks = true
