@@ -33,6 +33,26 @@ Related docs:
 
 ---
 
+## 2026-12-07 — Session 16: Opus speed measured, M1.5 closed (#4, #8, #10, #11)
+
+Four commits, one per review item: `9dfa907` (§10 records the measured Opus
+speed), `2dfd9a4` (the flaky test's root cause), `db44d23` (debt: seek past the
+downloaded edge), `e05891a` (M2 search trail and ARCHITECTURE status).
+
+**The headline: Opus is not usable at 10x.** Decode-only, release, three real
+136 kbit/s streams: 1.84-1.97x in 30 s bursts, 0.53x on a sustained whole 213 s
+file, 0.64-1.00x end-to-end in the engine (0-9.9 s of a 28 s playback delivered
+no audio). Overflow checks cost nothing. Consultation **#12** asks whether to
+hold Opus; the recommendation is to hold and ship the #2 candidate list AAC-only.
+
+**The flake was the audio device, not the loader.** Instrumented runs put the
+loader at 18-48 ms and `AudioOutput::open` at 0.75 s idle / 8-10 s under the
+parallel suite, which is what overflowed the test's 10 s budget. A `#[cfg(test)]`
+lock serialises device opens: 197/200 before, 200/200 after, and the lib suite
+halved its runtime to 12 s.
+
+Closed #8, #10 and #11 as completed; #4 stays open on #12's ruling.
+
 ## 2026-12-07 — Session 15: Opus on real streams fixed (#10)
 
 - `1e64015` vendors `opus-decoder` 0.1.1 with one 3-line change in

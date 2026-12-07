@@ -169,7 +169,12 @@ Examples: `resolve` (URL only), `play` (live playback + optional seek), `probe`
    drop~~ — **repaid**: `decoder::sweep_orphan_spools` runs at engine start and
    deletes spool-shaped files older than 24 h (the M1.5 threshold), so a live
    instance's fresh spool is never touched.
-3a. Format chain narrowed to MP4/AAC, approved temporary on 2026-12-04.
+3a. **Opus cannot meet the decode budget**: measured 2026-12-07 at 1.84-1.97x
+   (30 s bursts), 0.53x (sustained whole file) and 0.64-1.00x end-to-end, against
+   the 10x criterion. Consultation **#12** asks whether to hold Opus; the
+   recommendation is to keep it in the tree but never offer it in the candidate
+   list, shipping #2 AAC-only. This supersedes the "0.90-1.10x" note below.
+3a-old. Format chain narrowed to MP4/AAC, approved temporary on 2026-12-04.
    The Opus decoder half is **done** (DECISION #4) and real streams decode
    (DECISION #10), carried as a second vendored patch; the candidate list that
    offers Opus second is still owed **before M4**. New risks from #10: release
