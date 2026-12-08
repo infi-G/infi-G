@@ -69,7 +69,7 @@ Answered (ruling recorded in `DECISIONS-GIVEN.md`):
 | #1 | MPL-2.0 approved for unmodified dependencies; allow-list amended |
 | #2 | MP4/AAC narrowing approved as temporary, repay before M4 |
 | #3 | Spool-then-play approved for M1; progressive spooling is M1.5 |
-| #4 | Pure-Rust Opus via `opus-decoder` 0.1.1; no FFmpeg, no libclang |
+| #4 | Pure-Rust Opus via `rusty-opus` 1.2.1 (DECISION #12, replacing the vendored `opus-decoder`); no FFmpeg, no libclang |
 | #5 | `consult/` holds the only authoritative architecture and project docs |
 | #6 | Refresher is mandatory and returns only a URL; the engine owns resume |
 | #7 | An exhausted chain is Transient unless every client lacked AAC; classified from all failures |

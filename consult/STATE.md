@@ -51,12 +51,12 @@ Examples: `resolve` (URL only), `play` (live playback + optional seek), `probe`
 
 ## Verified this session (numbers, not adjectives)
 
-- `cargo check --all-targets` clean; `cargo test` **125/125** (119 lib, 1 loader
-  cancellation, 4 Opus conformance, 1 Opus throughput); `cargo clippy
-  --all-targets -- -D warnings` clean. The Opus gate is run as
+- `cargo check --all-targets` clean; `cargo test` **126/126** (119 lib, 1 loader
+  cancellation, 4 Opus conformance, 1 Opus throughput, 1 Opus mutation);
+  `cargo clippy --all-targets -- -D warnings` clean. The Opus gate is run as
   `INFI_REQUIRE_FFMPEG=1 cargo test -p infi-g-core --test opus_conformance`
-  and in release (`cargo test --release --test opus_conformance`), because the
-  vendored decoder has overflow checks on in release (DECISION #10).
+  and in release, because `rusty-opus` runs with overflow checks on in release
+  (DECISION #10, #12).
 - Search chain (M2): `SearchService` answers from the local FTS index when the
   network fails (`local: true`), keeps the network error when the library has
   no match, serves a cached prefix while offline, and never calls the network
@@ -79,9 +79,10 @@ Examples: `resolve` (URL only), `play` (live playback + optional seek), `probe`
 - Live playback: `loaded: 213.1 s at 48000 Hz, 2 ch`; position 1.0 → 10.0 s over
   ~11 s wall clock.
 - Live seek: `seek -> 90.0 s` lands exactly, playback continues in time.
-- Decode throughput: the 100 s 12 kbit/s fixture stays above the 10× throughput
-  test; a real 136 kbit/s stream decodes at **0.90-1.10× realtime** in release
-  (194-237 s for 213 s) — see the risk below. Seek 0 ms (local spool).
+- Decode throughput: the 100 s 12 kbit/s fixture measures **53.4× realtime** in
+  debug and **893.0×** in release. Through the production wrapper, the three
+  real streams sustain **262.9× / 208.3× / 175.1×** (release, full decode) —
+  see DECISION #12. Seek 0 ms (local spool).
 - Output clock 1.00–1.01× realtime; resampler unit test: 400 ms of 44.1 kHz →
   ~19 200 frames at 48 kHz.
 - Refresher adapter: a still-valid dead cache row is replaced by exactly one
@@ -92,14 +93,15 @@ Examples: `resolve` (URL only), `play` (live playback + optional seek), `probe`
   (`the_production_deadline_is_twenty_seconds_and_the_probe_uses_it`).
 - The engine still answers Stop after a refresh failure
   (`the_engine_still_answers_stop_after_a_refresh_timeout`).
-- Opus (DECISION #4): full 100 s fixture decodes to 4,800,024 frames against
-  4,800,000 from ffmpeg (`-67.4 dBFS` at a 2-frame offset); seek to 90 s lands
-  2 ms early with the first 80 ms matching the continuous decode at
-  `-73.2 dBFS`; throughput **14.3× realtime** in a debug build. Real itag 251
-  streams (DECISION #10): `dQw4w9WgXcQ` whole-file -84.9 dBFS / worst second
-  -69.3; `hTWKbfoikeg` -76.4 / -53.3; `WNcsUNKlAKw` -101.0 / -99.4, all inside
-  20 ms sample-count error. The new transient fixture panics on the unpatched
-  crate and matches at -94.6 dBFS with the vendored fix.
+- Opus (DECISION #4, #12): full 100 s fixture decodes to 4,800,024 frames
+  against 4,800,000 from ffmpeg (`-67.4 dBFS` at a 2-frame offset); seek to 90 s
+  lands 2 ms early with the first 80 ms matching the continuous decode at
+  `-71.4 dBFS`; throughput **53.4×** debug / **893.0×** release. Real itag 251
+  streams, through the production wrapper: `dQw4w9WgXcQ` whole-file -89.1 dBFS
+  / worst second -77.7; `hTWKbfoikeg` -83.6 / -66.6; `WNcsUNKlAKw` -123.8 /
+  -104.5, all inside 20 ms sample-count error. Seek at 60 s/120 s with the
+  320 ms pre-roll: first 80 ms at -116.4/-121.3, -107.5/-113.2, -149.8/-132.7
+  dBFS. The transient fixture matches at -95.9 dBFS.
 - `Play` sent while a load is still running is remembered and applied when the
   loader hands the stream over (issue #11): `play_before_the_load_finishes_starts_playback`,
   and the live example reaches `playing` and advances after `load(); play()`.
@@ -119,11 +121,13 @@ Examples: `resolve` (URL only), `play` (live playback + optional seek), `probe`
   refresher (DECISION #6) and resumes at the next unwritten byte. A real URL
   expiry cannot be forced on demand, so the live path is **unverified**;
   synthetic 403/410 paths are covered by tests.
-- Opus real streams now decode (DECISION #10, E-011): the panic is fixed by the
-  vendored `u32` mask, and the panic guard turns any future fault into
+- Opus real streams decode through `rusty-opus` (DECISION #12): the vendored
+  patch is retired, and the panic guard still turns a decoder fault into
   `opus decoder fault: …` / `Failed` instead of a crash. What is **not** proven:
-  (a) playback headroom — release decode of real music measures 0.90-1.10×
-  realtime, so a slower machine would stutter; (b) dense broadband transient
+  (a) memory safety on hostile packets beyond the mutation gates — 100,000
+  mutated packets per stream in debug and release came back with 0 panics,
+  no packet over 5,760 samples per channel, and none over 50 ms in the clean
+  passes, but that is sampling, not proof; (b) dense broadband transient
   content (noise bursts at 64-128 kbit/s) does not track ffmpeg's native
   decoder (-37 to -41 dBFS), because anti-collapse noise is
   implementation-defined (ffmpeg-native vs libopus themselves differ by
@@ -139,7 +143,8 @@ Examples: `resolve` (URL only), `play` (live playback + optional seek), `probe`
 4. Decode: **symphonia** (pure Rust) now; FFmpeg LGPL shared build vendored in
    gitignored `vendor/ffmpeg` for a later backend. MPL-2.0 is allow-listed for
    unmodified symphonia only, with `LICENSES/MPL-2.0.txt` and `LICENSES/NOTICE`
-   (DECISION #1); Opus will come from the pure-Rust `opus-decoder` crate.
+   (DECISION #1); Opus comes from the pure-Rust `rusty-opus` crate
+   (DECISION #12).
 5. Output: **cpal 0.15** (WASAPI shared mode), resampling done in-house.
 6. Stream input: **spool to temp file, decode from disk** (demuxer needs the
    index; network seeks were ~200 ms each).
@@ -169,19 +174,17 @@ Examples: `resolve` (URL only), `play` (live playback + optional seek), `probe`
    drop~~ — **repaid**: `decoder::sweep_orphan_spools` runs at engine start and
    deletes spool-shaped files older than 24 h (the M1.5 threshold), so a live
    instance's fresh spool is never touched.
-3a. **Opus cannot meet the decode budget**: measured 2026-12-07 at 1.84-1.97x
-   (30 s bursts), 0.53x (sustained whole file) and 0.64-1.00x end-to-end, against
-   the 10x criterion. Consultation **#12** asks whether to hold Opus; the
-   recommendation is to keep it in the tree but never offer it in the candidate
-   list, shipping #2 AAC-only. This supersedes the "0.90-1.10x" note below.
+3a. ~~Opus cannot meet the decode budget~~ — **repaid** by DECISION #12:
+   swapped to `rusty-opus` 1.2.1, measured 2026-12-08 at 1.84-1.97x
+   (30 s bursts), 0.53x (sustained) and 0.64-1.00x (end-to-end) before the
+   swap; after it, 262.9x / 208.3x / 175.1x sustained on the three real
+   streams, against the 10x criterion.
 3a-old. Format chain narrowed to MP4/AAC, approved temporary on 2026-12-04.
-   The Opus decoder half is **done** (DECISION #4) and real streams decode
-   (DECISION #10), carried as a second vendored patch; the candidate list that
-   offers Opus second is still owed **before M4**. New risks from #10: release
-   decode of real 136 kbit/s music measures 0.90-1.10× realtime, and dense
-   broadband transients do not match ffmpeg's native decoder (anti-collapse
-   noise is implementation-defined). Repayment: profile/optimise or move Opus
-   to a hold before the #2 list ships it.
+   The Opus decoder half is **done** (DECISION #4, #12) and real streams decode;
+   the candidate list that offers Opus second is still owed **before M4**. New
+   risk from #10: dense broadband transients do not match ffmpeg's native
+   decoder (anti-collapse noise is implementation-defined). Repayment: the #2
+   candidate list.
 3b. ~~No re-resolve on a 403 during playback~~ — **repaid** (DECISION #6):
    `StreamRefresher` is mandatory on `Player::start`, 403/410 only, at most two
    refreshes. Not yet exercised against a real expiry (see above).
@@ -200,6 +203,13 @@ Examples: `resolve` (URL only), `play` (live playback + optional seek), `probe`
    (a) a measured placement error above 10 ms on a real YouTube Opus stream;
    (b) a feature needing sub-packet seek alignment; (c) a lyrics or position
    lag traced to seek placement (DECISION #9).
+3f. `rusty-opus` is a single-maintainer crate with 113 `unsafe` blocks and 74
+   `unsafe fn` in 42,412 lines, and it decodes bytes from the network. Opus is
+   only reached for tracks that have **no AAC format**; the exposure rule and
+   the exact pin live in `docs/API_DECISIONS.md`. Repayment triggers, any one:
+   a published memory-safety advisory; no upstream release for 12 months; an
+   unexplained crash or caught decoder fault in the field; or the owner asks
+   for process isolation (DECISION #12).
 4. ~~`ARCHITECTURE.md` does not exist~~ — **repaid**: `consult/ARCHITECTURE.md`
    and `consult/PROJECT.md` are the only authoritative copies (DECISION #5).
 5. Output is F32-only; devices that expose I16 mix formats are rejected with a

@@ -42,7 +42,7 @@ checked against this list **in the same commit** that adds it.
 | `tracing` | MIT | structured logging for libraries |
 | `innertube-rs` 0.12.0 (**vendored**, `vendor/innertube-rs`) | MIT | spec pin; one local patch adds `.http1_only()` to its reqwest builder (E-005). License file kept in the vendor dir |
 | `symphonia` 0.5.5 (lock) | **MPL-2.0**, approved unmodified | decode AAC/ALAC/FLAC/MP3/Vorbis/PCM from MP4, ADTS, Ogg, MKV, WAV. File-level copyleft: used unmodified, no code copied; notice + full text in `LICENSES/` |
-| `opus-decoder` =0.1.1 (**vendored**, `vendor/opus-decoder`) | MIT OR Apache-2.0 | pure-Rust Opus decoder for the WebM fallback (DECISION #4). Pinned; wrapped in-house. One local patch computes the anti-collapse mask in `u32` (DECISION #10, E-011); `PATCHES.md` in the vendor dir |
+| `rusty-opus` =1.2.1 | BSD-3-Clause | pure-Rust Opus decoder for the WebM fallback (DECISION #4, #12). Pinned exactly; wrapped in-house; no dependencies and no build script. Licence text in `LICENSES/BSD-3-Clause.txt`, upstream notices in `LICENSES/rusty-opus-NOTICE.txt`. Risk and removal triggers below |
 | `cpal` 0.15.3 | Apache-2.0 | output stream; WASAPI on Windows without hand-written COM |
 | `rubato` 0.15 | MIT | sample-rate conversion to the device mix rate (E-008) |
 
@@ -96,6 +96,31 @@ stays only until the format chain returns a candidate list (AAC first, Opus
 second) and an Opus decoder exists — both due before M4 starts. The debt row in
 `consult/STATE.md` carries that trigger.
 
+## Opus decoder risk note (DECISION #12, 2026-12-08)
+
+`rusty-opus` 1.2.1 replaced the vendored `opus-decoder` 0.1.1, so no local
+patch is carried and `vendor/opus-decoder` is gone.
+
+- **Licence:** BSD-3-Clause. `LICENSES/BSD-3-Clause.txt` is the crate licence;
+  `LICENSES/rusty-opus-NOTICE.txt` carries the derived-code attributions and
+  the Opus patent pointers that upstream requires.
+- **Memory safety:** 113 `unsafe` blocks and 74 `unsafe fn` in 42,412 lines.
+  This decoder consumes network bytes, so the surface is real even though the
+  wrapper catches panics.
+- **Maintenance:** effectively a single-author crate. There is no second
+  implementation or organisation behind it to inherit fixes.
+- **Exposure rule:** Opus is only reached for tracks that have **no AAC
+  format**. The resolve filter still asks for MP4/AAC first; the candidate list
+  (AAC first, Opus second) is B1.2 and has its own decision. Opus is never
+  offered before AAC.
+- **Removal triggers**, any one of: a published memory-safety advisory; no
+  upstream release for 12 months; an unexplained crash or caught decoder fault
+  in the field; or the owner asking for process isolation. Removal means going
+  back to the FFmpeg fallback or a new decoder decision, not relaxing the
+  tests.
+- **Pin:** `=1.2.1`. A version bump is a reviewed change with the conformance,
+  seek and hardening gates rerun, never a `cargo update` side effect.
+
 ## Licence audit (2026-12-04)
 
 - **Method:** licences declared on crates.io, read per crate/version, for the
@@ -112,43 +137,40 @@ second) and an Opus decoder exists — both due before M4 starts. The debt row i
   resolved at **0.5.5** by `Cargo.lock`, all used unmodified. `LICENSES/NOTICE`
   lists each with its source URL.
 - No `symphonia*` crate is vendored and none appears in a `[patch]` section;
-  the only patched crates are `innertube-rs` and `opus-decoder`.
+  the only patched crate is `innertube-rs`.
 
-## Opus decoder (issue #4, DECISION #4)
+## Opus decoder (issue #4, DECISION #4; swapped by #12)
 
-`opus-decoder = "=0.1.1"` (workspace and `core`), pinned exactly so a patch
-bump is a reviewed change rather than a silent `cargo update`.
+`rusty-opus = "=1.2.1"` (workspace and `core`), pinned exactly so a version
+bump is a reviewed change rather than a silent `cargo update`. The old
+`opus-decoder 0.1.1` vendored copy and its `[patch.crates-io]` entry are gone.
 
-- **Licence:** `MIT OR Apache-2.0`, both already allow-listed; the MIT option is
-  elected. Its only dependency is `thiserror` (MIT OR Apache-2.0), already in
-  the tree.
-- **No native toolchain:** pure Rust, `#![forbid(unsafe_code)]`, no FFmpeg, no
-  LLVM/libclang, no cmake. Nothing in the build changed.
+- **Licence:** `BSD-3-Clause`, already allow-listed. `LICENSES/BSD-3-Clause.txt`
+  holds the text; `LICENSES/rusty-opus-NOTICE.txt` holds the derived-code
+  attributions and patent pointers upstream requires. No dependencies, no build
+  script, no native toolchain.
 - **Role:** decode Opus packets that symphonia's Matroska demuxer hands over.
   Symphonia stays the demuxer and the AAC/FLAC/MP3 decoder; the wrapper lives in
   `core/src/playback/opus.rs` and returns interleaved `f32`.
 - **Conformance:** `core/tests/opus_conformance.rs` (committed 100 s fixture,
   180 KB, generated with the `ffmpeg` CLI, plus a 6 s transient-rich tone-burst
-  fixture, 152 KB, that reaches a short-block count above 8) plus
-  `core/tests/opus_throughput.rs`. `ffmpeg` is a development tool for the
-  reference decode, never a build dependency. The gate run sets
-  `INFI_REQUIRE_FFMPEG=1`, which turns a missing `ffmpeg` into a failure instead
-  of a silent skip.
-- **Vendored patch (DECISION #10, E-011):** `vendor/opus-decoder` is the
-  crates.io 0.1.1 archive (SHA-256
-  `15ae32c275dabb0cd2c863460bf349e9abc3568ba2abf0f9eb7b7d2edeeed07e`) with one
-  change in `src/celt/vq.rs`: `extract_collapse_mask` computes the mask in
-  `u32` and stores the low byte, as libopus does with `unsigned` /
-  `unsigned char`. `[patch.crates-io]` points at it; the `=0.1.1` pin is
-  unchanged. Release builds enable `overflow-checks` for this crate, so a
-  wrapping shift cannot pass silently again. `vendor/opus-decoder/PATCHES.md`
-  states the change; `docs/upstream/opus-decoder-vq-mask.md` is the ready-to-file
-  upstream report (the owner decides whether to file it).
-  **Removal trigger:** delete `vendor/opus-decoder` and the `[patch]` entry once
-  an upstream release contains the fix and the whole conformance gate
-  (including the transient fixture) passes unpatched. Any further decoder panic,
-  or a real-music divergence that breaks the gate, moves Opus to a hold through
-  a new DECISION (and owner sign-off to extend the #2 narrowing).
+  fixture, 152 KB, that reaches a short-block count above 8),
+  `core/tests/opus_throughput.rs`, and `core/tests/opus_mutation.rs` (the small
+  deterministic hardening guard, fixed seed, 2,000 packets). `ffmpeg` is a
+  development tool for the reference decode, never a build dependency. The gate
+  run sets `INFI_REQUIRE_FFMPEG=1`, which turns a missing `ffmpeg` into a
+  failure instead of a silent skip.
+- **Seek pre-roll:** `OPUS_PREROLL_MS = 320`. RFC 7845 §4.6 asks for at least
+  80 ms; the #12 measurements showed 80 ms leaves the first 80 ms after a seek
+  at -44.9/-36.0/-76.4 dBFS, while 320 ms reaches -116.4/-107.5/-149.8 dBFS on
+  the three real streams.
+- **Vendored patch retired (DECISION #10, E-011):** there is nothing to patch.
+  The release profile still enables `overflow-checks` for this crate
+  (`.release.package.rusty-opus`), so a wrapping shift cannot pass silently.
+  `vendor/opus-decoder/PATCHES.md` is removed with the directory; the upstream
+  report stays in `docs/upstream/opus-decoder-vq-mask.md` for the historical
+  record only.
+- **Removal triggers:** see the risk note above.
 - **Reference limits:** anti-collapse fills collapsed bands with
   implementation-defined noise. On dense broadband transient content, ffmpeg's
   native Opus decoder and libopus themselves differ by −40.4 dBFS, so a

@@ -226,7 +226,9 @@ decoder and the output queue; same-rate tracks bypass it entirely.
 ## E-011 — A real YouTube Opus stream panics the decoder in a debug build
 
 - **Status:** fixed (2026-12-07, DECISION #10) — vendored `opus-decoder` 0.1.1,
-  `src/celt/vq.rs` only; panic guard added
+  `src/celt/vq.rs` only; panic guard added. **The vendored fix is retired
+  (2026-12-08, DECISION #12):** that crate is no longer used, so the patch and
+  `vendor/opus-decoder` are gone; this entry stays as the historical record.
 - **Area:** rust / network
 - **Symptom:** the first real itag 251 stream (audio/webm, Opus, 213 s,
   3 433 755 bytes) spools and opens correctly, then every decode run dies at
@@ -261,6 +263,11 @@ decoder and the output queue; same-rate tracks bypass it entirely.
   152 KB) panics with the unpatched crate at `vq.rs:118` and matches `ffmpeg` at
   −94.6 dBFS with the patch; the full conformance suite passes with
   `INFI_REQUIRE_FFMPEG=1`.
+- **Retired by #12:** `rusty-opus` 1.2.1 replaced this vendored crate on
+  2026-12-08. There is no local patch to carry, `vendor/opus-decoder` and its
+  `[patch.crates-io]` entry are removed, and the conformance suite plus the
+  three real streams pass unpatched. The panic guard in
+  `core/src/playback/opus.rs` stays.
 - **Known divergence:** dense broadband transient content (noise bursts and
   clicks at 64 kbit/s) still differs from libopus after the fix (about
   −37 dBFS whole-file). Steady noise, tone bursts and three real music streams

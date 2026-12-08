@@ -11,8 +11,9 @@
 //! ```
 //!
 //! A second fixture is transient-rich on purpose. The sine never reaches a band
-//! with more than eight short blocks, which is where the vendored collapse-mask
-//! fix lives (DECISION #10). Bursts of decaying tones do:
+//! with more than eight short blocks, which is where the old vendored
+//! collapse-mask panic lived (DECISION #10, retired with #12). Bursts of
+//! decaying tones do:
 //!
 //! ```bash
 //! ffmpeg -f lavfi -i "aevalsrc=0.9*sin(2*PI*440*t)*exp(-25*mod(t\,0.11))|\
@@ -25,8 +26,9 @@
 //! mask, but its decoded audio is far from the reference (`ffmpeg` and this
 //! decoder inject different anti-collapse noise into the collapsed bands).
 //! That divergence is not the mask bug; the tone bursts isolate it, and the
-//! three real streams in the gate cover dense material. See
-//! `docs/upstream/opus-decoder-vq-mask.md`.
+//! three real streams in the gate cover dense material. The upstream report
+//! `docs/upstream/opus-decoder-vq-mask.md` is kept as history: the crate that
+//! needed the patch is no longer used (#12).
 //!
 //! `ffmpeg` is a development tool for the reference decode, not a build
 //! dependency: the decoder itself is pure Rust. Without it these tests print a

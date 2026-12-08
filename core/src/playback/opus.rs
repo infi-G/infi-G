@@ -1,23 +1,29 @@
 //! Pure-Rust Opus decoding for `audio/webm` streams.
 //!
-//! Spec: `1 Streaming Playback` → format fallback; DECISION #4.
+//! Spec: `1 Streaming Playback` → format fallback; DECISION #4, #12.
 //!
 //! YouTube serves its best audio as Opus in WebM. Symphonia demuxes Matroska
 //! and hands each packet over, but it has no Opus codec, so the packets are
-//! decoded by `opus-decoder` (pure Rust, no FFmpeg, no libclang).
+//! decoded by `rusty-opus` (pure Rust, no FFmpeg, no libclang).
 //!
 //! Two facts from RFC 7845 shape this wrapper:
 //!
 //! 1. Opus always decodes at **48 kHz**, whatever the container or the
 //!    original input rate says.
 //! 2. The first samples of the stream are encoder preroll, and a seek needs
-//!    80 ms of decoder preroll before the target. The preroll is discarded and
-//!    the exact trim to the target is applied from the packet timestamps, so
-//!    the engine's position stays honest to the sample.
+//!    decoder preroll before the target. The preroll is discarded and the exact
+//!    trim to the target is applied from the packet timestamps, so the engine's
+//!    position stays honest to the sample.
+//!
+//! The seek pre-roll is 320 ms, not the 80 ms minimum from RFC 7845 §4.6: the
+//! #12 evaluation measured that an 80 ms pre-roll leaves the first 80 ms after
+//! a seek at -44.9/-36.0/-76.4 dBFS against the continuous decode, while 320 ms
+//! reaches -116.4/-107.5/-149.8 dBFS on the three real streams. The longer
+//! pre-roll costs about 2 ms of decode time at `rusty-opus` speed.
 
 use std::panic::{catch_unwind, AssertUnwindSafe};
 
-use opus_decoder::OpusDecoder;
+use rusty_opus::OpusDecoder;
 
 use crate::error::{AppError, ErrorSource};
 
@@ -25,12 +31,19 @@ use crate::error::{AppError, ErrorSource};
 pub const OPUS_SAMPLE_RATE: u32 = 48_000;
 
 /// How far before the target a seek starts, so the decoder has state before
-/// the first audible sample (RFC 7845 §4.6 asks for 80 ms).
-pub const OPUS_PREROLL_MS: u64 = 80;
+/// the first audible sample. RFC 7845 §4.6 asks for at least 80 ms; the #12
+/// measurements on three real streams need 320 ms to meet the -60 dBFS gate
+/// (DECISION #12).
+pub const OPUS_PREROLL_MS: u64 = 320;
 
-/// The longest preroll the timestamp trim trusts. Beyond this the container's
+/// The longest preroll the timestamp trim trusts: the 320 ms seek pre-roll
+/// plus 100 ms of cluster slack, at 48 kHz. Beyond this the container's
 /// timestamp is not describing the packet we just read, so no trim is applied.
-pub const MAX_TIMESTAMP_TRIM_FRAMES: u64 = 12_000;
+pub const MAX_TIMESTAMP_TRIM_FRAMES: u64 = OPUS_PREROLL_MS * 48 + 4_800;
+
+/// The most samples per channel one Opus packet can produce: 120 ms at 48 kHz
+/// (RFC 6716 §3.1). The output buffer is sized once from this.
+const MAX_PACKET_FRAMES: usize = 5_760;
 
 /// The `OpusHead` fields this wrapper needs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -87,7 +100,7 @@ pub struct OpusAudio {
 impl OpusAudio {
     pub fn new(head: OpusHead) -> Result<Self, AppError> {
         let channels = head.channels.max(1);
-        let decoder = OpusDecoder::new(OPUS_SAMPLE_RATE, channels as usize)
+        let decoder = OpusDecoder::new(OPUS_SAMPLE_RATE as i32, channels as usize)
             .map_err(|error| permanent(format!("cannot start the Opus decoder: {error}")))?;
 
         Ok(Self {
@@ -114,17 +127,29 @@ impl OpusAudio {
     /// Decode one Opus packet into interleaved `f32`, dropping any preroll that
     /// is still owed.
     pub fn decode(&mut self, packet: &[u8]) -> Result<Vec<f32>, AppError> {
-        let capacity = self.decoder.max_frame_size_per_channel() * self.channels as usize;
-        self.buffer.resize(capacity, 0.0);
+        // `rusty-opus` wants the packet's own frame count, not a capacity, so
+        // the TOC is read here exactly as libopus does (RFC 6716 §3.1).
+        let frames_per_channel = packet_frames(packet)
+            .ok_or_else(|| permanent("cannot decode the Opus packet: invalid TOC".to_owned()))?;
 
-        // The crate has already panicked on one real stream (DECISION #10), so a
-        // fault must surface as `Failed`, never as a crash in the audio thread.
+        if frames_per_channel > MAX_PACKET_FRAMES {
+            return Err(permanent(format!(
+                "cannot decode the Opus packet: {frames_per_channel} samples per channel exceeds the 120 ms Opus maximum"
+            )));
+        }
+
+        let interleaved = frames_per_channel * self.channels as usize;
+        self.buffer.resize(interleaved, 0.0);
+
+        // A decoder fault must surface as `Failed`, never as a crash in the
+        // audio thread (the guard added for DECISION #10 stays in force).
         let decoded = catch_unwind(AssertUnwindSafe(|| {
             if self.panic_next {
                 self.panic_next = false;
                 panic!("test seam: opus decoder panic");
             }
-            self.decoder.decode_float(packet, &mut self.buffer, false)
+            self.decoder
+                .decode(packet, frames_per_channel, &mut self.buffer)
         }));
 
         let frames = match decoded {
@@ -149,7 +174,12 @@ impl OpusAudio {
     /// Forget the decoder state. The caller seeks *before* the target and then
     /// trims to it, so no fixed skip is queued here.
     pub fn reset_after_seek(&mut self) {
-        self.decoder.reset();
+        // `rusty-opus` has no public reset. Rebuilding is equivalent: the
+        // constructor only fails on a rate or channel count this wrapper has
+        // already validated (48 kHz, 1 or 2 channels).
+        if let Ok(decoder) = OpusDecoder::new(OPUS_SAMPLE_RATE as i32, self.channels as usize) {
+            self.decoder = decoder;
+        }
         self.skip_frames = 0;
     }
 
@@ -177,6 +207,39 @@ impl OpusAudio {
 
         samples[drop..].to_vec()
     }
+}
+
+/// Samples per channel in one Opus packet, from the TOC byte and the frame
+/// count code (RFC 6716 §3.1). `None` for an empty or invalid packet.
+fn packet_frames(packet: &[u8]) -> Option<usize> {
+    let toc = *packet.first()?;
+    let config = toc >> 3;
+
+    let frame_samples = match config {
+        0..=3 => [480, 960, 1_920, 2_880][usize::from(config)],
+        4..=7 => [480, 960, 1_920, 2_880][usize::from(config - 4)],
+        8..=11 => [480, 960, 1_920, 2_880][usize::from(config - 8)],
+        12..=13 => [480, 960][usize::from(config - 12)],
+        14..=15 => [480, 960][usize::from(config - 14)],
+        16..=19 => [120, 240, 480, 960][usize::from(config - 16)],
+        20..=23 => [120, 240, 480, 960][usize::from(config - 20)],
+        24..=27 => [120, 240, 480, 960][usize::from(config - 24)],
+        28..=31 => [120, 240, 480, 960][usize::from(config - 28)],
+        _ => return None,
+    };
+
+    let count = match toc & 0b11 {
+        0 => 1,
+        1 | 2 => 2,
+        3 => usize::from(*packet.get(1)? & 0x3F),
+        _ => return None,
+    };
+
+    if count == 0 {
+        return None;
+    }
+
+    Some(frame_samples * count)
 }
 
 fn permanent(message: String) -> AppError {

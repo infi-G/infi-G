@@ -13,11 +13,11 @@ chrono = { version = "0.4", default-features = false, features = ["clock", "std"
 cpal = "0.15.3"
 innertube-rs = "0.12"
 moka = { version = "0.12", features = ["future"] }
-# Pinned exactly: the Opus decoder is behind a conformance gate, so a patch bump
-# must be a reviewed change, not a silent `cargo update` (DECISION #4).
-opus-decoder = "=0.1.1"
 reqwest = { version = "0.12", features = ["blocking"] }
 rubato = "0.15"
+# Pinned exactly: the Opus decoder is behind a conformance gate, so a version
+# bump must be a reviewed change, not a silent `cargo update` (DECISION #4, #12).
+rusty-opus = "=1.2.1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sqlx = { version = "0.8", features = ["runtime-tokio", "sqlite", "migrate", "macros"] }
@@ -43,16 +43,13 @@ tracing = "0.1"
 # Vendor source: innertube-rs 0.12.0 (MIT). See docs/ERRORS.md E-005.
 [patch.crates-io]
 innertube-rs = { path = "vendor/innertube-rs" }
-# One-line fix for a panic on real music: the collapse mask is built in u32
-# (DECISION #10). Remove with the vendor directory once upstream fixes 0.1.1.
-opus-decoder = { path = "vendor/opus-decoder" }
 
 [profile.release]
 lto = "thin"
 codegen-units = 1
 strip = "debuginfo"
 
-# A wrap where a debug build panics must not pass silently: the Opus decoder
-# runs its release conformance gate with overflow checks on (DECISION #10).
-[profile.release.package.opus-decoder]
+# An arithmetic wrap where a debug build panics must not pass silently: the Opus
+# decoder runs its release conformance gate with overflow checks on (#10, #12).
+[profile.release.package.rusty-opus]
 overflow-checks = true

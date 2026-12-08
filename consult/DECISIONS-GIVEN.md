@@ -468,3 +468,30 @@ UI will read, not an implementation detail.
 
 Commit: `98269ac` (M2: answer search from the local library when the network
 fails). Status: implemented.
+
+---
+
+## #12 — Swap the Opus decoder to `rusty-opus` 1.2.1 and raise the seek pre-roll
+
+Ruling (2026-12-08, owner approval, Two-Way Door): swap the vendored
+`opus-decoder` 0.1.1 for `rusty-opus` **1.2.1**, pinned exactly; remove the
+vendor directory and its `[patch.crates-io]` entry; raise the Opus seek
+pre-roll from 80 ms to **320 ms** in the wrapper. The seek gate stays literal:
+the first 80 ms after a seek must be within −60 dBFS of the continuous decode,
+and the incumbent's failure at 80 ms is not accepted as a reason to weaken it.
+`opus-rs` is not adopted (same author and outputs, so it adds no independence).
+Opus is never offered before AAC. Merge only after the hardening run passes.
+
+Reasoning recorded on #12: the evaluation measured sustained 140–423× against
+the 10× criterion, whole-file difference −84 to −124 dBFS against −60, and
+320 ms of pre-roll reaches −116/−107/−150 dBFS, a margin of at least 47 dB. The
+standing risks are `rusty-opus`'s 113 `unsafe` blocks, 74 `unsafe fn` and
+single maintainer; exposure is limited to tracks with no AAC format, and the
+removal triggers are recorded in `docs/API_DECISIONS.md` and
+`consult/ARCHITECTURE.md` debt row 15.
+
+Implemented on `main` (the #12 implementation commit; report on issue #12):
+dependency and lock file swapped, wrapper and 320 ms constant updated,
+conformance/seek/probe/hardening gates rerun in debug and release, licence and
+docs updated, and the small deterministic mutation test committed. Status:
+implemented pending the owner's review.

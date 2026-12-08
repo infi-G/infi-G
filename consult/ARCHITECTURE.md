@@ -213,7 +213,7 @@ This section is the reason this document exists. **Weakening any row requires a
 | Search (M2) | network answer → local FTS only after a failure | implemented: the network answer always wins; the local library answers only once the network search has failed, and an empty library keeps the network error instead of an empty screen (`SearchResults::local` / `SearchPage::local` mark a local answer) |
 | Format (per stream) | AAC/MP4 → Opus/WebM | **narrowed to MP4/AAC**, approved temporary on 2026-12-04; repaid by the candidate list before M4 (#2) |
 | Expired URL mid-playback | `ResolveChain::refresh` (invalidate + resolve) | **implemented and wired** (DECISION #6): a 403/410 in the spool refreshes and resumes at the next unwritten byte |
-| Decoder | symphonia → Opus wrapper → FFmpeg | symphonia for AAC/FLAC/MP3 and the demuxers; **Opus in WebM decoded by the pure-Rust `opus-decoder`** (DECISION #4, 2026-12-05); FFmpeg still not linked |
+| Decoder | symphonia → Opus wrapper → FFmpeg | symphonia for AAC/FLAC/MP3 and the demuxers; **Opus in WebM decoded by the pure-Rust `rusty-opus`** (DECISION #4, swapped in by #12, 2026-12-08); FFmpeg still not linked |
 | Lyrics (M5) | YTM → lrc.red → Unison → LRCLIB → lrcmux → plain | not implemented |
 | Metadata (M5) | Deezer → iTunes → MusicBrainz → CAA | not implemented |
 | Artwork quality | tier default → explicit override → 250 px fallback | policy in `quality`, no renderer yet |
@@ -254,18 +254,20 @@ Degradation rules already honoured:
 - MPL-2.0: unmodified dependencies only, with the full text and a notice in
   `LICENSES/` (DECISION #1, 2026-12-04). Modifying or vendoring an MPL crate
   needs a new DECISION.
-- `opus-decoder 0.1.1`: MIT OR Apache-2.0 (MIT elected), pure Rust, no
-  libclang (DECISION #4). **Vendored, one local patch** (DECISION #10):
-  `vendor/opus-decoder` is the crates.io archive with only the anti-collapse
-  mask computed in `u32` (`src/celt/vq.rs`, E-011); the `=0.1.1` pin stands, and
-  release builds enable overflow checks for this crate so a wrapping shift
-  cannot pass silently.
+- `rusty-opus 1.2.1`: BSD-3-Clause, pure Rust, no dependencies, no build
+  script (DECISION #4, #12). Pinned exactly and **not vendored**: the crate
+  comes from crates.io unmodified, and `LICENSES/BSD-3-Clause.txt` plus
+  `LICENSES/rusty-opus-NOTICE.txt` carry the licence and the upstream
+  attributions. It has 113 `unsafe` blocks and 74 `unsafe fn` in 42,412 lines
+  and a single maintainer, so Opus is only reached for tracks with no AAC
+  format; the exposure rule and removal triggers are in
+  `docs/API_DECISIONS.md`.
 - LGPL: dynamic link only, with a notice (`LICENSES/`).
 - GPL/AGPL: study only, no code.
 - Current non-trivial dependencies: `innertube-rs` 0.12.0 (vendored, MIT, one
-  local patch), `opus-decoder` 0.1.1 (vendored, MIT/Apache-2.0, one local
-  patch), `sqlx`, `tokio`, `serde`, `chrono`, `thiserror`, `tracing`,
-  `moka`, `reqwest`, `cpal` (Apache-2.0), `rubato` (MIT), `symphonia` 0.5.5
+  local patch), `rusty-opus` 1.2.1 (BSD-3-Clause, unmodified, exact pin),
+  `sqlx`, `tokio`, `serde`, `chrono`, `thiserror`, `tracing`, `moka`,
+  `reqwest`, `cpal` (Apache-2.0), `rubato` (MIT), `symphonia` 0.5.5
   (**MPL-2.0**, approved unmodified; notice in `LICENSES/NOTICE`).
 - `vendor/ffmpeg` is a local, gitignored LGPL shared build; it is not linked
   yet (issues #1, #4).
@@ -281,8 +283,8 @@ Degradation rules already honoured:
 | Progress updates | 250 ms | `playback::engine` |
 | Output buffer | 2 s | `playback::output` |
 | Engine tick | 20 ms | `playback::engine` |
-| Decode budget | must exceed 1× realtime; the #4 criterion is **at least 10×**. AAC: 81×. **Opus: fails** — measured 2026-12-07 on three real 136 kbit/s streams | #4 criterion; `core/tests/opus_throughput.rs` covers only the 100 s 12 kbit/s fixture |
-| Opus decode, measured (2026-12-07) | decode-only, release, 30 s slices, 3 runs each, per 20 ms packet: `dQw4w9WgXcQ` **1.96×** best (1.87–1.96), `hTWKbfoikeg` **1.97×** (1.81–1.97), `WNcsUNKlAKw` **1.84×** (1.22–1.84); per-packet 10.2–11.4 ms average, p99 15–55 ms. Whole 213 s stream: **0.53×** (398.3 s wall) in one sustained run. End-to-end engine playback: **0.64–1.00×** with 0.0–9.9 s of wall time delivering no audio per 28 s. Overflow checks for the crate cost nothing measurable (1.28–1.43× without them) | temp probe, removed; numbers in the #4 report |
+| Decode budget | must exceed 1× realtime; the #4 criterion is **at least 10×**. AAC: 81×. **Opus: passes** — 262.9× / 208.3× / 175.1× sustained on the three real streams through the production wrapper, and 893.0× release / 53.4× debug on the 100 s fixture (2026-12-08, DECISION #12) | #4 criterion; `core/tests/opus_throughput.rs` covers only the fixture |
+| Opus decode, measured (2026-12-08) | decode-only, release, production wrapper, full streams: `dQw4w9WgXcQ` **262.9×**, `hTWKbfoikeg` **208.3×**, `WNcsUNKlAKw` **175.1×**. Whole-file difference against ffmpeg: **-89.1 / -83.6 / -123.8 dBFS**; worst 1 s: **-77.7 / -66.6 / -104.5**; frame-count error 10.4 / 4.3 / 6.2 ms. Seek at 60 s / 120 s with the 320 ms pre-roll, first 80 ms: **-116.4 / -121.3**, **-107.5 / -113.2**, **-149.8 / -132.7 dBFS** | temp probe, removed; numbers in the #12 report |
 | Seek | local, measured 0 ms | `docs/ERRORS.md` E-009 |
 
 ---
@@ -303,7 +305,8 @@ Degradation rules already honoured:
 | 6 | No UI/FFI layer, so nothing is verified end-to-end through Compose | M7 | — |
 | 11 | Opus seek placement within one packet (measured 2 ms early); reported position exact | (a) >10 ms on a real Opus stream, (b) a feature needing sub-packet alignment, (c) a lyrics/position lag traced to seek placement | #9 |
 | 14 | A seek past the downloaded edge waits for the sequential download (7.28 s to 90 s of a 213 s track, live); the target is remembered, the output stays silent while it waits, then playback resumes there | M4 or the first scrubbing UI: seek beyond the downloaded range needs a ranged fetch at the target | #11 |
-| 13 | `opus-decoder` 0.1.1 is vendored with one local patch (anti-collapse mask in `u32`) | an upstream release carrying the fix whose whole conformance gate passes unpatched; any further panic or real-music divergence moves Opus to hold | #10 |
+| 13 | ~~`opus-decoder` 0.1.1 is vendored with one local patch (anti-collapse mask in `u32`)~~ — repaid by DECISION #12: `rusty-opus` 1.2.1 is unmodified from crates.io, has no dependencies or build script, and `vendor/opus-decoder` is gone | — | #10, #12 |
+| 15 | `rusty-opus` carries 113 `unsafe` blocks and 74 `unsafe fn` in 42,412 lines and has a single maintainer, while decoding network bytes | any one: a published memory-safety advisory; no upstream release for 12 months; an unexplained crash or caught decoder fault in the field; the owner asks for process isolation | #12 |
 | 7 | Android untestable (no SDK on the build machine) | M8 | E-002 |
 
 Risk: the whole streaming path depends on `innertube-rs` internals and one
