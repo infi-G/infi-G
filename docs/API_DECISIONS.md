@@ -67,7 +67,7 @@ checked against this list **in the same commit** that adds it.
 | Decode engine for M1 | **symphonia (pure Rust)** | `ffmpeg-sys-next` runs bindgen at build time and needs libclang, which is not installed; a ~700 MB LLVM download is not worth blocking the player. Pure Rust also means no DLLs to ship, so the build works on a clean machine |
 | Audio output | **cpal 0.15 (WASAPI backend)** | MIT/Apache, plays through the Windows mixer in shared mode, and needs no unsafe COM code from us |
 | Stream input | **spool the track to a temp file, then decode from disk** | the MP4 demuxer needs the whole index before it can name a track, and each demuxer seek cost an HTTP round trip; spooling turns opening into one sequential pass and makes every later seek local (E-009) |
-| Container preference | **MP4/AAC only, temporary** (`FormatFilter.container = "mp4"`, `format = "mp4"`) | AAC is the codec the decoder plays today. Approved as an explicit narrowing by the owner on 2026-12-04; expires **before M4 starts**, when the candidate-list fix (#2) and the Opus decoder (#4) land. See the container note below |
+| Container preference | **MP4/AAC only, temporary** (`FormatFilter.container = "mp4"`, `format = "mp4"`) | AAC is the codec the decoder plays today. Approved as an explicit narrowing by the owner on 2026-12-04; expires **before M4 starts**, when the candidate-list fix (#2, B1.2) lands — the Opus decoder (#4) landed on 2026-12-08 (DECISION #12). See the container note below |
 
 ## Decided 2026-12-03
 
@@ -93,7 +93,8 @@ checked against this list **in the same commit** that adds it.
 
 The MP4/AAC filter is an approved, temporary narrowing, not the design. It
 stays only until the format chain returns a candidate list (AAC first, Opus
-second) and an Opus decoder exists — both due before M4 starts. The debt row in
+second). The Opus decoder exists since 2026-12-08 (DECISION #12), so the
+candidate list (B1.2) is what remains before M4 starts. The debt row in
 `consult/STATE.md` carries that trigger.
 
 ## Opus decoder risk note (DECISION #12, 2026-12-08)

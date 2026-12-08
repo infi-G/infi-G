@@ -3,7 +3,7 @@
 Companion to `consult/ARCHITECTURE.md`. This file says **what** the product is
 and what counts as done; the architecture file says **how** it is built.
 
-Status: 2026-12-03 (session 3). Windows desktop first; no UI layer yet.
+Status: 2026-12-08 (session 18). Windows desktop first; no UI layer yet.
 
 ---
 
@@ -50,7 +50,7 @@ Working names: repository `infi-G/infi-G`, display name **Infi-G**, identifier
 | --- | --- | --- |
 | M0 | workspace, error model, quality tiers, logging, database schema | done |
 | M1 | resolve chain + cache, Windows playback engine, position/duration events | complete (see §7) |
-| M2 | search: suggestions, 80 ms debounce, parallel search, local FTS fallback | **network + local half built**: suggestion endpoint, four-group parallel search with pagination, the local FTS query and its wiring through `SearchService` (fallback, first paint, prefix cache) are done (`41c0358`, `b74ab04`, `3def7d6`); UI-side debounce, cancellation and play-from-dropdown moved to M7 |
+| M2 | search: suggestions, 80 ms debounce, parallel search, local FTS fallback | **backend half built**: suggestion endpoint, four-group parallel search with pagination, the local FTS query and its wiring through `SearchService` (fallback, first paint, prefix cache) are done (`41c0358`, `b74ab04`, `3def7d6`); UI-side debounce, cancellation and play-from-dropdown moved to M7 |
 | M3 | home feed: `browse("FEmusic_home")`, charts, moods/genres, paging | not started |
 | M4 | library, playlists, queue state machine, import from other services | queue state machine done; library and playlists not started |
 | M5 | lyrics chain and metadata chain, line/word-level rendering, caching | not started |
@@ -74,27 +74,31 @@ Working names: repository `infi-G/infi-G`, display name **Infi-G**, identifier
   with its cause and fix; every dependency decision to
   `docs/API_DECISIONS.md`.
 
-## 7. What "done" means right now (M1)
+## 7. What "done" means right now (M1 and M1.5)
+
+M1 and M1.5 are complete. What still carries the M1 label is **B1**: the
+AAC-first candidate list (#2, B1.2) and the yt-dlp last-resort source (B1.3).
 
 Done:
 
 - Resolve through `WEB_REMIX` → `ANDROID_VR`, cache for 4 h, permanent vs
-  transient classification.
-- Play a resolved stream: spool, decode, resample, output, pause, seek, volume.
+  transient classification, exhausted chain classified from all failures (#7).
+- Play a resolved stream: progressive spool, decode, resample, output, pause,
+  seek, volume; first audio ~1.4 s live on the measured link (M1.5).
 - Position/duration events; `Ended` for queue advance.
-
-M1 is complete when #2 (format chain) and #6 (refresher) close; #3 is answered
-and no longer blocks it.
-
-- yt-dlp fallback source is not implemented (declared in the chain only).
 - A 403/410 during playback refreshes through the mandatory `StreamRefresher`
   (DECISION #6): 403/410 only, at most two refreshes, resuming at the next
   unwritten byte. A real URL expiry cannot be forced, so the live path is
   unverified; synthetic 403/410 tests cover it.
-- The whole track is spooled before the first note — **accepted for M1**
-  (DECISION #3); progressive spooling is milestone M1.5, due before M4.
+- Opus/WebM decodes through `rusty-opus` 1.2.1 at 175–263× realtime, so the #4
+  speed criterion passes (#12); the seek pre-roll is 320 ms.
+
+Still owed:
+
 - Only MP4/AAC is requested, so the format fallback is narrow — **approved
-  temporary** (DECISION #2); repaid by the candidate list before M4.
+  temporary** (DECISION #2); the AAC-first candidate list (B1.2) repays it
+  before M4.
+- yt-dlp is declared in the chain but not implemented (B1.3).
 - No UI, so nothing is verified through Compose.
 
 ## 8. Decisions already made (and where they live)
@@ -107,6 +111,7 @@ and no longer blocks it.
 | cpal/WASAPI output, in-house resampling | `docs/API_DECISIONS.md`, E-008 |
 | Spool to a temp file, decode from disk | `docs/API_DECISIONS.md`, E-009 |
 | MP4/AAC only (temporary) | issue #2 |
+| Opus via `rusty-opus` 1.2.1, no FFmpeg | `docs/API_DECISIONS.md`, DECISION #12 |
 
 ## 9. Open consultations
 
@@ -115,11 +120,14 @@ and no longer blocks it.
 | #1 | **Answered 2026-12-04:** MPL-2.0 approved for unmodified dependencies; allow-list extended; `LICENSES/` ships the text and notice | closed |
 | #2 | **Answered 2026-12-04:** narrowing approved as temporary; chain must not fail on "no AAC" from one client | closed |
 | #3 | **Answered 2026-12-04:** spool-then-play approved for M1; M1.5 (progressive spooling) due before M4 | closed; M1 waits on #2 and #6 |
-| #4 | **Answered 2026-12-05:** pure-Rust `opus-decoder`, no FFmpeg, no libclang. Implemented; the conformance gate reports a 2 ms seek placement (issue #9) | format fallback |
+| #4 | **Answered 2026-12-05, revised by #12:** pure-Rust Opus, no FFmpeg and no libclang. `rusty-opus` 1.2.1 replaced the vendored `opus-decoder`; the 10× gate now passes (262.9×/208.3×/175.1×). Awaiting `REVIEW: ACCEPTED` on #4 and #12 | no longer blocks the format fallback; B1.2 still does |
 | #5 | **Answered 2026-12-05:** `consult/ARCHITECTURE.md` and `consult/PROJECT.md` are the only authoritative copies; `docs/` is the session trail | closed |
-| #6 | **Answered 2026-12-05:** the engine owns the refresh through a mandatory `StreamRefresher`; it returns a URL only, 403/410 only, cap 2 | follow-up evidence under review |
-| #7 | **Answered 2026-12-05:** an exhausted chain is Transient unless every client lacked AAC; classified from all failures, no retry inside the chain | under review |
-| #8 | `Stop` is queued, not answered, while a refresh is in flight (up to 20 s) | open — needs a ruling on the waiting mechanism |
+| #6 | **Answered 2026-12-05 and implemented:** the engine owns the refresh through a mandatory `StreamRefresher`; it returns a URL only, 403/410 only, cap 2 | closed |
+| #7 | **Answered 2026-12-05 and implemented:** an exhausted chain is Transient unless every client lacked AAC; classified from all failures, no retry inside the chain | closed |
+| #8 | **Answered and implemented (M1.5):** acquisition runs on a cancellable loader thread, so `Stop`/`Pause`/`Load` are answered within 250 ms | closed |
+| #9–#11 | Closed as completed on 2026-12-07: seek placement within one packet accepted, the Opus panic retired by #12, commands during a load remembered | — |
+| #12 | Implemented (`34222ea`, manifest fix `61619e7`); all conformance, probe, seek and hardening gates green | awaits `REVIEW: ACCEPTED` |
+| #13 | Roadmap v1 recorded in `1c3cde8`: backend B1–B7 first, UI only after B7, parallel lyrics rule | awaits `REVIEW: ACCEPTED` |
 
 **Work order (#13, owner-approved 2026-12-07):** Roadmap v1 is the plan of
 record. The backend track B1–B7 runs in order; **UI implementation starts after B7**.

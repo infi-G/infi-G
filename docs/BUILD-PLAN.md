@@ -20,6 +20,11 @@ tool or infrastructure (for example CI, the yt-dlp sidecar, credential storage
 for imports) starts with a `consultation-needed` issue. Items that add none of
 these are implemented against their written exit criteria and reported.
 
+**Status, 2026-12-08:** B1.1 (Opus decoder evaluation) is **done** (DECISION
+#12) and #12/#13 wait on `REVIEW`. B1.2 and B1.3 are next and wait for the
+owner's next DECISION; B2–B7 are not started. Nothing is in progress while that
+ruling is pending.
+
 ### B1 — Close M1
 
 The #12 outcome (Opus decoder and seek pre-roll), the AAC-first
@@ -61,8 +66,10 @@ region handling, shelf paging, and stale-while-revalidate.
 
 Exit criteria (from M2/M3):
 
-- Albums, artists and playlists join songs and music videos in the parallel
-  four-group search with pagination; the live probe reports all four groups.
+- Albums, artists and playlists already join songs and music videos in the
+  parallel four-group search (live `20/20/10/20`); B3.1 completes their
+  pagination and a local fallback, so a network failure keeps the same
+  semantics for all four groups.
 - The local FTS fallback, first paint and prefix cache from M2 keep their
   existing semantics (`local` marks a local answer; the network answer wins).
 - `browse("FEmusic_home")`, charts and moods/genres return a shelf model with
@@ -189,13 +196,13 @@ these exit criteria close the debt before M4 starts.
 
 ### M2 — Search
 
-**Status:** network + local half built; UI-side work moved to M7.
+**Status:** backend half built; UI-side work moved to M7.
 
 - Suggestion endpoint + parallel search merge. ✅ endpoint
   (`MusicSearch::suggestions`); ✅ four tasks merged into `SearchResults`;
-  songs + music videos deduped; pagination via continuation token. Live:
-  20 / 20 / 15 / 20. Albums, artists and playlists groups are scheduled as
-  **B3**.
+  songs + music videos deduped; song pagination via continuation token. Live:
+  songs/albums/artists/playlists `20/20/10/20`. All four groups are live; their
+  pagination and a local fallback are **B3.1**.
 - **Local FTS fallback when offline; prefix cache.** ✅ query
   (`db::search_local`, quoted tokens, prefix on the final token, bm25 ranking);
   ✅ wired through `SearchService` — `all`/`songs` fall back to the library when

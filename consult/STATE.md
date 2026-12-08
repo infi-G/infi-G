@@ -1,6 +1,6 @@
 # INFI-G — State Snapshot for the Senior Consultant
 
-Snapshot: 2026-12-07, end of session 15.
+Snapshot: 2026-12-08, session 18 (docs audit).
 Repo: `infi-G/infi-G` (**public**), branch `main`, MIT, no GPL/AGPL code.
 Trail: `docs/HANDOFF.md` (sessions, newest first), `docs/BUILD-PLAN.md`
 (milestones), `docs/ERRORS.md` (every real failure + fix), `docs/API_DECISIONS.md`
@@ -18,7 +18,7 @@ features (playlist import, scrobbling, private playlists).
 | --- | --- |
 | M0 workspace + core skeleton | complete, verified |
 | M1 streaming resolve + Windows playback | **complete**: resolve, progressive spool, decode, seek, refresh and Opus on real streams verified (#4/#8/#9/#10/#12) |
-| M2 search | **network + local half built**: suggestions, songs + videos merge, pagination, local FTS fallback, offline prefix cache; album/artist/playlist groups are B3, and the UI-side debounce/cancellation/play-from-dropdown moved to M7 |
+| M2 search | **backend half built**: suggestions, four-group parallel search (songs + videos, albums, artists, playlists; live `20/20/10/20`), song pagination, local FTS fallback, offline prefix cache; the local fallback covers songs only, and the UI-side debounce/cancellation/play-from-dropdown moved to M7 |
 | M3 home feed | not started |
 | M4 library/playlists/queue | queue state machine done (`playback::queue`, 12 tests); library and playlists not started |
 | M5 lyrics/metadata | not started |
@@ -26,6 +26,11 @@ features (playlist import, scrobbling, private playlists).
 | M7 Compose desktop shell | not started |
 | M8 Android | not started — **no Android SDK on this machine** (`ANDROID_HOME` empty) |
 | Work order | **UI implementation starts after B7**; backend B1–B7 first (Roadmap v1, owner-approved 2026-12-07) |
+
+Open now: #12 and #4 (Opus decoder swap) and #13 (Roadmap v1) are implemented
+and await the owner's `REVIEW: ACCEPTED`. The next backend item is **B1.2**
+(AAC-first candidate list), then **B1.3** (yt-dlp last-resort source); both wait
+for the owner's next DECISION. Nothing is in progress.
 
 ## What exists in code
 
@@ -38,11 +43,13 @@ features (playlist import, scrobbling, private playlists).
 | `core/src/streaming/cache.rs` | `stream_cache`, 4 h TTL, expired = miss, `invalidate`, `prune_expired` |
 | `core/src/streaming/resolve.rs` | `Client::CHAIN`, `StreamSource` trait, `ResolveChain` (cache → WEB_REMIX → ANDROID_VR → yt-dlp), `refresh` for 403 |
 | `core/src/streaming/innertube.rs` | both InnerTube clients on one session, per-request client identity, MP4/AAC filter |
-| `core/src/streaming/search.rs` | `MusicSearch`: music suggestions, song search with continuation, `SearchHit` mapping, duration parsing |
+| `core/src/streaming/search.rs` | `MusicSearch`: music suggestions, four-group parallel search (one task per group), song pagination, `SearchHit`/album/artist/playlist mapping, duration parsing |
 | `core/src/streaming/search_service.rs` | `SearchService`: network search with local FTS fallback, 0 ms local paint, bounded prefix/query cache |
 | `core/src/db/search.rs` | `search_local`: FTS5 query with quoted tokens, prefix match, bm25 ranking — the offline half of the search chain |
 | `core/src/playback/queue.rs` | `Queue`: order, shuffle (seeded, reproducible), repeat off/all/one, next/previous with the 3 s rule |
-| `core/src/playback/decoder.rs` | spools a resolved URL to a temp file via sequential ranged requests, hands the stream over after the first fragment and decodes while the rest arrives (M1.5) |
+| `core/src/playback/decoder.rs` | spools a resolved URL to a temp file via sequential ranged requests and decodes while the rest arrives; a read at the written edge waits instead of reporting end of stream (M1.5) |
+| `core/src/playback/loader.rs` | cancellable stream acquisition on its own thread: spool, refresh, probe, decoder construction, then keeps downloading for the growing spool (DECISION #8) |
+| `core/src/playback/opus.rs` | `rusty-opus` 1.2.1 wrapper: OpusHead pre-skip, 48 kHz output, TOC packet duration, end trimming, 320 ms seek pre-roll, panic guard |
 | `core/src/playback/convert.rs` | channel folding + rubato resampler to the device rate |
 | `core/src/playback/output.rs` | cpal/WASAPI stream, 2 s queue, pause via `set_active`, frames-played clock, volume |
 | `core/src/playback/engine.rs` | `Player` handle + engine thread: commands in, events out, exact seeks, 250 ms progress |
@@ -50,7 +57,7 @@ features (playlist import, scrobbling, private playlists).
 Examples: `resolve` (URL only), `play` (live playback + optional seek), `probe`
 (session error chain).
 
-## Verified this session (numbers, not adjectives)
+## Verified — measured (numbers, not adjectives)
 
 - `cargo check --all-targets` clean; `cargo test` **126/126** (119 lib, 1 loader
   cancellation, 4 Opus conformance, 1 Opus throughput, 1 Opus mutation);
@@ -150,8 +157,8 @@ Examples: `resolve` (URL only), `play` (live playback + optional seek), `probe`
 6. Stream input: **spool to temp file, decode from disk** (demuxer needs the
    index; network seeks were ~200 ms each).
 7. Format preference: **MP4/AAC only**, approved as a temporary narrowing on
-   2026-12-04 (DECISION #2) and repaid by the candidate list + Opus decoder
-   before M4.
+   2026-12-04 (DECISION #2). The Opus decoder half is done (DECISION #12); the
+   candidate list (B1.2) still repays the narrowing before M4.
 
 ## Fallback chains as they exist today
 

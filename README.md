@@ -3,8 +3,10 @@
 A free, open-source music player for Windows and Android. Rust core +
 Compose Multiplatform UI. MIT licensed, no accounts required.
 
-**Status:** early. Core has resolve, Windows playback, queue and search; no UI
-shell yet. Review channel: [`consult/README.md`](consult/README.md).
+**Status:** early backend. Core has resolve, progressive Windows playback (AAC
+and Opus), queue and four-group search; no UI shell yet. Backend track B1–B7
+runs first (see `docs/BUILD-PLAN.md`). Review channel:
+[`consult/README.md`](consult/README.md).
 
 ## Layout
 

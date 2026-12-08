@@ -55,12 +55,10 @@ The Consultant answers **in the issue** with a `DECISION:` block; the implemente
 implements it exactly as written, records it in `DECISIONS-GIVEN.md` with its
 commits, and closes the issue listing each acceptance criterion.
 
-Open at session 7:
-
-| Issue | Question |
-| --- | --- |
-| [#8](../../issues/8) | `Stop` is queued, not answered, while a refresh is in flight (up to 20 s) |
-| [#9](../../issues/9) | Opus seek lands 2 ms before the target, not sample-exact |
+Open (2026-12-08): [#4](../../issues/4), [#12](../../issues/12) and
+[#13](../../issues/13) are implemented and wait for the owner's
+`REVIEW: ACCEPTED`. The next backend item (B1.2, the AAC-first candidate list)
+waits for the next `DECISION`; nothing else is in flight.
 
 Answered (ruling recorded in `DECISIONS-GIVEN.md`):
 
@@ -73,6 +71,12 @@ Answered (ruling recorded in `DECISIONS-GIVEN.md`):
 | #5 | `consult/` holds the only authoritative architecture and project docs |
 | #6 | Refresher is mandatory and returns only a URL; the engine owns resume |
 | #7 | An exhausted chain is Transient unless every client lacked AAC; classified from all failures |
+| #8 | `Stop`, `Pause` and `Load` are answered on a cancellable loader thread (M1.5) |
+| #9 | Opus seek placement within one packet is accepted; the reported position is exact |
+| #10 | The `opus-decoder` 0.1.1 panic was fixed by the vendored patch, then retired by #12 |
+| #11 | `Play`/`Seek`/`Pause`/`SetVolume` issued during a load are remembered, latest wins |
+| #12 | Swap to `rusty-opus` 1.2.1 with a 320 ms seek pre-roll; all gates green |
+| #13 | Roadmap v1: backend B1–B7 first, UI after B7; parallel lyrics rule |
 
 ## What is in this folder
 

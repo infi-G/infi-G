@@ -4,11 +4,13 @@ Authoritative architecture document for review. Reconstructed from the code in
 the repository, not from memory. If this file and the code disagree, the code is
 wrong **or** this file is stale — raise it; do not silently pick one.
 
-Status: 2026-12-07, end of session 15. Windows desktop only; no UI layer yet.
-M1 streaming and M1.5 progressive spooling are complete: a real Opus stream
-loads, seeks and plays, but the pure-Rust decoder is **slower than realtime**, so
-the Opus decode budget fails (§10, #4). M2 search has its network and local
-halves; M3 and later are not started.
+Status: 2026-12-08, session 18 (docs audit). Windows desktop only; no UI layer
+yet. M0, M1 and M1.5 are complete: resolve, progressive spooling, decode, seek,
+refresh and Opus on real streams are verified (#4/#8/#9/#10/#12). The Opus
+decode budget now **passes** — `rusty-opus` 1.2.1 sustains 175–263× realtime
+(§10, DECISION #12). M2 search has its network and local halves; the backend
+track B1–B7 is the plan of record (B1.1 done; B1.2/B1.3 wait for the next
+DECISION), and M3 and later are not started.
 
 Companion documents: `consult/PROJECT.md` (what the product is),
 `docs/ERRORS.md` (every real failure with its fix), `docs/API_DECISIONS.md`
@@ -86,12 +88,14 @@ cannot run ahead of audible audio.
 | `streaming::cache` | `stream_cache` rows | 4 h trust, 6 h ceiling; expired or unknown client = miss |
 | `streaming::resolve` | `StreamSource`, `ResolveChain`, `refresh` | transient advances, permanent stops; an exhausted chain is transient unless every client lacked AAC (DECISION #7); a failed resolve is never cached |
 | `streaming::innertube` | two InnerTube clients on one session | client identity is per **request**, never by mutating the session (E-006) |
-| `streaming::search` | music suggestions, song search, pagination | hits carry the namespaced id, so a result is immediately queueable and resolvable |
+| `streaming::search` | music suggestions, four-group parallel search (songs, albums, artists, playlists), song pagination | hits carry the namespaced id, so a result is immediately queueable and resolvable; a missing secondary group degrades to empty instead of failing the screen |
 | `streaming::search_service` | network search + local FTS fallback + bounded prefix/query cache | the network answer wins; the library answers only after a failure, and an empty library keeps the network error instead of an empty screen |
 | `playback::queue` | order, shuffle, repeat, next/previous | pure state: no I/O, no player, reproducible from a seed |
 | `playback::refresh` | `StreamRefresher`: fresh URL for a refused stream | trait only; playback imports nothing from `streaming` |
 | `streaming::refresher` | `ChainRefresher`: sync contract over the async chain | calls `ResolveChain::refresh`, never `resolve`; 20 s deadline |
-| `playback::decoder` | spool + demux + decode to `f32` | spool file is deleted on drop; container/ codec errors are permanent |
+| `playback::decoder` | spool + demux + decode to `f32` | spool file is deleted on drop; a read at the written edge waits; container/codec errors are permanent |
+| `playback::loader` | cancellable stream acquisition on its own thread | one load in flight; generation-tagged handover, never joined by the engine; Stop is answered within 250 ms (DECISION #8) |
+| `playback::opus` | `rusty-opus` 1.2.1 wrapper for WebM/Opus packets | OpusHead pre-skip applied, 48 kHz output, 320 ms pre-roll before a seek target, decoder faults become `AppError` |
 | `playback::convert` | channel folding, rate conversion | same-rate audio bypasses the resampler |
 | `playback::output` | cpal stream, 2 s queue, volume | callback writes silence on underrun instead of blocking |
 | `playback::engine` | command loop, buffering, seek, events | seek silences output before touching the queue, so position is exact |
@@ -135,10 +139,12 @@ Cache write happens only on success, always `now + 4 h` (≤ 6 h spec ceiling).
 resolved URL
    │  player.load(url)
    ▼
-DecodedStream::open            engine thread, blocking
-   ├─ spool: GET bytes=N- (range), reopen while Content-Range total unreached
+loader thread (cancellable, DECISION #8)
+   ├─ spool: GET bytes=N- (range), reopen while Content-Range total unreached;
+   │         403/410 → StreamRefresher → fresh URL, resume at the next byte
    ├─ probe (symphonia) + pick default audio track + decoder
-   └─ duration from track.n_frames × time_base
+   ├─ duration from track.n_frames × time_base
+   └─ hand over once 128 KiB is on disk, then keep downloading the same spool
    ▼
 AudioOutput::open              default device, F32, device mix rate
    ▼  RateConverter::new(source_rate, device_rate)
@@ -152,7 +158,10 @@ PlayerEvent::Ended                             when decoder EOF **and** queue dr
 ```
 
 Seek: silence output → clear queue → reset converter → decoder seeks (local
-file, 0 ms measured) → set position base → resume if it was playing.
+spool, 0 ms measured) → set position base → resume if it was playing. A target
+past the written edge is remembered (`Seeked::Deferred`): the output stays
+silent while the loader downloads to it, then playback resumes there — the
+track never fails (debt 14).
 
 Commands that arrive while a load is still running are remembered, never
 dropped (DECISION #11): `Seek` keeps the latest target, `Play`/`Pause` the
@@ -217,7 +226,7 @@ This section is the reason this document exists. **Weakening any row requires a
 | Lyrics (M5) | parallel fetch of every provider, scored selection with audio-length match first, chain order as the tie-break (owner-approved 2026-12-07); numbers fixed by the M5 DECISION | not implemented |
 | Metadata (M5) | Deezer → iTunes → MusicBrainz → CAA | not implemented |
 | Artwork quality | tier default → explicit override → 250 px fallback | policy in `quality`, no renderer yet |
-| Playback path | spool → decode → output | single path; spool-then-play approved for M1 (DECISION #3), progressive spooling is M1.5 |
+| Playback path | progressive spool → decode → output | single path; the loader hands the stream over at 128 KiB and playback reads the growing spool (DECISION #3, #8; M1.5 complete) |
 
 Degradation rules already honoured:
 
@@ -322,7 +331,7 @@ so a bump is a deliberate version change rather than a re-applied hand fix
 
 ```bash
 cargo check --all-targets
-cargo test                      # 125 tests at session 15 (2026-12-07)
+cargo test                      # 126 tests, re-run 2026-12-08 (session 18)
 INFI_REQUIRE_FFMPEG=1 cargo test -p infi-g-core --test opus_conformance
                                 # the Opus gate: a missing ffmpeg CLI fails here
 cargo test --release --test opus_conformance   # same gate with overflow checks
@@ -335,8 +344,7 @@ cargo run --example play -- dQw4w9WgXcQ 12 90000   # 12 s, seek to 90 s
 
 Acceptance for playback, as measured: `loaded` reports the real duration and
 device format, a seek lands on the requested millisecond, and no `Failed` event
-is emitted. For AAC the position advances at 1.0× wall clock. For Opus it
-advances at **0.64–1.00×** on this machine, because the pure-Rust decoder is
-slower than realtime (§10); that is a known failure against the budget, not an
-accepted state. Audio content itself has **not** been confirmed by a human
-listener.
+is emitted. For AAC the position advances at 1.0× wall clock; for Opus it also
+tracks 1.0× wall clock and decodes at 175–263× realtime, so the #4 budget
+passes (§10, DECISION #12). Audio content itself has **not** been confirmed by a
+human listener.
