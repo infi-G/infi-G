@@ -66,10 +66,10 @@ Related docs:
   splits the lines again; no dependency changed, and the tree after it is the
   one that was tested (126 tests, clippy clean). Correction comments are on
   #12 and #4; the numbers in both reports are unaffected.
-- The owner's roadmap workbook now sits in `docs/ROADMAP/`
-  (`Infi-G_Windows_Roadmap.xlsx`, untracked by the owner's choice). Its
-  read-only sheet agrees with `docs/BUILD-PLAN.md`: D-items done, B1.1 in
-  progress, B1.2 next.
+- The owner's roadmap workbook sits in `docs/ROADMAP/`
+  (`Infi-G_Windows_Roadmap.xlsx`, currently untracked; ask the owner before
+  committing it). Its read-only sheet agrees with `docs/BUILD-PLAN.md`: D-items
+  done, B1.1 in progress, B1.2 next.
 
 ## 2026-12-07 — Session 16: Opus speed measured, M1.5 closed (#4, #8, #10, #11)
 

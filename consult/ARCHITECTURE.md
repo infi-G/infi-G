@@ -311,10 +311,10 @@ Degradation rules already honoured:
 
 Risk: the whole streaming path depends on `innertube-rs` internals and one
 vendored patch. An upstream bump must re-apply `.http1_only()` (E-005) or the
-session bootstrap fails with HTTP/2 resets. The Opus path depends on a second
-vendored patch (E-011); a crate bump must re-check `PATCHES.md`, because the
-`=0.1.1` pin only protects against a silent change, not against re-applying the
-fix by hand.
+session bootstrap fails with HTTP/2 resets. That is now the only vendored patch
+in the tree: the Opus side runs on unmodified `rusty-opus` 1.2.1, exact-pinned,
+so a bump is a deliberate version change rather than a re-applied hand fix
+(DECISION #12, debt 15).
 
 ---
 
