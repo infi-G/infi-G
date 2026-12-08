@@ -13,7 +13,8 @@ innertube-rs.workspace = true
 moka.workspace = true
 reqwest.workspace = true
 rubato.workspace = true
-rusty-opus.workspace = trueserde.workspace = true
+rusty-opus.workspace = true
+serde.workspace = true
 serde_json.workspace = true
 sqlx.workspace = true
 symphonia.workspace = true
