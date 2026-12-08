@@ -11,12 +11,12 @@ is next, and what is blocking.
 | Field | Value |
 | --- | --- |
 | Agent | **deepseek-opencode** |
-| Date and time | 2026-12-07 02:50 |
-| Issue and decision | #10 implemented (`1e64015`): vendored `opus-decoder` 0.1.1 with the collapse-mask fix; #4 criterion 7 and #8 re-run reported; #9 closed `completed`. Next per the owner: #2 candidate format list before M4 |
-| Last green commit and test count | `1e64015`; **125** tests (119 lib, 1 loader cancellation, 4 Opus conformance, 1 Opus throughput); `cargo check --all-targets` and clippy `-D warnings` clean; debug + release conformance with `INFI_REQUIRE_FFMPEG=1`; live `play` loads in **1.66 s**, 30 s run advances, seek 60 s honoured |
+| Date and time | 2026-12-08 |
+| Issue and decision | #12 implemented (`34222ea`): `rusty-opus` 1.2.1 replaces the vendored `opus-decoder`, seek pre-roll 320 ms, all conformance/probe/seek/hardening gates green. #13 recorded as one documentation commit: Roadmap v1, backend B1–B7 first, UI only after B7 |
+| Last green commit and test count | `34222ea`; **126** tests (119 lib, 1 loader cancellation, 4 Opus conformance, 1 Opus throughput, 1 Opus mutation); `cargo check --all-targets` and clippy `-D warnings` clean; debug + release conformance with `INFI_REQUIRE_FFMPEG=1` |
 | WIP branch | none — work is on `main`, pushed |
-| Acceptance items done | #8 M1.5 (loader thread, 250 ms Stop, stale-load rejection, leak test, `Send`), #11 remembered Seek, #10 (vendored patch, panic guard, transient fixture, three real streams, release overflow checks), #4 criterion 7, #9 |
-| Acceptance items remaining | (a) #2 candidate-format list before M4 (owner has not authorised start); (b) M2 UI-side 80 ms debounce + cancellation, play-from-dropdown; (c) decode-speed headroom: release decode of real 136 kbit/s music is 0.90-1.10x realtime |
+| Acceptance items done | #8 M1.5 (loader thread, 250 ms Stop, stale-load rejection, leak test, `Send`), #11 remembered Seek, #10 (panic guard, transient fixture, three real streams), #4 speed criterion after #12, #9, #12, #13 |
+| Acceptance items remaining | (a) B1.2 (#2 AAC-first candidate list) and B2 onward — blocked until the owner posts the next DECISION; (b) M2 UI-side 80 ms debounce + cancellation, play-from-dropdown now live in M7; (c) UI implementation starts after B7 |
 | Commands to resume | `cd /c/Users/aryan/Documents/infi-G && git status && cargo test && INFI_REQUIRE_FFMPEG=1 cargo test -p infi-g-core --test opus_conformance -- --nocapture` |
 
 Related docs:
@@ -32,6 +32,31 @@ Related docs:
   `consultation-needed`.
 
 ---
+
+## 2026-12-08 — Session 17: Opus decoder swapped to `rusty-opus` (#12) and Roadmap v1 recorded (#13)
+
+- `34222ea` swaps the vendored `opus-decoder` 0.1.1 for `rusty-opus` **1.2.1**
+  (exact pin, BSD-3-Clause, no dependencies, no build script), deletes
+  `vendor/opus-decoder` and its `[patch.crates-io]` entry, and raises the seek
+  pre-roll to a named **320 ms** constant.
+- The #4 speed criterion now passes: through the production wrapper the three
+  real streams sustain **262.9× / 208.3× / 175.1×**; the 100 s fixture does
+  **893.0×** release / **53.4×** debug. Whole-file -83.6 to -123.8 dBFS, worst
+  second -66.6 to -104.5, frame-count error 4.3–10.4 ms, seeks at 60 s/120 s
+  -107.5 to -149.8 dBFS on the first 80 ms.
+- Hardening: 100,000 mutated packets per stream, seed 20261208, debug and
+  release — 0 panics, 0 packets over 5,760 samples, clean passes max 12.6 ms
+  per packet. One cold debug pass had 17 wall-time outliers (max 133.6 ms) that
+  did not reproduce; disclosed in the #12 report. A 2,000-packet deterministic
+  mutation test is committed (`core/tests/opus_mutation.rs`).
+- Docs: BSD-3-Clause text + notice, `API_DECISIONS.md` risk note (113 `unsafe`
+  blocks / 74 `unsafe fn` in 42,412 lines, single maintainer, AAC-first,
+  removal triggers), `ERRORS.md` E-011 retired, ARCHITECTURE §9/§10 and STATE
+  refreshed.
+- #13 is the documentation commit after it: `BUILD-PLAN` B1–B7 with exit
+  criteria, M2 UI items moved to M7, the verbatim lyrics rule, ARCHITECTURE §7
+  lyrics row, PROJECT §5/§9 and STATE "UI implementation starts after B7".
+- Next is **blocked**: B1.2 and B2 wait for the owner's next DECISION.
 
 ## 2026-12-07 — Session 16: Opus speed measured, M1.5 closed (#4, #8, #10, #11)
 

@@ -495,3 +495,34 @@ dependency and lock file swapped, wrapper and 320 ms constant updated,
 conformance/seek/probe/hardening gates rerun in debug and release, licence and
 docs updated, and the small deterministic mutation test committed. Status:
 implemented pending the owner's review.
+
+---
+
+## #13 — Roadmap v1, backend-first order, and the lyrics selection rule
+
+Ruling (owner-approved 2026-12-07, Two-Way Door): adopt the roadmap in issue
+#13 as the plan of record. The backend track **B1–B7** runs in the stated
+order; **UI implementation starts after B7**, while UI design work (brief,
+references, design system, mockups) may run in parallel and needs no agent
+code. The temporary MP4/AAC narrowing and the remaining M1 work sit in B1; the
+M2 UI items (80 ms debounce, cancellation, play-from-dropdown) move to M7.
+
+**Lyrics rule (M5), replacing the sequential chain:** cache first; on a miss
+ask every provider at the same time under one deadline; score every candidate
+with audio-length match first, timing detail second, and chain order only as
+the tie-break; reject a candidate whose length differs beyond the limit; show
+no lyrics rather than wrong lyrics; cache the winner and the next-best; use the
+resolved stream duration when known, otherwise metadata duration. The numbers
+(provider timeouts, overall deadline, length limit, grace window, early accept)
+are fixed by the M5 DECISION, with tests. Politeness: a descriptive
+User-Agent, at most one request per provider per track, no retries beyond the
+transient rule, and any rate-limit signal is honoured.
+
+**B7 design rule:** the facade consists of plain data types and commands only,
+usable from any binding technology.
+
+Recorded in `docs/BUILD-PLAN.md` (B1–B7 with exit criteria, M2 UI items moved
+to M7, statuses matching `consult/STATE.md`), `consult/ARCHITECTURE.md` §7,
+`consult/PROJECT.md` §5/§9 and `consult/STATE.md`. Documentation only: no code,
+dependency or schema change. Commit: the #13 documentation commit; report on
+issue #13. Status: implemented.

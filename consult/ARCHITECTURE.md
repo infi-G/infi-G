@@ -214,7 +214,7 @@ This section is the reason this document exists. **Weakening any row requires a
 | Format (per stream) | AAC/MP4 → Opus/WebM | **narrowed to MP4/AAC**, approved temporary on 2026-12-04; repaid by the candidate list before M4 (#2) |
 | Expired URL mid-playback | `ResolveChain::refresh` (invalidate + resolve) | **implemented and wired** (DECISION #6): a 403/410 in the spool refreshes and resumes at the next unwritten byte |
 | Decoder | symphonia → Opus wrapper → FFmpeg | symphonia for AAC/FLAC/MP3 and the demuxers; **Opus in WebM decoded by the pure-Rust `rusty-opus`** (DECISION #4, swapped in by #12, 2026-12-08); FFmpeg still not linked |
-| Lyrics (M5) | YTM → lrc.red → Unison → LRCLIB → lrcmux → plain | not implemented |
+| Lyrics (M5) | parallel fetch of every provider, scored selection with audio-length match first, chain order as the tie-break (owner-approved 2026-12-07); numbers fixed by the M5 DECISION | not implemented |
 | Metadata (M5) | Deezer → iTunes → MusicBrainz → CAA | not implemented |
 | Artwork quality | tier default → explicit override → 250 px fallback | policy in `quality`, no renderer yet |
 | Playback path | spool → decode → output | single path; spool-then-play approved for M1 (DECISION #3), progressive spooling is M1.5 |

@@ -17,14 +17,15 @@ features (playlist import, scrobbling, private playlists).
 | Milestone | Status |
 | --- | --- |
 | M0 workspace + core skeleton | complete, verified |
-| M1 streaming resolve + Windows playback | **complete**: resolve, progressive spool, decode, seek, refresh and Opus on real streams verified (#4/#8/#9/#10) |
-| M2 search | **network + local half built**: suggestions, songs + videos merge, pagination, local FTS fallback, offline prefix cache; UI-side debounce/cancellation, play-from-dropdown and album/artist/playlist groups open |
+| M1 streaming resolve + Windows playback | **complete**: resolve, progressive spool, decode, seek, refresh and Opus on real streams verified (#4/#8/#9/#10/#12) |
+| M2 search | **network + local half built**: suggestions, songs + videos merge, pagination, local FTS fallback, offline prefix cache; album/artist/playlist groups are B3, and the UI-side debounce/cancellation/play-from-dropdown moved to M7 |
 | M3 home feed | not started |
 | M4 library/playlists/queue | queue state machine done (`playback::queue`, 12 tests); library and playlists not started |
 | M5 lyrics/metadata | not started |
 | M6 downloads/scrobble/settings | not started (FFmpeg CLI already installed for transcode) |
 | M7 Compose desktop shell | not started |
 | M8 Android | not started — **no Android SDK on this machine** (`ANDROID_HOME` empty) |
+| Work order | **UI implementation starts after B7**; backend B1–B7 first (Roadmap v1, owner-approved 2026-12-07) |
 
 ## What exists in code
 

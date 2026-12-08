@@ -49,14 +49,18 @@ Working names: repository `infi-G/infi-G`, display name **Infi-G**, identifier
 | Milestone | Contents | State |
 | --- | --- | --- |
 | M0 | workspace, error model, quality tiers, logging, database schema | done |
-| M1 | resolve chain + cache, Windows playback engine, position/duration events | **nearly done** (see §7) |
-| M2 | search: suggestions, 80 ms debounce, parallel search, local FTS fallback | **in progress**: suggestion endpoint, four-group parallel search with pagination, the local FTS query and its wiring through `SearchService` (fallback, first paint, prefix cache) are done (`41c0358`, `b74ab04`, `3def7d6`, this commit); debounce, cancellation and the UI are not |
+| M1 | resolve chain + cache, Windows playback engine, position/duration events | complete (see §7) |
+| M2 | search: suggestions, 80 ms debounce, parallel search, local FTS fallback | **network + local half built**: suggestion endpoint, four-group parallel search with pagination, the local FTS query and its wiring through `SearchService` (fallback, first paint, prefix cache) are done (`41c0358`, `b74ab04`, `3def7d6`); UI-side debounce, cancellation and play-from-dropdown moved to M7 |
 | M3 | home feed: `browse("FEmusic_home")`, charts, moods/genres, paging | not started |
-| M4 | library, playlists, queue state machine, import from other services | not started |
+| M4 | library, playlists, queue state machine, import from other services | queue state machine done; library and playlists not started |
 | M5 | lyrics chain and metadata chain, line/word-level rendering, caching | not started |
 | M6 | downloads (FFmpeg CLI), scrobbling (ListenBrainz → Last.fm), settings | not started |
 | M7 | Compose desktop shell: sidebar, mini player, now playing, WCO, tray | not started |
 | M8 | Android: MediaSessionService, permissions, onboarding, deep links | blocked (no SDK) |
+
+**Work order:** the backend track B1–B7 comes first (see
+`docs/BUILD-PLAN.md`); UI implementation starts after B7, while design work
+(brief, references, design system, mockups) may run in parallel.
 
 ## 6. Quality bars
 
@@ -116,6 +120,10 @@ and no longer blocks it.
 | #6 | **Answered 2026-12-05:** the engine owns the refresh through a mandatory `StreamRefresher`; it returns a URL only, 403/410 only, cap 2 | follow-up evidence under review |
 | #7 | **Answered 2026-12-05:** an exhausted chain is Transient unless every client lacked AAC; classified from all failures, no retry inside the chain | under review |
 | #8 | `Stop` is queued, not answered, while a refresh is in flight (up to 20 s) | open — needs a ruling on the waiting mechanism |
+
+**Work order (#13, owner-approved 2026-12-07):** Roadmap v1 is the plan of
+record. The backend track B1–B7 runs in order; **UI implementation starts after B7**.
+UI design work may run in parallel and needs no agent code.
 
 ## 10. How work is done
 
