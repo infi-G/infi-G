@@ -11,9 +11,9 @@ is next, and what is blocking.
 | Field | Value |
 | --- | --- |
 | Agent | **deepseek-opencode** |
-| Date and time | 2026-12-08 |
-| Issue and decision | #12 implemented (`34222ea`): `rusty-opus` 1.2.1 replaces the vendored `opus-decoder`, seek pre-roll 320 ms, all conformance/probe/seek/hardening gates green. #13 recorded as one documentation commit: Roadmap v1, backend B1–B7 first, UI only after B7 |
-| Last green commit and test count | `34222ea`; **126** tests (119 lib, 1 loader cancellation, 4 Opus conformance, 1 Opus throughput, 1 Opus mutation); `cargo check --all-targets` and clippy `-D warnings` clean; debug + release conformance with `INFI_REQUIRE_FFMPEG=1` |
+| Date and time | 2026-12-08 (session 18 follow-up) |
+| Issue and decision | #12 implemented (`34222ea`, manifest fix in `61619e7`): `rusty-opus` 1.2.1 replaces the vendored `opus-decoder`, seek pre-roll 320 ms, all conformance/probe/seek/hardening gates green. #13 recorded as one documentation commit: Roadmap v1, backend B1–B7 first, UI only after B7 |
+| Last green commit and test count | `61619e7`; **126** tests (119 lib, 1 loader cancellation, 4 Opus conformance, 1 Opus throughput, 1 Opus mutation); `cargo check --all-targets` and clippy `-D warnings` clean; debug + release conformance with `INFI_REQUIRE_FFMPEG=1` |
 | WIP branch | none — work is on `main`, pushed |
 | Acceptance items done | #8 M1.5 (loader thread, 250 ms Stop, stale-load rejection, leak test, `Send`), #11 remembered Seek, #10 (panic guard, transient fixture, three real streams), #4 speed criterion after #12, #9, #12, #13 |
 | Acceptance items remaining | (a) B1.2 (#2 AAC-first candidate list) and B2 onward — blocked until the owner posts the next DECISION; (b) M2 UI-side 80 ms debounce + cancellation, play-from-dropdown now live in M7; (c) UI implementation starts after B7 |
@@ -57,6 +57,19 @@ Related docs:
   criteria, M2 UI items moved to M7, the verbatim lyrics rule, ARCHITECTURE §7
   lyrics row, PROJECT §5/§9 and STATE "UI implementation starts after B7".
 - Next is **blocked**: B1.2 and B2 wait for the owner's next DECISION.
+
+### Session 18 — manifest fix after the #12 commit
+
+- The #12 commit merged two lines in `core/Cargo.toml`
+  (`rusty-opus.workspace = trueserde.workspace = true`), so that commit's
+  workspace did not parse and nothing could be built from it alone. `61619e7`
+  splits the lines again; no dependency changed, and the tree after it is the
+  one that was tested (126 tests, clippy clean). Correction comments are on
+  #12 and #4; the numbers in both reports are unaffected.
+- The owner's roadmap workbook now sits in `docs/ROADMAP/`
+  (`Infi-G_Windows_Roadmap.xlsx`, untracked by the owner's choice). Its
+  read-only sheet agrees with `docs/BUILD-PLAN.md`: D-items done, B1.1 in
+  progress, B1.2 next.
 
 ## 2026-12-07 — Session 16: Opus speed measured, M1.5 closed (#4, #8, #10, #11)
 
