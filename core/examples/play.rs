@@ -25,6 +25,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .unwrap_or(10);
     // Optional third argument: seek here halfway through the run.
     let seek_to: Option<u64> = std::env::args().nth(3).and_then(|value| value.parse().ok());
+    // Optional fourth argument: issue a mid-track seek after this many seconds
+    // of playback (acceptance check for DECISION #14).
+    let seek_after: Option<u64> = std::env::args().nth(4).and_then(|value| value.parse().ok());
 
     let db = Database::connect("infi-g-smoke.db").await?;
     let cache = StreamCache::new(db);
@@ -49,18 +52,35 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // Issue #11 DECISION smoke test: seek immediately after `load()`, while the
     // loader is still running, then play. The engine must apply the seek before
-    // the first audible sample.
-    if let Some(target) = seek_to {
-        println!("seek -> {:.1} s (before Loaded)", target as f64 / 1000.0);
-        player.seek(target);
+    // the first audible sample. With a fourth argument this is skipped so the
+    // seek happens mid-track instead (DECISION #14 check).
+    if seek_after.is_none() {
+        if let Some(target) = seek_to {
+            println!("seek -> {:.1} s (before Loaded)", target as f64 / 1000.0);
+            player.seek(target);
+        }
     }
 
     player.play();
+    let mut playback_started: Option<Instant> = None;
 
     let deadline = Instant::now() + Duration::from_secs(seconds);
     let mut last_printed = u64::MAX;
+    let mut mid_seek_done = false;
 
     while Instant::now() < deadline {
+        if let (Some(after), Some(target), false) = (seek_after, seek_to, mid_seek_done) {
+            if playback_started.is_some_and(|start| start.elapsed() >= Duration::from_secs(after))
+            {
+                println!(
+                    "mid-track seek -> {:.1} s from {:.1} s",
+                    target as f64 / 1000.0,
+                    player.position_ms() as f64 / 1000.0
+                );
+                player.seek(target);
+                mid_seek_done = true;
+            }
+        }
         while let Some(event) = player.poll() {
             match event {
                 PlayerEvent::Loaded {
@@ -77,6 +97,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     position_ms,
                     duration_ms,
                 } => {
+                    if position_ms > 0 && playback_started.is_none() {
+                        playback_started = Some(Instant::now());
+                    }
                     let second = position_ms / 1000;
                     if second != last_printed {
                         last_printed = second;

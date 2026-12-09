@@ -311,6 +311,42 @@ decoder and the output queue; same-rate tracks bypass it entirely.
 
 ---
 
+## E-013 — A mid-track seek reports the target plus the pre-seek position
+
+- Status: fixed (2026-12-09, DECISION #14)
+- Area: rust
+- Symptom: seeking to 60 000 ms after 10 s of playback reports **90 190 ms**,
+  and the error grows with the pre-seek position (from 3 s: 63 490 ms).
+  Codec-independent: the AAC/MP4 path shows it too. The audio itself lands at
+  the target; only the reported clock is wrong.
+- Cause: `Engine::position_frames()` returned
+  `base_frames + output.frames_played()`, and `frames_played()` is cumulative
+  since the output opened. A seek moved `base_frames` to the target but never
+  rebased the counter, so the pre-seek frames were added on top.
+- Fix: DECISION #14, approach 1. `OpenStream` keeps `seek_base_played`, the
+  `frames_played()` value taken after the output is silenced and its queue is
+  cleared and immediately before it is reactivated; the callback does not count
+  frames while inactive. `position_frames()` now returns
+  `base_frames + (frames_played − seek_base_played)`. Every `base_frames` path
+  sets the snapshot (live seek, consecutive seeks, paused seek, deferred load
+  seek, deferred retry). `frames_played()` is still monotonic and never reset.
+- Verified: new tests in `core/src/playback/engine.rs` seek while playing from
+  0/3/10 s to 60 s and assert the position 500 ms later is inside
+  `[T, T + elapsed + 250 ms]` and never decreases; two consecutive seeks report
+  their own targets; a paused seek holds exactly T; a seek to 109 s of 110 s
+  still ends; the deferred load seek reports exactly its target. The #9 bounds
+  and tests are unchanged. The playing-seek test passed **100/100** consecutive
+  runs with the rest of the lib suite in parallel. On the real Opus stream
+  (`WNcsUNKlAKw`, 313.90 s), `seek(60_000)` after 10 s of playback reported
+  **60 490 ms** at +500 ms (was 70 480), with the first 10 s at
+  played/wall **1.0024**. The AAC `play` example sought from 6.6 s to 60 s and
+  reported 60.0 s, then advanced in time.
+- Rule: a cumulative counter added to a rebased base needs the base's counter
+  snapshot too; test seeks from a non-zero, playing position, not only paused
+  from zero.
+
+---
+
 ## Template
 
 ```text

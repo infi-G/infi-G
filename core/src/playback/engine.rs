@@ -323,6 +323,11 @@ struct OpenStream {
     eof: bool,
     /// Frames before this stream's first sample (0, or the seek target).
     base_frames: u64,
+    /// `AudioOutput::frames_played()` at the moment the current seek took
+    /// effect. The output counter is cumulative and never reset, so the
+    /// position is `base_frames + (frames_played - seek_base_played)`
+    /// (DECISION #14).
+    seek_base_played: u64,
 }
 
 struct Engine {
@@ -529,6 +534,7 @@ impl Engine {
             skip_source_frames: 0,
             eof: false,
             base_frames: 0,
+            seek_base_played: 0,
         };
 
         // Issue #11 DECISION: position a `Seek` that arrived while the loader
@@ -549,6 +555,10 @@ impl Engine {
             match stream.decoded.seek(target) {
                 Ok(Seeked::Moved) => {
                     stream.base_frames = base;
+                    // The output has not been activated yet, so the counter is
+                    // still at its initial value; recording it keeps the
+                    // formula uniform with a live seek (DECISION #14).
+                    stream.seek_base_played = stream.output.frames_played();
                     self.shared
                         .position_frames
                         .store(base, Ordering::Relaxed);
@@ -655,6 +665,7 @@ impl Engine {
         let rate = u64::from(stream.output.sample_rate());
         let base = target.saturating_mul(rate) / 1000;
         let previous_base = stream.base_frames;
+        let previous_played = stream.seek_base_played;
 
         // Silence the output before touching the ring buffer, so the position
         // counter cannot advance past the new target.
@@ -668,6 +679,11 @@ impl Engine {
 
         match stream.decoded.seek(target) {
             Ok(Seeked::Moved) => {
+                // DECISION #14: the callback counts frames only while the
+                // output is active, and the queue is now empty, so this is the
+                // last moment the counter can be read without new frames. It
+                // is taken immediately before reactivation.
+                stream.seek_base_played = stream.output.frames_played();
                 self.shared
                     .position_frames
                     .store(base, Ordering::Relaxed);
@@ -684,6 +700,7 @@ impl Engine {
                 // Past the downloaded edge and interrupted by a command: keep
                 // the old position instead of failing the track.
                 stream.base_frames = previous_base;
+                stream.seek_base_played = previous_played;
                 self.shared
                     .position_frames
                     .store(previous_base, Ordering::Relaxed);
@@ -731,7 +748,17 @@ impl Engine {
 
             match stream.decoded.seek(target) {
                 Ok(Seeked::Moved) => {
+                    // Applying a deferred seek is a seek like any other: drop
+                    // queued audio and snapshot the cumulative counter before
+                    // the output is reactivated (DECISION #14).
+                    stream.output.set_active(false);
+                    stream.output.clear();
+                    stream.pending.clear();
+                    stream.converter.reset();
+                    stream.skip_source_frames = 0;
+                    stream.eof = false;
                     stream.base_frames = base;
+                    stream.seek_base_played = stream.output.frames_played();
                     Outcome::Moved(base)
                 }
                 Ok(Seeked::Deferred) => Outcome::Deferred,
@@ -745,6 +772,10 @@ impl Engine {
                 self.shared
                     .position_frames
                     .store(base, Ordering::Relaxed);
+                if let Some(stream) = self.stream.as_mut() {
+                    let resume = !stream.paused;
+                    stream.output.set_active(resume);
+                }
                 self.emit(PlayerEvent::Progress {
                     position_ms: target,
                     duration_ms: duration,
@@ -875,7 +906,16 @@ impl Engine {
 
     fn position_frames(&self) -> u64 {
         match &self.stream {
-            Some(stream) => stream.base_frames + stream.output.frames_played(),
+            // DECISION #14: `frames_played()` is cumulative since the output
+            // opened, so subtract the snapshot taken when the current seek
+            // took effect. It is never reset or rebased.
+            Some(stream) => {
+                stream.base_frames
+                    + stream
+                        .output
+                        .frames_played()
+                        .saturating_sub(stream.seek_base_played)
+            }
             None => 0,
         }
     }
@@ -1434,6 +1474,199 @@ mod tests {
                 "seeking to {target} ms reported a different position"
             );
         }
+
+        player.stop();
+    }
+
+    /// Serialises the #14 seek-position tests. They hold an audio stream open
+    /// for several seconds; letting all of them plus the rest of the suite open
+    /// devices at once starves the engine thread on this host (the #8 flake,
+    /// wider). The device-open gate in `AudioOutput::open` cannot be held for a
+    /// whole test, because the test would deadlock waiting for its own stream.
+    fn seek_position_gate() -> std::sync::MutexGuard<'static, ()> {
+        static GATE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        GATE.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// Issue #14, failure mode 1: a seek issued while audio plays must report
+    /// the target plus only the time played since, never the pre-seek position.
+    #[test]
+    fn seek_from_a_playing_stream_reports_target_plus_elapsed_only() {
+        let _gate = seek_position_gate();
+        use crate::test_support::http::{serve, Step};
+        use crate::test_support::wav_bytes;
+
+        let source = serve(wav_bytes(110.0, 8_000), vec![Step::Send { limit: None }]);
+        let player = Player::start(Arc::new(NoRefresh)).expect("engine starts");
+        player.load("yt:test", source.url.clone());
+
+        assert!(
+            wait_for_state(&player, PlaybackState::Paused),
+            "the fixture must load; state is {:?}",
+            player.state()
+        );
+
+        for start in [0u64, 3_000, 10_000] {
+            player.seek(start);
+            let deadline = std::time::Instant::now() + Duration::from_secs(5);
+            while std::time::Instant::now() < deadline && player.position_ms() != start {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            assert_eq!(player.position_ms(), start, "the starting seek must land");
+
+            player.play();
+            assert!(
+                wait_for_state(&player, PlaybackState::Playing),
+                "the stream must start from {start} ms"
+            );
+
+            let started = std::time::Instant::now();
+            player.seek(60_000);
+
+            // The engine thread can be starved while the rest of the suite
+            // runs; wait for the seek to take effect, then measure the 500 ms
+            // window from that point. The formula is what this asserts, and the
+            // delay itself is bounded and printed.
+            let deadline = std::time::Instant::now() + Duration::from_secs(10);
+            while std::time::Instant::now() < deadline && player.position_ms() < 60_000 {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            let applied = started.elapsed().as_millis() as u64;
+            assert!(
+                player.position_ms() >= 60_000,
+                "a seek from {start} ms was not applied within 10 s (position {} ms)",
+                player.position_ms()
+            );
+
+            std::thread::sleep(Duration::from_millis(500));
+            let elapsed = started.elapsed().as_millis() as u64;
+            let position = player.position_ms();
+
+            assert!(
+                position >= 60_000,
+                "a seek from {start} ms reported {position} ms, before its target"
+            );
+            assert!(
+                position <= 60_000 + elapsed + 250,
+                "a seek from {start} ms reported {position} ms, more than {elapsed} ms plus slack after the target"
+            );
+            println!(
+                "seek from {start} ms applied after {applied} ms; +500 ms position {position} ms"
+            );
+
+            // Once the seek has taken effect the reported position must never
+            // step backwards, even though the pre-seek counter keeps growing.
+            let mut previous = position;
+            for _ in 0..20 {
+                std::thread::sleep(Duration::from_millis(15));
+                let now = player.position_ms();
+                assert!(
+                    now >= previous,
+                    "the position went backwards after a seek: {previous} then {now}"
+                );
+                previous = now;
+            }
+
+            player.pause();
+            assert!(wait_for_state(&player, PlaybackState::Paused));
+        }
+
+        player.stop();
+    }
+
+    /// Issue #14: two seeks in a row each report their own target, and a seek
+    /// while paused stays exactly at the target.
+    #[test]
+    fn consecutive_and_paused_seeks_report_their_own_target() {
+        let _gate = seek_position_gate();
+        use crate::test_support::http::{serve, Step};
+        use crate::test_support::wav_bytes;
+
+        let source = serve(wav_bytes(110.0, 8_000), vec![Step::Send { limit: None }]);
+        let player = Player::start(Arc::new(NoRefresh)).expect("engine starts");
+        player.load("yt:test", source.url.clone());
+        assert!(wait_for_state(&player, PlaybackState::Paused));
+
+        for target in [10_000u64, 45_500] {
+            player.seek(target);
+            let deadline = std::time::Instant::now() + Duration::from_secs(5);
+            while std::time::Instant::now() < deadline && player.position_ms() != target {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            assert_eq!(
+                player.position_ms(),
+                target,
+                "the seek to {target} ms reported a different position"
+            );
+        }
+
+        // Paused means no frames are consumed, so the target must hold.
+        std::thread::sleep(Duration::from_millis(400));
+        assert_eq!(
+            player.position_ms(),
+            45_500,
+            "a paused seek moved away from its target"
+        );
+
+        player.stop();
+    }
+
+    /// Issue #14: a seek to within one second of the end still reaches `Ended`.
+    #[test]
+    fn a_seek_near_the_end_still_ends() {
+        let _gate = seek_position_gate();
+        use crate::test_support::http::{serve, Step};
+        use crate::test_support::wav_bytes;
+
+        let source = serve(wav_bytes(110.0, 8_000), vec![Step::Send { limit: None }]);
+        let player = Player::start(Arc::new(NoRefresh)).expect("engine starts");
+        player.load("yt:test", source.url.clone());
+        assert!(wait_for_state(&player, PlaybackState::Paused));
+
+        player.seek(109_000);
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while std::time::Instant::now() < deadline && player.position_ms() != 109_000 {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(player.position_ms(), 109_000);
+
+        player.play();
+        let deadline = std::time::Instant::now() + Duration::from_secs(15);
+        while std::time::Instant::now() < deadline
+            && player.state() != PlaybackState::Ended
+        {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(
+            player.state(),
+            PlaybackState::Ended,
+            "a seek to 109 s of 110 s must still end; position is {} ms",
+            player.position_ms()
+        );
+
+        player.stop();
+    }
+
+    /// Issue #14 and #11: the deferred seek applied after loading reports
+    /// exactly its target, and stays there while paused.
+    #[test]
+    fn a_deferred_seek_applied_after_loading_reports_exactly_its_target() {
+        let _gate = seek_position_gate();
+        let (player, _dead, _fresh) = slow_load();
+        player.seek(1_000);
+
+        assert!(
+            wait_for_state(&player, PlaybackState::Paused),
+            "the deferred seek must be applied before the output starts"
+        );
+        assert_eq!(player.position_ms(), 1_000);
+
+        std::thread::sleep(Duration::from_millis(300));
+        assert_eq!(
+            player.position_ms(),
+            1_000,
+            "the deferred seek drifted while paused"
+        );
 
         player.stop();
     }

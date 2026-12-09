@@ -11,12 +11,12 @@ is next, and what is blocking.
 | Field | Value |
 | --- | --- |
 | Agent | **deepseek-opencode** |
-| Date and time | 2026-12-09 (session 19, #4/#12 review checks) |
-| Issue and decision | #4/#12 review checks posted. Check 1 (real WebM through `DecodedStream::open` + engine) passes playback at 0.9995 played/wall and `Moved` on the demuxer seek, but the engine reports 90 190 ms after `seek(60_000)` from 30 s: target + pre-seek position, filed as **#14**. Check 2 (ten more debug passes) found **no repeating index**. #13 closed completed; #4/#12 stay open on #14 |
-| Last green commit and test count | `ed2045c`; **126** tests (119 lib, 1 loader cancellation, 4 Opus conformance, 1 Opus throughput, 1 Opus mutation). Re-run on a fresh clone of the pushed commit on 2026-12-09: `cargo check --all-targets` and `cargo clippy --all-targets -- -D warnings` clean (new clean-checkout rule in `consult/IMPLEMENTER.md`) |
+| Date and time | 2026-12-09 (session 20, #14 seek-position fix) |
+| Issue and decision | **#14** implemented on `main` (DECISION 2026-12-09): snapshot `frames_played()` when a seek takes effect and report `base_frames + (frames_played − snapshot)`. New tests cover playing seeks from 0/3/10 s, consecutive seeks, paused seek, end seek and the deferred load seek. #4/#12 stay open until the repeated end-to-end check shows the exact mid-track position |
+| Last green commit and test count | the #14 commit; **130** tests (123 lib incl. 4 new seek tests, 1 loader cancellation, 4 Opus conformance, 1 Opus throughput, 1 Opus mutation); `cargo check --all-targets` and `cargo clippy --all-targets -- -D warnings` clean on a fresh clone of the pushed SHA |
 | WIP branch | none — work is on `main`, pushed |
-| Acceptance items done | #8 M1.5 (loader thread, 250 ms Stop, stale-load rejection, leak test, `Send`), #11 remembered Seek, #10 (panic guard, transient fixture, three real streams), #4 speed criterion after #12, #9, #12 (check 2), #13; #4 check 1 passes playback, demux and underrun proxy |
-| Acceptance items remaining | (a) #14, the mid-track seek position, blocks the exact-position half of #4 check 1 and therefore #4/#12; (b) B1.2 (#2 AAC-first candidate list) and B2 onward — blocked until the owner posts the next DECISION; (c) M2 UI-side 80 ms debounce + cancellation, play-from-dropdown now live in M7; (d) UI implementation starts after B7 |
+| Acceptance items done | #8 M1.5 (loader thread, 250 ms Stop, stale-load rejection, leak test, `Send`), #11 remembered Seek, #10 (panic guard, transient fixture, three real streams), #4 speed criterion after #12, #9, #12 (check 2), #13, #14 |
+| Acceptance items remaining | (a) repeat #4 check 1 (real Opus + AAC) to show the exact mid-track position, then close #4/#12 after review; (b) B1.2 (#2 AAC-first candidate list) and B2 onward — blocked until the owner posts the next DECISION; (c) M2 UI-side 80 ms debounce + cancellation, play-from-dropdown now live in M7; (d) UI implementation starts after B7 |
 | Commands to resume | `cd /c/Users/aryan/Documents/infi-G && git status && cargo test && INFI_REQUIRE_FFMPEG=1 cargo test -p infi-g-core --test opus_conformance -- --nocapture` |
 
 Related docs:
@@ -32,6 +32,33 @@ Related docs:
   `consultation-needed`.
 
 ---
+
+## 2026-12-09 — Session 20: mid-track seek position fixed (#14)
+
+- `Engine::position_frames()` now returns
+  `base_frames + (frames_played − seek_base_played)`. `seek_base_played` is
+  read after the output is silenced and its queue cleared, immediately before
+  reactivation; the callback counts no frames while inactive. The cumulative
+  counter is never reset.
+- Every path that moves `base_frames` sets the snapshot: live seek, consecutive
+  seeks, paused seek, the #11 deferred load seek, and the retry of a deferred
+  seek (which now also clears the queue before reactivating).
+- New tests in `core/src/playback/engine.rs`: a playing seek from 0/3/10 s to
+  60 s must report inside `[T, T + elapsed + 250 ms]` and never decrease; two
+  consecutive seeks each report their target; a paused seek holds exactly T; a
+  seek to 109 s of 110 s still ends; the deferred load seek reports exactly its
+  target. No existing bound or #9 test changed.
+- 130 tests pass; the new playback test passed **100/100 consecutive runs**
+  with the rest of the lib suite in parallel.
+- Real Opus check repeated cleanly: `seek(60_000)` after 10 s of playback
+  reported **60 490 ms** at +500 ms (was 70 480), played/wall **1.0024**; the
+  AAC `play` example sought from 6.6 s to 60.0 s and kept time.
+- Docs: `docs/ERRORS.md` E-013, the #9/#11 amendments and the #14 record in
+  `consult/DECISIONS-GIVEN.md`, the position formula and debt 16 in
+  `consult/ARCHITECTURE.md`, and `consult/STATE.md`/`README.md`.
+- Next: repeat the #4 end-to-end check on the real Opus stream and the AAC
+  `play` example, then report and close #4/#12 after review. B1.2 still waits
+  for a DECISION.
 
 ## 2026-12-09 — Session 19: #4/#12 review checks, clean-checkout rule (#13 closed)
 
@@ -582,7 +609,8 @@ Still waiting on the Senior Consultant: issues #1–#6. Repo is now public.
 - **Live:** `cargo run --example play -- dQw4w9WgXcQ 14` → `loaded: 213.1 s at
   48000 Hz, 2 ch`, position advancing in realtime 1.0 → 10.0 s.
 - **Live seek:** `... -- dQw4w9WgXcQ 12 90000` → `seek -> 90.0 s`, position
-  resumes at 90.0 s and keeps time. Local decode is 81× realtime, seek 0 ms.
+  resumes at 90.0 s and keeps time. Local decode is 81× realtime, seek 0 ms
+  (latency; the reported position after a mid-track seek is corrected in #14).
 - Output clock measured at 1.00–1.01× realtime; resampler test converts 400 ms
   of 44.1 kHz to ~19 200 frames.
 - Three real bugs found and fixed in the process: `ERRORS.md` E-007 (FFmpeg

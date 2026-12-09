@@ -355,7 +355,11 @@ Acceptance criteria:
    -73.2 / -72.3 dBFS.
 3. The engine's reported position equals the requested target exactly after
    each seek — `seek_reports_the_requested_position_exactly` in
-   `core/src/playback/engine.rs`. ✅
+   `core/src/playback/engine.rs`. ✅ **Amended by DECISION #14 (2026-12-09):**
+   this test paused the stream and sought from about 0 s, where the cumulative
+   output counter is still 0, so it could not see the mid-track error. The
+   exact-position criterion now includes a seek from a playing stream, covered
+   by the #14 tests.
 4. The first 80 ms after each seek match the continuous decode within -60 dBFS
    at the measured shift. ✅
 5. `consult/STATE.md` and `ARCHITECTURE.md` §11 carry the debt row with triggers
@@ -394,6 +398,11 @@ implementation report.
 
 The one case the rule cannot cover: `Seek` was previously dropped during
 `Loading`; that gap is what this decision closes.
+
+**Amended by DECISION #14 (2026-12-09):** the "reports exactly its target"
+checks for the deferred seek ran from about 0 s, where the cumulative output
+counter is still 0. They still pass, and #14 adds a deferred-seek test that
+asserts the exact target with the corrected counter formula.
 
 ---
 
@@ -526,3 +535,28 @@ to M7, statuses matching `consult/STATE.md`), `consult/ARCHITECTURE.md` §7,
 `consult/PROJECT.md` §5/§9 and `consult/STATE.md`. Documentation only: no code,
 dependency or schema change. Commit: the #13 documentation commit; report on
 issue #13. Status: implemented.
+
+---
+
+## #14 — A mid-track seek reports the target plus the pre-seek position
+
+Ruling (2026-12-09, owner approval, Two-Way Door): approach 1. Record how many
+frames the device had played at the moment a seek takes effect, and report
+`base_frames + (frames_played − that snapshot)`. `frames_played()` stays
+monotonic and is never reset or rebased. Approaches 2 and 3 are rejected. Fix
+before #4 and #12 close, then repeat the end-to-end check.
+
+The defect: `Engine::position_frames()` added the output's cumulative
+`frames_played()` to the new `base_frames` without subtracting the frames
+played before the seek, so a seek to 60 s from 10 s reported 70 480 ms. It is
+codec-independent, so AAC/MP4 was affected too. The #9 and #11 tests only
+sought while paused from about 0 s, where the counter is 0.
+
+Implementation (on `main`, report on issue #14): the snapshot is taken after
+the output is silenced and its queue cleared, and immediately before
+reactivation; the callback counts no frames while inactive. All paths that set
+`base_frames` set it too (live seek, two consecutive seeks, seek while paused,
+deferred load seek, deferred seek retry). New tests cover a playing seek from
+0 s / 3 s / 10 s, consecutive seeks, a paused seek, a seek to within 1 s of the
+end, and the deferred load seek; no existing bound was changed. Status:
+implemented pending review.

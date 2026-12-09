@@ -1,6 +1,6 @@
 # INFI-G — State Snapshot for the Senior Consultant
 
-Snapshot: 2026-12-09, session 19 (#4/#12 review checks).
+Snapshot: 2026-12-09, session 20 (#14 seek-position fix).
 Repo: `infi-G/infi-G` (**public**), branch `main`, MIT, no GPL/AGPL code.
 Trail: `docs/HANDOFF.md` (sessions, newest first), `docs/BUILD-PLAN.md`
 (milestones), `docs/ERRORS.md` (every real failure + fix), `docs/API_DECISIONS.md`
@@ -27,10 +27,9 @@ features (playlist import, scrobbling, private playlists).
 | M8 Android | not started — **no Android SDK on this machine** (`ANDROID_HOME` empty) |
 | Work order | **UI implementation starts after B7**; backend B1–B7 first (Roadmap v1, owner-approved 2026-12-07) |
 
-Open now: **#14** (mid-track seek reports target + pre-seek position, found by
-the #4 check), with **#4** and **#12** left open because #4 check 1's exact
-reported position fails; the rest of check 1 passes (real WebM, 0.9995
-played/wall) and #12 check 2 found no repeating index. #13 is closed completed.
+Open now: **#14** is fixed on `main` (DECISION #14) and awaits the owner's
+review plus the repeat of the #4 end-to-end check; **#4** and **#12** stay open
+until that rerun shows the exact mid-track position. #13 is closed completed.
 The next backend item is **B1.2** (AAC-first candidate list), then **B1.3**
 (yt-dlp last-resort source); both wait for the owner's next DECISION. Nothing
 is in progress.
@@ -62,7 +61,7 @@ Examples: `resolve` (URL only), `play` (live playback + optional seek), `probe`
 
 ## Verified — measured (numbers, not adjectives)
 
-- `cargo check --all-targets` clean; `cargo test` **126/126** (119 lib, 1 loader
+- `cargo check --all-targets` clean; `cargo test` **130/130** (123 lib, 1 loader
   cancellation, 4 Opus conformance, 1 Opus throughput, 1 Opus mutation);
   `cargo clippy --all-targets -- -D warnings` clean. The Opus gate is run as
   `INFI_REQUIRE_FFMPEG=1 cargo test -p infi-g-core --test opus_conformance`
@@ -84,7 +83,14 @@ Examples: `resolve` (URL only), `play` (live playback + optional seek), `probe`
   `a_seek_past_the_downloaded_edge_is_deferred_not_fatal`.
 - Opus seek, four targets (10.0, 45.5, 90.0, 99.0 s): placement **-96 frames
   (-2.00 ms)** at every one, first 80 ms within -72.2 to -73.2 dBFS; the
-  engine's reported position is the target exactly (DECISION #9).
+  engine's reported position is the target exactly (DECISION #9), and a
+  mid-track seek from a playing stream now reports target + elapsed only
+  (DECISION #14; the earlier formula reported target + pre-seek position).
+  Measured on the real 313.90 s stream: `seek(60_000)` after 10 s reported
+  **60 490 ms** at +500 ms (bound 60 750), first 10 s at played/wall
+  **1.0024**; the new test passed **100/100** consecutive runs with the lib
+  suite in parallel. The AAC `play` example sought from 6.6 s to 60.0 s and
+  kept time.
 - Live resolve of `dQw4w9WgXcQ` via `web_remix`; range request answers
   `206 Partial Content`.
 - Live playback: `loaded: 213.1 s at 48000 Hz, 2 ch`; position 1.0 → 10.0 s over
@@ -210,17 +216,17 @@ Examples: `resolve` (URL only), `play` (live playback + optional seek), `probe`
    — a seek beyond the downloaded range needs a ranged fetch at the target
    (#11).
 3d. Opus seek placement is within one packet (measured 2 ms early), not
-   sample-exact; the reported position is exact only for a seek from 0 (a
-   mid-track seek reports target + pre-seek position, #14). Repayment triggers,
-   any one:
+   sample-exact; the reported position follows the #14 formula and is exact
+   after a mid-track seek. Repayment triggers, any one:
    (a) a measured placement error above 10 ms on a real YouTube Opus stream;
    (b) a feature needing sub-packet seek alignment; (c) a lyrics or position
    lag traced to seek placement (DECISION #9).
-3g. A mid-track seek reports the target plus the pre-seek position, because
+3g. ~~A mid-track seek reports the target plus the pre-seek position, because
    `frames_played()` is never rebased when `base_frames` moves (#14, found by
-   the #4 check on 2026-12-09: seek to 60 s from 10 s reports 70 480 ms).
-   Codec-independent, so AAC/MP4 is affected too. Repayment: the `#14`
-   DECISION and the exact-position test it asks for.
+   the #4 check on 2026-12-09: seek to 60 s from 10 s reports 70 480 ms)~~ —
+   **repaid** by DECISION #14: the counter is snapshotted when a seek takes
+   effect (`base_frames + (frames_played − seek_base_played)`); codec-independent,
+   so the AAC/MP4 path is covered too.
 3f. `rusty-opus` is a single-maintainer crate with 113 `unsafe` blocks and 74
    `unsafe fn` in 42,412 lines, and it decodes bytes from the network. Opus is
    only reached for tracks that have **no AAC format**; the exposure rule and

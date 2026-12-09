@@ -4,13 +4,14 @@ Authoritative architecture document for review. Reconstructed from the code in
 the repository, not from memory. If this file and the code disagree, the code is
 wrong **or** this file is stale — raise it; do not silently pick one.
 
-Status: 2026-12-08, session 18 (docs audit). Windows desktop only; no UI layer
+Status: 2026-12-09, session 20. Windows desktop only; no UI layer
 yet. M0, M1 and M1.5 are complete: resolve, progressive spooling, decode, seek,
 refresh and Opus on real streams are verified (#4/#8/#9/#10/#12). The Opus
 decode budget now **passes** — `rusty-opus` 1.2.1 sustains 175–263× realtime
-(§10, DECISION #12). M2 search has its network and local halves; the backend
-track B1–B7 is the plan of record (B1.1 done; B1.2/B1.3 wait for the next
-DECISION), and M3 and later are not started.
+(§10, DECISION #12). The mid-track seek report is fixed by #14 (formula in §10)
+and awaits the repeat of the #4 end-to-end check. M2 search has its network and
+local halves; the backend track B1–B7 is the plan of record (B1.1 done;
+B1.2/B1.3 wait for the next DECISION), and M3 and later are not started.
 
 Companion documents: `consult/PROJECT.md` (what the product is),
 `docs/ERRORS.md` (every real failure with its fix), `docs/API_DECISIONS.md`
@@ -295,6 +296,7 @@ Degradation rules already honoured:
 | Decode budget | must exceed 1× realtime; the #4 criterion is **at least 10×**. AAC: 81×. **Opus: passes** — 262.9× / 208.3× / 175.1× sustained on the three real streams through the production wrapper, and 893.0× release / 53.4× debug on the 100 s fixture (2026-12-08, DECISION #12) | #4 criterion; `core/tests/opus_throughput.rs` covers only the fixture |
 | Opus decode, measured (2026-12-08) | decode-only, release, production wrapper, full streams: `dQw4w9WgXcQ` **262.9×**, `hTWKbfoikeg` **208.3×**, `WNcsUNKlAKw` **175.1×**. Whole-file difference against ffmpeg: **-89.1 / -83.6 / -123.8 dBFS**; worst 1 s: **-77.7 / -66.6 / -104.5**; frame-count error 10.4 / 4.3 / 6.2 ms. Seek at 60 s / 120 s with the 320 ms pre-roll, first 80 ms: **-116.4 / -121.3**, **-107.5 / -113.2**, **-149.8 / -132.7 dBFS** | temp probe, removed; numbers in the #12 report |
 | Seek | local, measured 0 ms | `docs/ERRORS.md` E-009 |
+| Position after seek | `base_frames + (frames_played − seek_base_played)`, where `seek_base_played` is the cumulative counter read after the output is silenced and cleared, immediately before reactivation | DECISION #14; `core/src/playback/engine.rs`; the counter itself is never reset |
 
 ---
 
@@ -312,10 +314,11 @@ Degradation rules already honoured:
 | 4 | No automated licence check in CI | the first dependency added after 2026-12-04 (manual re-check) | — |
 | 5 | Output is F32-only | if a device reports an I16 mix format | — |
 | 6 | No UI/FFI layer, so nothing is verified end-to-end through Compose | M7 | — |
-| 11 | Opus seek placement within one packet (measured 2 ms early); reported position exact | (a) >10 ms on a real Opus stream, (b) a feature needing sub-packet alignment, (c) a lyrics/position lag traced to seek placement | #9 |
+| 11 | Opus seek placement within one packet (measured 2 ms early); the reported position follows the formula above and is exact after a mid-track seek (#14) | (a) >10 ms on a real Opus stream, (b) a feature needing sub-packet alignment, (c) a lyrics/position lag traced to seek placement | #9, #14 |
 | 14 | A seek past the downloaded edge waits for the sequential download (7.28 s to 90 s of a 213 s track, live); the target is remembered, the output stays silent while it waits, then playback resumes there | M4 or the first scrubbing UI: seek beyond the downloaded range needs a ranged fetch at the target | #11 |
 | 13 | ~~`opus-decoder` 0.1.1 is vendored with one local patch (anti-collapse mask in `u32`)~~ — repaid by DECISION #12: `rusty-opus` 1.2.1 is unmodified from crates.io, has no dependencies or build script, and `vendor/opus-decoder` is gone | — | #10, #12 |
 | 15 | `rusty-opus` carries 113 `unsafe` blocks and 74 `unsafe fn` in 42,412 lines and has a single maintainer, while decoding network bytes | any one: a published memory-safety advisory; no upstream release for 12 months; an unexplained crash or caught decoder fault in the field; the owner asks for process isolation | #12 |
+| 16 | ~~A mid-track seek reported the target plus the pre-seek position, because the cumulative output counter was never rebased~~ — repaid by DECISION #14: the counter is snapshotted when a seek takes effect, and the formula is above | — | #14 |
 | 7 | Android untestable (no SDK on the build machine) | M8 | E-002 |
 
 Risk: the whole streaming path depends on `innertube-rs` internals and one
@@ -331,7 +334,7 @@ so a bump is a deliberate version change rather than a re-applied hand fix
 
 ```bash
 cargo check --all-targets
-cargo test                      # 126 tests, re-run 2026-12-08 (session 18)
+cargo test                      # 130 tests, re-run 2026-12-09 (session 20)
 INFI_REQUIRE_FFMPEG=1 cargo test -p infi-g-core --test opus_conformance
                                 # the Opus gate: a missing ffmpeg CLI fails here
 cargo test --release --test opus_conformance   # same gate with overflow checks

@@ -73,11 +73,12 @@ Answered (ruling recorded in `DECISIONS-GIVEN.md`):
 | #6 | Refresher is mandatory and returns only a URL; the engine owns resume |
 | #7 | An exhausted chain is Transient unless every client lacked AAC; classified from all failures |
 | #8 | `Stop`, `Pause` and `Load` are answered on a cancellable loader thread (M1.5) |
-| #9 | Opus seek placement within one packet is accepted; the reported position is exact |
+| #9 | Opus seek placement within one packet is accepted; the reported position is exact (mid-track case fixed by #14) |
 | #10 | The `opus-decoder` 0.1.1 panic was fixed by the vendored patch, then retired by #12 |
 | #11 | `Play`/`Seek`/`Pause`/`SetVolume` issued during a load are remembered, latest wins |
 | #12 | Swap to `rusty-opus` 1.2.1 with a 320 ms seek pre-roll; all gates green |
 | #13 | Roadmap v1: backend B1–B7 first, UI after B7; parallel lyrics rule |
+| #14 | A mid-track seek reports target + elapsed since the seek; the cumulative output counter is snapshotted, never reset |
 
 ## What is in this folder
 
