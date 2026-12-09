@@ -65,6 +65,15 @@ When done, post ONE comment on the issue titled `## IMPLEMENTATION REPORT`:
 Do not close the issue. Close it only after the Consultant posts
 `## REVIEW: ACCEPTED`, using `state_reason` `completed`.
 
+## CLEAN-CHECKOUT RULE
+
+Before posting an `## IMPLEMENTATION REPORT`, check out the pushed commit in a
+fresh clone (or a clean worktree) and run `cargo check --all-targets`,
+`cargo test` and `cargo clippy --all-targets -- -D warnings` there. Cite that
+SHA in the report and state that the run was on a clean checkout. A report
+measured on a working tree does not count: the committed tree is what merges,
+and a working tree can hide a manifest or a file that was never pushed.
+
 ## ESCALATING
 
 To ask a question, open a new issue labelled `consultation-needed` using the
