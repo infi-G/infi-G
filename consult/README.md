@@ -55,10 +55,11 @@ The Consultant answers **in the issue** with a `DECISION:` block; the implemente
 implements it exactly as written, records it in `DECISIONS-GIVEN.md` with its
 commits, and closes the issue listing each acceptance criterion.
 
-Open (2026-12-08): [#4](../../issues/4), [#12](../../issues/12) and
-[#13](../../issues/13) are implemented and wait for the owner's
-`REVIEW: ACCEPTED`. The next backend item (B1.2, the AAC-first candidate list)
-waits for the next `DECISION`; nothing else is in flight.
+Open (2026-12-09): [#14](../../issues/14) is the mid-track seek position found
+by the #4 check; [#4](../../issues/4) and [#12](../../issues/12) stay open on it.
+[#13](../../issues/13) is closed completed. The next backend item (B1.2, the
+AAC-first candidate list) waits for the next `DECISION`; nothing else is in
+flight.
 
 Answered (ruling recorded in `DECISIONS-GIVEN.md`):
 

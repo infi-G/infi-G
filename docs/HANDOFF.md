@@ -11,12 +11,12 @@ is next, and what is blocking.
 | Field | Value |
 | --- | --- |
 | Agent | **deepseek-opencode** |
-| Date and time | 2026-12-08 (session 18, docs audit) |
-| Issue and decision | #12 implemented (`34222ea`, manifest fix in `61619e7`): `rusty-opus` 1.2.1 replaces the vendored `opus-decoder`, seek pre-roll 320 ms, all conformance/probe/seek/hardening gates green. #13 recorded as one documentation commit: Roadmap v1, backend B1–B7 first, UI only after B7 |
-| Last green commit and test count | `ab56634` (latest code `61619e7`); **126** tests (119 lib, 1 loader cancellation, 4 Opus conformance, 1 Opus throughput, 1 Opus mutation), re-run on 2026-12-08; check and clippy were clean at `61619e7`; debug + release conformance with `INFI_REQUIRE_FFMPEG=1` |
+| Date and time | 2026-12-09 (session 19, #4/#12 review checks) |
+| Issue and decision | #4/#12 review checks posted. Check 1 (real WebM through `DecodedStream::open` + engine) passes playback at 0.9995 played/wall and `Moved` on the demuxer seek, but the engine reports 90 190 ms after `seek(60_000)` from 30 s: target + pre-seek position, filed as **#14**. Check 2 (ten more debug passes) found **no repeating index**. #13 closed completed; #4/#12 stay open on #14 |
+| Last green commit and test count | `ed2045c`; **126** tests (119 lib, 1 loader cancellation, 4 Opus conformance, 1 Opus throughput, 1 Opus mutation). Re-run on a fresh clone of the pushed commit on 2026-12-09: `cargo check --all-targets` and `cargo clippy --all-targets -- -D warnings` clean (new clean-checkout rule in `consult/IMPLEMENTER.md`) |
 | WIP branch | none — work is on `main`, pushed |
-| Acceptance items done | #8 M1.5 (loader thread, 250 ms Stop, stale-load rejection, leak test, `Send`), #11 remembered Seek, #10 (panic guard, transient fixture, three real streams), #4 speed criterion after #12, #9, #12, #13 |
-| Acceptance items remaining | (a) B1.2 (#2 AAC-first candidate list) and B2 onward — blocked until the owner posts the next DECISION; (b) M2 UI-side 80 ms debounce + cancellation, play-from-dropdown now live in M7; (c) UI implementation starts after B7 |
+| Acceptance items done | #8 M1.5 (loader thread, 250 ms Stop, stale-load rejection, leak test, `Send`), #11 remembered Seek, #10 (panic guard, transient fixture, three real streams), #4 speed criterion after #12, #9, #12 (check 2), #13; #4 check 1 passes playback, demux and underrun proxy |
+| Acceptance items remaining | (a) #14, the mid-track seek position, blocks the exact-position half of #4 check 1 and therefore #4/#12; (b) B1.2 (#2 AAC-first candidate list) and B2 onward — blocked until the owner posts the next DECISION; (c) M2 UI-side 80 ms debounce + cancellation, play-from-dropdown now live in M7; (d) UI implementation starts after B7 |
 | Commands to resume | `cd /c/Users/aryan/Documents/infi-G && git status && cargo test && INFI_REQUIRE_FFMPEG=1 cargo test -p infi-g-core --test opus_conformance -- --nocapture` |
 
 Related docs:
@@ -32,6 +32,30 @@ Related docs:
   `consultation-needed`.
 
 ---
+
+## 2026-12-09 — Session 19: #4/#12 review checks, clean-checkout rule (#13 closed)
+
+- **Check 1 (real WebM, #4).** `WNcsUNKlAKw` re-downloaded with `yt-dlp` (itag
+  251, 5 791 076 bytes, 313.90 s), served over loopback HTTP range and taken
+  through `DecodedStream::open` with the production `ChainRefresher`, then the
+  engine. Open 0.161 s, first 30 s at 232.8x, 30 s of playback delivered
+  30.040 s against 30.055 s wall (**played/wall 0.9995**, 15 ms missing), and
+  `DecodedStream::seek(60_000)` returned `Moved`. The engine's reported
+  position after `seek(60_000)` from 30 s was **90 190 ms**: target plus
+  pre-seek position. Reproduced from 0/3/10 s (60 480 / 63 490 / 70 480 ms).
+  Cause: `Engine::position_frames()` adds `base_frames` to the cumulative
+  `AudioOutput::frames_played()`, which a seek never rebases. Filed as **#14**;
+  #4 and #12 were **not** closed because criterion 7's exact position fails.
+- **Check 2 (mutation, #12).** Ten more debug passes of the `WNcsUNKlAKw`
+  mutation run, seed 20261208: 55 packets over 50 ms, 55 distinct indices,
+  **zero repeats**; 0 panics, outcome counts unchanged. A first batch of ten
+  was discarded as host-contaminated (passes 3-5x slower); the five indices
+  slow in both batches decode in 0.8-2.8 ms median on a fresh decoder.
+- **Process rule.** `consult/IMPLEMENTER.md` now requires a fresh-clone run of
+  `cargo check --all-targets`, `cargo test` and `cargo clippy --all-targets --
+  -D warnings` at the pushed SHA before any `## IMPLEMENTATION REPORT`, citing
+  that SHA. Verified here at `ed2045c`: 126 tests, check and clippy clean.
+- #13 closed as completed. B1.2 and later remain blocked on the next DECISION.
 
 ## 2026-12-08 — Session 17: Opus decoder swapped to `rusty-opus` (#12) and Roadmap v1 recorded (#13)
 
