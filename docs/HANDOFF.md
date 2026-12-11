@@ -11,13 +11,13 @@ is next, and what is blocking.
 | Field | Value |
 | --- | --- |
 | Agent | **deepseek-opencode** |
-| Date and time | 2026-12-09 (session 20, #14 seek-position fix) |
-| Issue and decision | **#14** implemented on `main` (DECISION 2026-12-09): snapshot `frames_played()` when a seek takes effect and report `base_frames + (frames_played − snapshot)`. New tests cover playing seeks from 0/3/10 s, consecutive seeks, paused seek, end seek and the deferred load seek. #4/#12 stay open until the repeated end-to-end check shows the exact mid-track position |
-| Last green commit and test count | the #14 commit; **130** tests (123 lib incl. 4 new seek tests, 1 loader cancellation, 4 Opus conformance, 1 Opus throughput, 1 Opus mutation); `cargo check --all-targets` and `cargo clippy --all-targets -- -D warnings` clean on a fresh clone of the pushed SHA |
+| Date and time | 2026-12-11 (session 21, gate tiers #17) |
+| Issue and decision | **#17** implemented on `main` (DECISION 2026-12-11): three gate tiers, the heavy-job rule and `debug = "line-tables-only"` in `[profile.dev]`. Next: #16 (AAC-first candidate list), then #15 (yt-dlp last resort) |
+| Last green commit and test count | the #17 commit; **130** tests (123 lib, 1 loader cancellation, 4 Opus conformance, 1 Opus throughput, 1 Opus mutation); Tier 2 clean in the working tree and in a fresh clone at the pushed SHA |
 | WIP branch | none — work is on `main`, pushed |
-| Acceptance items done | #8 M1.5 (loader thread, 250 ms Stop, stale-load rejection, leak test, `Send`), #11 remembered Seek, #10 (panic guard, transient fixture, three real streams), #4 speed criterion after #12, #9, #12 (check 2), #13, #14 |
-| Acceptance items remaining | (a) repeat #4 check 1 (real Opus + AAC) to show the exact mid-track position, then close #4/#12 after review; (b) B1.2 (#2 AAC-first candidate list) and B2 onward — blocked until the owner posts the next DECISION; (c) M2 UI-side 80 ms debounce + cancellation, play-from-dropdown now live in M7; (d) UI implementation starts after B7 |
-| Commands to resume | `cd /c/Users/aryan/Documents/infi-G && git status && cargo test && INFI_REQUIRE_FFMPEG=1 cargo test -p infi-g-core --test opus_conformance -- --nocapture` |
+| Acceptance items done | #8 M1.5, #11, #10, #4, #9, #12, #13, #14, #17 |
+| Acceptance items remaining | (a) #16 then #15; (b) B2 onward — blocked until the owner posts the next DECISION; (c) M2 UI-side 80 ms debounce + cancellation, play-from-dropdown now live in M7; (d) UI implementation starts after B7 |
+| Commands to resume | `cd /c/Users/aryan/Documents/infi-G && git status && cargo clippy --all-targets -- -D warnings && INFI_REQUIRE_FFMPEG=1 cargo test` (Tier 2; see `consult/IMPLEMENTER.md`) |
 
 Related docs:
 
@@ -33,7 +33,22 @@ Related docs:
 
 ---
 
-## 2026-12-09 — Session 20: mid-track seek position fixed (#14)
+## 2026-12-11 — Session 21: gate tiers and the dev-profile debug level (#17)
+
+- Tier rules land in `consult/IMPLEMENTER.md` (GATE TIERS) and
+  `docs/ONBOARDING.md` §4: Tier 1 before every push, Tier 2 before every report
+  (working tree plus a fresh clone at the pushed SHA with its own target dir),
+  Tier 3 at the end of a phase or on a dependency change (empty target dir). The
+  separate `cargo check --all-targets` is gone; clippy over all targets covers
+  it. Path triggers decide which slow suite runs. One cargo job or probe at a
+  time per target directory; contaminated runs are repeated.
+- `[profile.dev] debug = "line-tables-only"`. Incremental rebuild medians:
+  default 29.9 s, `line-tables-only` 13.0 s (56.5% faster), `debug = 0` 10.0 s.
+  A throwaway panic still printed `core\tests\zz_panic_probe.rs:3:5`; the probe
+  was deleted and no test changed. The `cargo test -- --list` set is identical:
+  130 tests, empty diff.
+- Next: #16 (AAC-first candidate list), then #15 (yt-dlp last resort). B2 and
+  later stay blocked until the next DECISION.
 
 - `Engine::position_frames()` now returns
   `base_frames + (frames_played − seek_base_played)`. `seek_base_played` is

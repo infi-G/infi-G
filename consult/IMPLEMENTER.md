@@ -59,20 +59,66 @@ When done, post ONE comment on the issue titled `## IMPLEMENTATION REPORT`:
 3. Fallback impact.
 4. Deviations from the decision (none is the expected answer).
 5. Limitations, stated plainly: anything not verified live or not tested.
-6. Commands run: `cargo check --all-targets`, `cargo test`, `cargo clippy
-   --all-targets -- -D warnings`, with the test count.
+6. Commands run at Tier 2 (see GATE TIERS): the working-tree clippy and full
+   test, then the clean-checkout clippy and full test, each with its wall time,
+   plus the clean-checkout SHA and the test count.
 
 Do not close the issue. Close it only after the Consultant posts
 `## REVIEW: ACCEPTED`, using `state_reason` `completed`.
 
-## CLEAN-CHECKOUT RULE
+## GATE TIERS
 
-Before posting an `## IMPLEMENTATION REPORT`, check out the pushed commit in a
-fresh clone (or a clean worktree) and run `cargo check --all-targets`,
-`cargo test` and `cargo clippy --all-targets -- -D warnings` there. Cite that
-SHA in the report and state that the run was on a clean checkout. A report
-measured on a working tree does not count: the committed tree is what merges,
-and a working tree can hide a manifest or a file that was never pushed.
+Three tiers replace the old "always run all three commands" rule. Tiers exist to
+keep the same coverage without paying for a full clean build per commit
+(DECISION #17). Remove no test, ignore no test and change no test bound at any
+tier.
+
+**Tier 1 — before every push, in the working tree.**
+
+```bash
+cargo clippy --all-targets -- -D warnings
+cargo test --lib <filter for the changed modules>
+```
+
+Then the suites the changed paths trigger:
+
+| Paths changed | Also run |
+| --- | --- |
+| `core/src/playback/opus.rs`, `core/src/playback/decoder.rs`, `core/tests/opus_*.rs`, `core/tests/fixtures/`, or a `rusty-opus` entry in `Cargo.toml`/`Cargo.lock` | all three Opus suites (`opus_conformance`, `opus_throughput`, `opus_mutation`) with `INFI_REQUIRE_FFMPEG=1` |
+| `core/src/playback/engine.rs`, `loader.rs`, `output.rs`, `refresh.rs`, `convert.rs`, or `core/src/streaming/refresher.rs` | `cargo test --lib playback::engine` (these open the audio device) |
+| anything under `core/src/streaming/` | `cargo test --lib streaming` |
+| `Cargo.toml`, `Cargo.lock`, any `[profile.*]` section, or the toolchain | straight to Tier 2 |
+
+The separate `cargo check --all-targets` is gone: `clippy --all-targets` compiles
+the same code and fails on the same errors.
+
+**Tier 2 — before every IMPLEMENTATION REPORT.**
+
+```bash
+cargo clippy --all-targets -- -D warnings
+INFI_REQUIRE_FFMPEG=1 cargo test
+```
+
+Run those in the working tree, then in a fresh clone at the pushed SHA with its
+own `CARGO_TARGET_DIR` (never the working tree's) and the same two commands. Cite
+the SHA and the wall times in the report. A report measured only on a working
+tree does not count: the committed tree is what merges.
+
+**Tier 3 — at the end of every phase, and whenever `Cargo.lock` changes a
+dependency version.** The same clean-checkout run with an **empty** target
+directory. This is the only tier that pays the cold-build cost.
+
+**Heavy-job rule.** One `cargo` invocation or probe at a time per target
+directory, and no probe, mutation pass or loop while a gate runs. A run taken
+while the host was busy is contaminated: mark it and repeat it.
+
+**Proof loops.** Flake loops and large mutation runs only when a DECISION asks
+for them, with the count the DECISION sets. The suite keeps the small in-suite
+versions; the loop itself is a one-off (DECISION #17).
+
+The Opus conformance tests need the `ffmpeg` CLI on `PATH`; without
+`INFI_REQUIRE_FFMPEG=1` a missing `ffmpeg` turns them into silent skips, so any
+run that counts as a gate sets it.
 
 ## ESCALATING
 
@@ -104,8 +150,9 @@ counts.
   `docs/HANDOFF.md`.
 - **Recovery.** On taking over, run `git status`. If the working tree is dirty,
   commit it unchanged to `wip/recovered-<date>` before touching anything, and
-  never discard it. Then pull, run `cargo check --all-targets`, `cargo test` and
-  `cargo clippy --all-targets -- -D warnings`, and compare with the last
-  reported test count. If they disagree, report that before writing code.
+  never discard it. Then pull, run the Tier 2 working-tree commands
+  (`cargo clippy --all-targets -- -D warnings` and
+  `INFI_REQUIRE_FFMPEG=1 cargo test`), and compare with the last reported test
+  count. If they disagree, report that before writing code.
 - **No chat memory.** Never rely on anything the owner told a previous agent in
   chat. If it is not in the repository or on an issue, ask the owner.

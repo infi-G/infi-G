@@ -53,3 +53,9 @@ strip = "debuginfo"
 # decoder runs its release conformance gate with overflow checks on (#10, #12).
 [profile.release.package.rusty-opus]
 overflow-checks = true
+
+# DECISION #17: the dev profile keeps file and line information for backtraces
+# (the decoder panic in E-011 was found from a line number) but drops the rest of
+# the debug information. Test builds inherit this profile.
+[profile.dev]
+debug = "line-tables-only"

@@ -560,3 +560,37 @@ deferred load seek, deferred seek retry). New tests cover a playing seek from
 0 s / 3 s / 10 s, consecutive seeks, a paused seek, a seek to within 1 s of the
 end, and the deferred load seek; no existing bound was changed. Status:
 implemented pending review.
+
+
+---
+
+## #17 — Gate tiers, the heavy-job rule and `line-tables-only` test builds
+
+Ruling (2026-12-11, Two-Way Door): adopt time reductions 1–6 as proposed and
+reduction 7 as `debug = "line-tables-only"` in `[profile.dev]` (not
+`debug = 0`), conditional on a measured saving of at least 25% in incremental
+rebuilds. No test is removed, ignored or edited, and no test bound changes.
+
+Tiers. Tier 1, before every push: `cargo clippy --all-targets -- -D warnings`,
+the changed modules, and the path-triggered suites (Opus paths with
+`INFI_REQUIRE_FFMPEG=1`; device paths run `playback::engine`; `core/src/streaming`
+runs the streaming tests). Any manifest, profile or toolchain change goes
+straight to Tier 2. Tier 2, before every report: clippy and the full `cargo test`
+in the working tree, then the same two commands in a fresh clone at the pushed
+SHA with its own `CARGO_TARGET_DIR`. Tier 3, at the end of a phase and on any
+dependency version change: Tier 2 with an empty target directory. One cargo
+invocation or probe at a time per target directory; a contaminated run is
+repeated. Proof loops only when a DECISION asks for them.
+
+Measurement (idle host, `cargo test --lib --no-run`, one touched file under
+`core/src`, three runs each): default **29.9 / 27.5 / 31.2 s** (median 29.9);
+`line-tables-only` **29.3 / 13.0 / 9.0 s** (median 13.0, 56.5% faster);
+`debug = 0` **17.8 / 10.0 / 9.8 s** (median 10.0, 66.6% faster).
+`line-tables-only` clears the 25% bar and keeps file:line: a throwaway panic
+printed `core\tests\zz_panic_probe.rs:3:5`, and the file was deleted. The test
+list is identical before and after: 130 tests, empty diff. `[profile.release]`
+is unchanged.
+
+Recorded in `consult/IMPLEMENTER.md` (GATE TIERS, reporting and recovery),
+`docs/ONBOARDING.md` §4, `consult/README.md` and `consult/STATE.md`.
+Status: implemented.

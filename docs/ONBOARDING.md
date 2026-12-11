@@ -50,24 +50,39 @@ syntax works on Windows here (Git Bash), so `cd /c/Users/aryan/Documents/infi-G`
 ```bash
 cd /c/Users/aryan/Documents/infi-G
 
-# gate (always these three, in this order)
-cargo check --all-targets
-cargo test
+# Tier 1 - before every push. No separate `cargo check`: clippy compiles the
+# same code and fails on the same errors (DECISION #17).
 cargo clippy --all-targets -- -D warnings
+cargo test --lib <changed modules>            # e.g. playback::decoder
 
-# Opus conformance gate (needs the ffmpeg CLI for the reference decode)
-cargo test -p infi-g-core --test opus_conformance -- --nocapture --test-threads=1
-cargo test -p infi-g-core --test opus_throughput -- --nocapture
+# Path-triggered extras (full table in consult/IMPLEMENTER.md):
+INFI_REQUIRE_FFMPEG=1 cargo test --test opus_conformance --test opus_throughput --test opus_mutation
+cargo test --lib playback::engine             # only for device-opening paths
 
-# The gate, with `ffmpeg` required: without INFI_REQUIRE_FFMPEG=1 the two
-# conformance tests print SKIPPED and pass when `ffmpeg` is missing, so plain
-# `cargo test` is not a conformance run.
-INFI_REQUIRE_FFMPEG=1 cargo test -p infi-g-core --test opus_conformance -- --nocapture
+# Tier 2 - before every IMPLEMENTATION REPORT, in the working tree:
+cargo clippy --all-targets -- -D warnings
+INFI_REQUIRE_FFMPEG=1 cargo test
+# then the same two commands in a fresh clone at the pushed SHA, with its own
+# CARGO_TARGET_DIR (never the working tree's), and cite the SHA and wall times.
+
+# Tier 3 - end of every phase and on any dependency version change:
+# Tier 2 in a fresh clone with an EMPTY target directory.
 ```
 
-Run the `INFI_REQUIRE_FFMPEG=1` form before reporting anything about Opus. With
-it set, a missing `ffmpeg` **fails** the test with `INFI_REQUIRE_FFMPEG=1 but
-the ffmpeg CLI is not on PATH: this run is not a gate`.
+Tier definitions, the path-trigger table and the heavy-job rule are in
+`consult/IMPLEMENTER.md` (GATE TIERS). One cargo invocation or probe at a time
+per target directory; a run taken while the host was busy is contaminated and is
+repeated.
+
+The Opus conformance tests need the `ffmpeg` CLI for the reference decode. With
+`INFI_REQUIRE_FFMPEG=1` a missing `ffmpeg` **fails** the test with
+`INFI_REQUIRE_FFMPEG=1 but the ffmpeg CLI is not on PATH: this run is not a
+gate`; without it they print `SKIPPED` and pass, so a plain `cargo test` is not
+a conformance run.
+
+Dev and test builds use `debug = "line-tables-only"` (DECISION #17): a backtrace
+keeps `file:line`, and the rest of the debug information is dropped. The release
+profile is unchanged.
 
 Live examples — each writes `infi-g-smoke.db` in the current directory (gitignored):
 

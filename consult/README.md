@@ -55,11 +55,10 @@ The Consultant answers **in the issue** with a `DECISION:` block; the implemente
 implements it exactly as written, records it in `DECISIONS-GIVEN.md` with its
 commits, and closes the issue listing each acceptance criterion.
 
-Open (2026-12-09): [#14](../../issues/14) is the mid-track seek position found
-by the #4 check; [#4](../../issues/4) and [#12](../../issues/12) stay open on it.
-[#13](../../issues/13) is closed completed. The next backend item (B1.2, the
-AAC-first candidate list) waits for the next `DECISION`; nothing else is in
-flight.
+Open (2026-12-11): [#16](../../issues/16) (B1.2, AAC-first candidate list) and
+[#15](../../issues/15) (B1.3, yt-dlp last resort) are the next items, in that
+order, each with its `DECISION` posted. [#17](../../issues/17) (gate tiers) is
+implemented, pending review. Nothing else is in flight.
 
 Answered (ruling recorded in `DECISIONS-GIVEN.md`):
 
@@ -79,6 +78,7 @@ Answered (ruling recorded in `DECISIONS-GIVEN.md`):
 | #12 | Swap to `rusty-opus` 1.2.1 with a 320 ms seek pre-roll; all gates green |
 | #13 | Roadmap v1: backend B1–B7 first, UI after B7; parallel lyrics rule |
 | #14 | A mid-track seek reports target + elapsed since the seek; the cumulative output counter is snapshotted, never reset |
+| #17 | Three gate tiers and the heavy-job rule replace the three-command gate; dev/test builds use `debug = "line-tables-only"` |
 
 ## What is in this folder
 
@@ -104,6 +104,9 @@ Answered (ruling recorded in `DECISIONS-GIVEN.md`):
 - `LICENSES/` — full texts and `NOTICE` for every non-MIT component.
 - Commits are conventional (`feat:`, `fix:`, `docs:`, …) and list every task
   bundled into them.
-- The verification gate is `cargo check --all-targets`, `cargo test`,
-  `cargo clippy --all-targets -- -D warnings`, plus the live examples where a
-  network or audio device is needed.
+- The verification gate has three tiers (DECISION #17, details in
+  `IMPLEMENTER.md`): Tier 1 before every push (clippy plus the changed modules
+  and path-triggered suites), Tier 2 before every report (clippy and the full
+  `cargo test`, in the working tree and in a fresh clone at the pushed SHA), and
+  Tier 3 at the end of a phase or on a dependency change (Tier 2 with an empty
+  target directory). Live examples still cover the network and the audio device.
