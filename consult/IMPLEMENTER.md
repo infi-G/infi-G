@@ -96,11 +96,16 @@ the same code and fails on the same errors.
 
 ```bash
 cargo clippy --all-targets -- -D warnings
+cargo clippy --all-targets --features test-knob -- -D warnings
 INFI_REQUIRE_FFMPEG=1 cargo test
 ```
 
+The second clippy line is required whenever the change touches code behind the
+off-by-default `test-knob` feature: the default run does not compile that code
+(REVIEW #16). Run it both here and in the fresh clone.
+
 Run those in the working tree, then in a fresh clone at the pushed SHA with its
-own `CARGO_TARGET_DIR` (never the working tree's) and the same two commands. Cite
+own `CARGO_TARGET_DIR` (never the working tree's) and the same commands. Cite
 the SHA and the wall times in the report. A report measured only on a working
 tree does not count: the committed tree is what merges.
 
@@ -146,6 +151,9 @@ counts.
 - **Commit small, push often.** Commit only when the tests pass. After every
   passing step push to `wip/<agent>-issue-<N>`. Merge to `main` only when the
   whole issue's acceptance criteria pass.
+- **Never rewrite pushed history.** Once a commit is on a remote branch, fix
+  forward with a follow-up commit. No `--amend`, rebase, force-push or history
+  edit on a pushed branch — even to correct your own mistake (REVIEW #15).
 - **Keep the trail current.** After every commit, update "Current task" in
   `docs/HANDOFF.md`.
 - **Recovery.** On taking over, run `git status`. If the working tree is dirty,

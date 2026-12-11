@@ -59,10 +59,12 @@ Examples: `resolve` (URL only), `play` (live playback + optional seek), `probe`
 
 ## Verified — measured (numbers, not adjectives)
 
-- Gate (DECISION #17), measured 2026-12-11: `cargo clippy --all-targets --
-  -D warnings` clean and `INFI_REQUIRE_FFMPEG=1 cargo test` **148/148** (141 lib,
-  1 loader cancellation, 4 Opus conformance, 1 Opus throughput, 1 Opus mutation),
-  in the working tree and in a fresh clone at the reported SHA. Tier 1 is clippy
+- Gate (DECISION #17), measured 2026-12-11 (after the REVIEW #15 follow-up
+  commit): `cargo clippy --all-targets -- -D warnings` and
+  `cargo clippy --all-targets --features test-knob -- -D warnings` both clean,
+  and `INFI_REQUIRE_FFMPEG=1 cargo test` **151/151** (144 lib, 1 loader
+  cancellation, 4 Opus conformance, 1 Opus throughput, 1 Opus mutation), in the
+  working tree and in a fresh clone at the reported SHA. Tier 1 is clippy
   plus the changed modules and the path-triggered suites. Dev/test builds use
   `debug = "line-tables-only"`: incremental rebuild median **13.0 s** against
   **29.9 s** for the default (three runs each, one touched file), and a backtrace
@@ -83,7 +85,10 @@ Examples: `resolve` (URL only), `play` (live playback + optional seek), `probe`
   in 37.0 s of wall** (1.000). The nonexistent id `aaaaaaaaaaa` returned
   **Permanent** (`This video is unavailable`). The default chain still reported
   3 sources and `web_remix` won, so the sidecar never displaced an earlier
-  client.
+  client. REVIEW #15 follow-ups: the tree kill is bounded at **10 s** (a stuck
+  `taskkill` falls back to the direct kill; test with a helper that outlives its
+  bound), and the device gate recovers from a poisoned lock (regression test), so
+  a panicking engine test cannot turn later device opens into a cascade.
 - Search chain (M2): `SearchService` answers from the local FTS index when the
   network fails (`local: true`), keeps the network error when the library has
   no match, serves a cached prefix while offline, and never calls the network

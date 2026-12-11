@@ -4,16 +4,24 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::db::Database;
 
-/// One audio device at a time across the lib suite.
+/// One audio device open at a time across the lib suite.
 ///
 /// Opening the Windows output device costs ~0.75 s idle and up to 10 s when
 /// several tests open devices at once, which is long enough to starve a test's
-/// event timeout (`a_refused_stream_is_refreshed_and_loads`, #8). The guard is
-/// held for as long as the output stream is alive, so tests take turns. Nothing
-/// in production takes this lock.
+/// event timeout (`a_refused_stream_is_refreshed_and_loads`, #8). The gate
+/// covers the open itself in `AudioOutput::open` and is released before it
+/// returns, so a test waits at most one device open. Nothing in production
+/// takes this lock.
+///
+/// A panicking test poisons the lock; the data is `()`, so recovering the
+/// guard is always sound. Recovering means one failed test cannot turn every
+/// later device open into a lock failure and look like a cascade (REVIEW #15,
+/// follow-up 3). The regression test below pins the recovery.
 pub(crate) fn audio_device() -> std::sync::MutexGuard<'static, ()> {
     static DEVICE: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    DEVICE.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    DEVICE
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
 /// A fresh, migrated database in the OS temp directory.
@@ -32,7 +40,9 @@ pub async fn temp_database() -> Database {
         std::process::id()
     ));
 
-    Database::connect(&path).await.expect("connect temp database")
+    Database::connect(&path)
+        .await
+        .expect("connect temp database")
 }
 
 /// A real local HTTP server with scripted answers.
@@ -50,7 +60,9 @@ pub mod http {
     #[derive(Clone)]
     pub enum Step {
         /// Serve from the requested offset, at most `limit` bytes, then close.
-        Send { limit: Option<usize> },
+        Send {
+            limit: Option<usize>,
+        },
         Refuse(u16),
     }
 
@@ -180,4 +192,26 @@ pub fn wav_bytes(seconds: f32, sample_rate: u32) -> Vec<u8> {
     }
 
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::audio_device;
+
+    /// REVIEW #15, follow-up 3: a panicking test poisons the device gate, and
+    /// the next test must still get it instead of failing on `PoisonError`.
+    #[test]
+    fn the_device_gate_survives_a_panicking_holder() {
+        let panicked = std::thread::spawn(|| {
+            let _gate = audio_device();
+            panic!("simulated test failure while holding the device gate");
+        })
+        .join();
+        assert!(panicked.is_err(), "the holder must panic");
+
+        // The lock is now poisoned. Recovery must hand the guard back rather
+        // than panic; a poisoned gate would fail every later device open.
+        let recovered = audio_device();
+        drop(recovered);
+    }
 }

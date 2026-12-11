@@ -347,6 +347,32 @@ decoder and the output queue; same-rate tracks bypass it entirely.
 
 ---
 
+## Flake recurrence log — audio-device engine tests
+
+Gate-reliability record for the audio-device flake. The real fix is the
+`AudioOutput` test double (measurement consultation filed from #17); until then
+every recurrence is recorded here. An entry needs the test name, the first
+failure text, and the host state at the time.
+
+| # | Date | Commit | Test(s) | Host state | Outcome |
+| --- | --- | --- | --- | --- | --- |
+| 1 | 2026-12-11 | `3d17aba` (#16) | `a_refused_stream_is_refreshed_and_loads` | Working tree, full 134-test lib suite in parallel, other engine tests opening devices | Failed once; passed standalone and in the next Tier 2 run. |
+| 2 | 2026-12-11 | `54f5d81` (#15) | `a_refused_stream_is_refreshed_and_loads` first, then `a_decoder_error_fails_the_track_instead_of_crashing`, `a_stale_load_never_becomes_the_loaded_track`, `a_new_load_clears_the_intent_of_the_previous_one`, `a_deferred_seek_applied_after_loading_reports_exactly_its_target`, `pause_then_play_during_loading_ends_playing`, `play_before_the_load_finishes_starts_playback` | Working tree, full suite immediately after a clippy run; host busy | First failure `Loaded must arrive after a refresh: [State(Loading)]`; the panic held the device and six engine tests failed behind it. Two full reruns green (148/148). |
+| 3 | 2026-12-11 | `54f5d81` (#15) | Same seven tests | Fresh clone in `opus-eval\tier2`, own target dir, `CARGO_BUILD_JOBS=2`, host still loaded from the build | Same first failure and the same six cascades; the test passed standalone in 2.15 s and the full clean rerun was 148/148. |
+
+Known pattern: the first failure is the signal — the device open misses the
+test's 10 s event window when several tests contend for it. The panic then
+leaves the engine's device open, so the later failures in the same run are
+collateral, not independent bugs. Judge a red run by its first audio failure and
+always rerun standalone before treating it as a regression.
+
+Cheap mitigations in place (not the fix): `test_support::audio_device()` now
+recovers the guard from a poisoned lock with a regression test, so one panic
+cannot fail every later device open; the engine tests are serialised per
+changed path by the Tier 1 table.
+
+---
+
 ## Template
 
 ```text

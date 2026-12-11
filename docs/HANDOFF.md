@@ -11,9 +11,9 @@ is next, and what is blocking.
 | Field | Value |
 | --- | --- |
 | Agent | **deepseek-opencode** |
-| Date and time | 2026-12-11 (session 21, #17 gate tiers, #16 AAC-first then #15 yt-dlp) |
-| Issue and decision | **#15** implemented on `main` (DECISION 2026-12-11): optional user-installed yt-dlp sidecar last in the chain, 15 s deadline with tree kill, 1 MiB stdout cap, fixed failure table, URL host validation. Next: B2 onward, waiting for the owner's next DECISION |
-| Last green commit and test count | the #15 commit; **148** tests (141 lib, 1 loader cancellation, 4 Opus conformance, 1 Opus throughput, 1 Opus mutation); Tier 2 clean in the working tree and in a fresh clone at the pushed SHA |
+| Date and time | 2026-12-11 (session 21, #17 gate tiers, #16 AAC-first, #15 yt-dlp, REVIEW #15 follow-ups) |
+| Issue and decision | **#17**, **#16** and **#15** closed as completed after the REVIEW #15 follow-up commit. Next: B2 onward, waiting for the owner's next DECISION |
+| Last green commit and test count | the REVIEW #15 follow-up commit (tip of `main`); **151** tests (144 lib, 1 loader cancellation, 4 Opus conformance, 1 Opus throughput, 1 Opus mutation); clippy clean with and without `test-knob`, Tier 2 clean in the working tree and in a fresh clone at the pushed SHA |
 | WIP branch | none — work is on `main`, pushed |
 | Acceptance items done | #8 M1.5, #11, #10, #4, #9, #12, #13, #14, #17, #16, #15 |
 | Acceptance items remaining | (a) B2 onward — blocked until the owner posts the next DECISION; (b) M2 UI-side 80 ms debounce + cancellation, play-from-dropdown now live in M7; (c) UI implementation starts after B7 |
@@ -30,6 +30,28 @@ Related docs:
   `PLAYBOOK.md`, authoritative `PROJECT.md` / `ARCHITECTURE.md`, `STATE.md`,
   `DECISIONS-GIVEN.md`; live consultations are GitHub issues labelled
   `consultation-needed`.
+
+---
+
+## 2026-12-11 — Session 21: REVIEW #15 follow-ups
+
+- The tree kill after the 15 s deadline is now bounded at **10 s**. On expiry
+  the helper is killed (`kill_on_drop`) and the direct child kill still runs, so
+  a stuck `taskkill` can no longer defeat the deadline. Pinned by tests: the
+  constant is 10 s, and a helper that sleeps past an 800 ms bound is killed and
+  never writes its marker.
+- `test_support::audio_device()` recovers the guard from a poisoned lock, with
+  a regression test that panics while holding it and then reacquires it. One
+  failing engine test can no longer turn every later device open into a cascade.
+  The true fix remains the `AudioOutput` test double consultation.
+- `consult/IMPLEMENTER.md` gains the two standing rules: never rewrite pushed
+  history (fix forward), and Tier 2 also runs
+  `cargo clippy --all-targets --features test-knob -- -D warnings` whenever the
+  change touches feature-gated code. `docs/ERRORS.md` gains a flake-recurrence
+  log (test names, host state, first failure, outcome) for the audio-device
+  flake. Recurrence 3 is recorded from the #15 clean run.
+- Tests: **151** (144 lib; 3 new). `#17`, `#16` and `#15` closed as completed.
+  Four consultation issues filed for the next block; none started.
 
 ---
 

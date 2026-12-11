@@ -208,13 +208,13 @@ async fn run_with_deadline(
             // PyInstaller launcher runs the real yt-dlp as a child), and those
             // children keep our pipes open. Kill the tree before the direct
             // child, while the tree still exists; `taskkill` is a Windows
-            // system executable, not a shell. It is awaited because killing
-            // the parent first would orphan the children and make `/T` unable
-            // to find them; a helper that had to start under load took over
-            // 2 s, so no short timeout gates it.
+            // system executable, not a shell. The helper is bounded at
+            // `KILL_TREE_LIMIT` (10 s): if it is stuck, it is killed and the
+            // direct kill below still runs, so a broken taskkill cannot defeat
+            // the 15 s deadline.
             #[cfg(windows)]
             if let Some(pid) = child.id() {
-                kill_tree(pid).await;
+                let _ = kill_tree(pid).await;
             }
             let _ = child.kill().await;
             Err(AppError::transient(
@@ -240,10 +240,17 @@ async fn run_with_deadline(
     }
 }
 
-/// `taskkill /F /T` on the timed-out tree, awaited. Failure is ignored: the
-/// direct kill still runs, and the deadline error is already decided.
+/// Hard upper bound on the tree-kill helper (follow-up 1 of REVIEW #15). The
+/// 15 s deadline covers the tool; the helper may spend at most this much on
+/// top of it, and the direct child kill runs regardless.
 #[cfg(windows)]
-async fn kill_tree(pid: u32) {
+const KILL_TREE_LIMIT: Duration = Duration::from_secs(10);
+
+/// `taskkill /F /T` on the timed-out tree, bounded by `KILL_TREE_LIMIT`.
+/// Failure or expiry is ignored: the direct kill still runs, and the deadline
+/// error is already decided.
+#[cfg(windows)]
+async fn kill_tree(pid: u32) -> bool {
     let mut command = Command::new("taskkill");
     command
         .args(["/F", "/T", "/PID", &pid.to_string()])
@@ -251,7 +258,16 @@ async fn kill_tree(pid: u32) {
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .creation_flags(CREATE_NO_WINDOW);
-    let _ = command.status().await;
+    kill_within(command, KILL_TREE_LIMIT).await
+}
+
+/// Runs a helper command with a hard bound. On expiry the future is dropped,
+/// which drops the child; `kill_on_drop` kills it. Returns whether the helper
+/// finished successfully before the bound.
+#[cfg(windows)]
+async fn kill_within(mut command: Command, limit: Duration) -> bool {
+    command.kill_on_drop(true);
+    matches!(timeout(limit, command.status()).await, Ok(Ok(status)) if status.success())
 }
 
 async fn read_capped<R: AsyncRead + Unpin>(
@@ -811,6 +827,54 @@ mod tests {
         assert_eq!(
             survivors, "0",
             "no child of the timed-out sidecar may survive within 20 s"
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn the_tree_kill_is_bounded_at_ten_seconds() {
+        assert_eq!(KILL_TREE_LIMIT, Duration::from_secs(10));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_stuck_tree_helper_is_killed_at_the_bound() {
+        // Stand-in for a `taskkill` that never returns. PowerShell is a single
+        // process, so dropping it (kill_on_drop) leaves no grandchild behind.
+        let dir = temp_dir("stuck-kill");
+        let marker = dir.join("done.txt");
+        let script = format!(
+            "Start-Sleep -Seconds 5; Set-Content -LiteralPath '{}' -Value done",
+            marker.display()
+        );
+        let mut command = Command::new("powershell.exe");
+        command
+            .args(["-NoProfile", "-Command", &script])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("runtime");
+        let started = std::time::Instant::now();
+        let completed = runtime.block_on(kill_within(command, Duration::from_millis(800)));
+        let elapsed = started.elapsed();
+        runtime.shutdown_background();
+
+        assert!(
+            !completed,
+            "a helper past its bound must not report success"
+        );
+        assert!(
+            elapsed < Duration::from_secs(4),
+            "the bound must be enforced, not waited out (took {elapsed:?})"
+        );
+        std::thread::sleep(Duration::from_millis(500));
+        assert!(
+            !marker.exists(),
+            "the bounded helper must be killed, not allowed to finish"
         );
     }
 
