@@ -1,6 +1,6 @@
 # INFI-G — State Snapshot for the Senior Consultant
 
-Snapshot: 2026-12-09, session 20 (#14 seek-position fix).
+Snapshot: 2026-12-11, session 21 (#17 gate tiers, #16 AAC-first).
 Repo: `infi-G/infi-G` (**public**), branch `main`, MIT, no GPL/AGPL code.
 Trail: `docs/HANDOFF.md` (sessions, newest first), `docs/BUILD-PLAN.md`
 (milestones), `docs/ERRORS.md` (every real failure + fix), `docs/API_DECISIONS.md`
@@ -27,12 +27,10 @@ features (playlist import, scrobbling, private playlists).
 | M8 Android | not started — **no Android SDK on this machine** (`ANDROID_HOME` empty) |
 | Work order | **UI implementation starts after B7**; backend B1–B7 first (Roadmap v1, owner-approved 2026-12-07) |
 
-Open now: **#14** is fixed on `main` (DECISION #14) and awaits the owner's
-review plus the repeat of the #4 end-to-end check; **#4** and **#12** stay open
-until that rerun shows the exact mid-track position. #13 is closed completed.
-The next backend item is **B1.2** (AAC-first candidate list), then **B1.3**
-(yt-dlp last-resort source); both wait for the owner's next DECISION. Nothing
-is in progress.
+Open now: **#17** (gate tiers, `line-tables-only`) and **#16** (AAC-first
+candidate list) are implemented on `main` and await review. The next backend item
+is **#15** (yt-dlp last-resort source), then B2 onward; B2 waits for the owner's
+next DECISION. Nothing is in progress.
 
 ## What exists in code
 
@@ -43,8 +41,8 @@ is in progress.
 | `core/src/logging.rs` | rotating logs, `errors.log` mirror, crash dumps, panic hook |
 | `core/src/db/` + `migrations/0001_initial.sql` | dual SQLite pools (1 writer, N readers), full schema incl. FTS5 |
 | `core/src/streaming/cache.rs` | `stream_cache`, 4 h TTL, expired = miss, `invalidate`, `prune_expired` |
-| `core/src/streaming/resolve.rs` | `Client::CHAIN`, `StreamSource` trait, `ResolveChain` (cache → WEB_REMIX → ANDROID_VR → yt-dlp), `refresh` for 403 |
-| `core/src/streaming/innertube.rs` | both InnerTube clients on one session, per-request client identity, MP4/AAC filter |
+| `core/src/streaming/resolve.rs` | `Client::CHAIN`, `StreamSource` trait, `ResolveChain` (cache → WEB_REMIX → ANDROID_VR → yt-dlp; AAC first across all clients, Opus only when no client has AAC), `refresh` for 403 |
+| `core/src/streaming/innertube.rs` | both InnerTube clients on one session, per-request client identity, AAC/MP4 pass then Opus/WebM pass |
 | `core/src/streaming/search.rs` | `MusicSearch`: music suggestions, four-group parallel search (one task per group), song pagination, `SearchHit`/album/artist/playlist mapping, duration parsing |
 | `core/src/streaming/search_service.rs` | `SearchService`: network search with local FTS fallback, 0 ms local paint, bounded prefix/query cache |
 | `core/src/db/search.rs` | `search_local`: FTS5 query with quoted tokens, prefix match, bm25 ranking — the offline half of the search chain |
@@ -62,7 +60,7 @@ Examples: `resolve` (URL only), `play` (live playback + optional seek), `probe`
 ## Verified — measured (numbers, not adjectives)
 
 - Gate (DECISION #17), measured 2026-12-11: `cargo clippy --all-targets --
-  -D warnings` clean and `INFI_REQUIRE_FFMPEG=1 cargo test` **130/130** (123 lib,
+  -D warnings` clean and `INFI_REQUIRE_FFMPEG=1 cargo test` **134/134** (127 lib,
   1 loader cancellation, 4 Opus conformance, 1 Opus throughput, 1 Opus mutation),
   in the working tree and in a fresh clone at the reported SHA. Tier 1 is clippy
   plus the changed modules and the path-triggered suites. Dev/test builds use
@@ -71,6 +69,12 @@ Examples: `resolve` (URL only), `play` (live playback + optional seek), `probe`
   still prints `file:line`. The Opus gate runs with `INFI_REQUIRE_FFMPEG=1` and
   in release, because `rusty-opus` runs with overflow checks on in release
   (DECISION #10, #12).
+- Format chain (DECISION #16), live 2026-12-11 on `dQw4w9WgXcQ` (213.1 s):
+  default resolution `web_remix` → **MP4/AAC**, loaded 1.87 s; forced Opus pass
+  (`test-knob` + `INFI_G_TEST_OPUS_ONLY`) → **WebM/Opus**, loaded 1.97 s,
+  10.0 s played in 9.9 s of wall, seek to 60 s from 10.2 s reported 60.0 s on
+  the next progress tick, then 7.2 s of audio in 7.2 s; no failure event.
+  AAC from any client beats Opus; Opus is asked only when no client has AAC.
 - Search chain (M2): `SearchService` answers from the local FTS index when the
   network fails (`local: true`), keeps the network error when the library has
   no match, serves a cached prefix while offline, and never calls the network
@@ -153,7 +157,8 @@ Examples: `resolve` (URL only), `play` (live playback + optional seek), `probe`
   decoder (-37 to -41 dBFS), because anti-collapse noise is
   implementation-defined (ffmpeg-native vs libopus themselves differ by
   -40.4 dBFS there); real music and tone bursts do track. The production
-  resolve filter is still MP4/AAC (the #2 candidate list is not built).
+  resolve chain asks for MP4/AAC first and falls back to WebM/Opus only when no
+  client has AAC (DECISION #16), so both paths are reachable.
 
 ## Decisions already taken (details in `docs/API_DECISIONS.md`)
 
@@ -169,14 +174,17 @@ Examples: `resolve` (URL only), `play` (live playback + optional seek), `probe`
 5. Output: **cpal 0.15** (WASAPI shared mode), resampling done in-house.
 6. Stream input: **spool to temp file, decode from disk** (demuxer needs the
    index; network seeks were ~200 ms each).
-7. Format preference: **MP4/AAC only**, approved as a temporary narrowing on
-   2026-12-04 (DECISION #2). The Opus decoder half is done (DECISION #12); the
-   candidate list (B1.2) still repays the narrowing before M4.
+7. Format preference: **AAC/MP4 first, Opus/WebM second** (DECISION #16,
+   2026-12-11). Every client is asked for AAC; only when no client has AAC are
+   the same clients asked for Opus, in client order. AAC from any client beats
+   Opus from any client; one stream is returned.
 
 ## Fallback chains as they exist today
 
 - **Resolve** (implemented): cache hit → `WEB_REMIX` → `ANDROID_VR` → `yt-dlp`
-  (declared, not implemented). Transient failures advance, permanent ones stop.
+  (declared, not implemented). Per client the chain asks AAC first; when no
+  client has AAC it asks the same clients for Opus, in order (DECISION #16).
+  Transient failures advance, permanent ones stop.
 - **Playback** (implemented, no chain yet): the engine has one path — spool,
   decode, output. There is no fallback if the decoder rejects a format; it
   reports a permanent error. Q2/Q4 decide whether that is acceptable.
@@ -200,12 +208,12 @@ Examples: `resolve` (URL only), `play` (live playback + optional seek), `probe`
    (30 s bursts), 0.53x (sustained) and 0.64-1.00x (end-to-end) before the
    swap; after it, 262.9x / 208.3x / 175.1x sustained on the three real
    streams, against the 10x criterion.
-3a-old. Format chain narrowed to MP4/AAC, approved temporary on 2026-12-04.
-   The Opus decoder half is **done** (DECISION #4, #12) and real streams decode;
-   the candidate list that offers Opus second is still owed **before M4**. New
-   risk from #10: dense broadband transients do not match ffmpeg's native
-   decoder (anti-collapse noise is implementation-defined). Repayment: the #2
-   candidate list.
+3a-old. ~~Format chain narrowed to MP4/AAC on 2026-12-04~~ —
+   **repaid** by DECISION #16 (2026-12-11): the chain asks every client for
+   AAC first, then the same clients for Opus only when no client has AAC, and
+   returns one stream. Both codecs decode; the candidate list can no longer
+   fail on "no AAC". Residual debt: no decode-time fallback between formats
+   (ARCHITECTURE §11 row 17).
 3b. ~~No re-resolve on a 403 during playback~~ — **repaid** (DECISION #6):
    `StreamRefresher` is mandatory on `Player::start`, 403/410 only, at most two
    refreshes. Not yet exercised against a real expiry (see above).

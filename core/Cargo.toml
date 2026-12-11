@@ -6,6 +6,12 @@ edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
 
+[features]
+# Test-only switch for the DECISION #16 live proof: forces the resolve chain's
+# Opus pass so a real WebM/Opus stream can be exercised. No production build
+# enables it.
+test-knob = []
+
 [dependencies]
 chrono.workspace = true
 cpal.workspace = true

@@ -87,7 +87,7 @@ cannot run ahead of audible audio.
 | `logging` | rotating `infi-g.log`, `errors.log` mirror, crash dumps, panic hook | logging never panics and never takes the app down |
 | `db` | dual SQLite pools + embedded migrations | one writer; readers are read-only; WAL |
 | `streaming::cache` | `stream_cache` rows | 4 h trust, 6 h ceiling; expired or unknown client = miss |
-| `streaming::resolve` | `StreamSource`, `ResolveChain`, `refresh` | transient advances, permanent stops; an exhausted chain is transient unless every client lacked AAC (DECISION #7); a failed resolve is never cached |
+| `streaming::resolve` | `StreamSource`, `ResolveChain`, `refresh` | transient advances, permanent stops; an exhausted chain is transient unless every client lacked AAC and Opus (DECISION #7, #16); a failed resolve is never cached |
 | `streaming::innertube` | two InnerTube clients on one session | client identity is per **request**, never by mutating the session (E-006) |
 | `streaming::search` | music suggestions, four-group parallel search (songs, albums, artists, playlists), song pagination | hits carry the namespaced id, so a result is immediately queueable and resolvable; a missing secondary group degrades to empty instead of failing the screen |
 | `streaming::search_service` | network search + local FTS fallback + bounded prefix/query cache | the network answer wins; the library answers only after a failure, and an empty library keeps the network error instead of an empty screen |
@@ -114,18 +114,20 @@ track id
    │
    ├─ WEB_REMIX  (MP4/AAC)   transient? → next   permanent? → stop
    ├─ ANDROID_VR (MP4/AAC)   transient? → next   permanent? → stop
+   ├─ no client had AAC ──▶ second pass in the same client order, WebM/Opus
    └─ yt-dlp sidecar         declared in Client::CHAIN, not implemented yet
 
 terminal classification (DECISION #7), from ALL recorded failures:
-   every failure was "no AAC" ──▶ permanent "no AAC format for <track id>"
-   otherwise ─────────────────▶ transient "all N sources failed for <track id>: …"
+   every failure was "no AAC"/"no Opus" ──▶ permanent "no AAC or Opus format"
+   otherwise ─────────────────────────────▶ transient "all N sources failed for <track id>: …"
 ```
 
 A permanent error (geo-block, removal, auth) returns from the loop immediately,
 so it never reaches the terminal block. A transient terminal error is returned
 directly: `resolve` retries nothing, and `ChainRefresher` retries nothing, so a
 caller's backoff is the only repetition and one `resolve` call asks each source
-at most once. The `all N sources failed` prefix is stable because the owner's
+at most once for AAC plus, only when no client had AAC, once more for Opus
+(DECISION #16). The `all N sources failed` prefix is stable because the owner's
 risk table detects IP blocking by it.
 
 This overrides the streaming spec's "All sources failed is Permanent" rule with
@@ -221,7 +223,7 @@ This section is the reason this document exists. **Weakening any row requires a
 | --- | --- | --- |
 | Stream resolve | cache → `WEB_REMIX` → `ANDROID_VR` → `yt-dlp` | first three implemented (yt-dlp source not written) |
 | Search (M2) | network answer → local FTS only after a failure | implemented: the network answer always wins; the local library answers only once the network search has failed, and an empty library keeps the network error instead of an empty screen (`SearchResults::local` / `SearchPage::local` mark a local answer) |
-| Format (per stream) | AAC/MP4 → Opus/WebM | **narrowed to MP4/AAC**, approved temporary on 2026-12-04; repaid by the candidate list before M4 (#2) |
+| Format (per stream) | AAC/MP4 → Opus/WebM | **implemented** (DECISION #16, 2026-12-11): every client is asked for AAC first; only when no client has AAC are the same clients asked for Opus/WebM, in client order. AAC from any client beats Opus from any client; one stream is returned |
 | Expired URL mid-playback | `ResolveChain::refresh` (invalidate + resolve) | **implemented and wired** (DECISION #6): a 403/410 in the spool refreshes and resumes at the next unwritten byte |
 | Decoder | symphonia → Opus wrapper → FFmpeg | symphonia for AAC/FLAC/MP3 and the demuxers; **Opus in WebM decoded by the pure-Rust `rusty-opus`** (DECISION #4, swapped in by #12, 2026-12-08); FFmpeg still not linked |
 | Lyrics (M5) | parallel fetch of every provider, scored selection with audio-length match first, chain order as the tie-break (owner-approved 2026-12-07); numbers fixed by the M5 DECISION | not implemented |
@@ -308,7 +310,7 @@ Degradation rules already honoured:
 | 2 | ~~An in-flight download cannot be cancelled~~ — repaid: the loader reads one flag between range requests, so Stop and Load cancel it | — | #3, #8 |
 | 12 | ~~An in-flight refresh blocks the engine thread for up to 20 s~~ — repaid: acquisition runs on the loader thread, so Stop is answered within 250 ms | — | #8 |
 | 3 | ~~A crash leaves `infi-g-stream-*.m4a` in temp; cleanup only runs on drop~~ — repaid: `decoder::sweep_orphan_spools` sweeps spool-shaped files older than 24 h at engine start | — | #3 |
-| 9 | Format chain narrowed to MP4/AAC (approved temporary) | before M4: candidate list + Opus decoder | #2, #4 |
+| 9 | ~~Format chain narrowed to MP4/AAC on 2026-12-04~~ — repaid by DECISION #16: AAC from any client first, Opus/WebM only when no client has AAC, one stream returned | — | #2, #16 |
 | 10 | ~~No re-resolve on a 403 during playback~~ — repaid: mandatory refresher, refresh inside the spool | — | #6 |
 | 4 | ~~`symphonia` MPL-2.0 unconfirmed~~ — repaid: MPL approved for unmodified dependencies, notice shipped | — | #1 |
 | 4 | No automated licence check in CI | the first dependency added after 2026-12-04 (manual re-check) | — |
@@ -319,6 +321,7 @@ Degradation rules already honoured:
 | 13 | ~~`opus-decoder` 0.1.1 is vendored with one local patch (anti-collapse mask in `u32`)~~ — repaid by DECISION #12: `rusty-opus` 1.2.1 is unmodified from crates.io, has no dependencies or build script, and `vendor/opus-decoder` is gone | — | #10, #12 |
 | 15 | `rusty-opus` carries 113 `unsafe` blocks and 74 `unsafe fn` in 42,412 lines and has a single maintainer, while decoding network bytes | any one: a published memory-safety advisory; no upstream release for 12 months; an unexplained crash or caught decoder fault in the field; the owner asks for process isolation | #12 |
 | 16 | ~~A mid-track seek reported the target plus the pre-seek position, because the cumulative output counter was never rebased~~ — repaid by DECISION #14: the counter is snapshotted when a seek takes effect, and the formula is above | — | #14 |
+| 17 | No decode-time fallback between formats: if an AAC URL opens but fails to decode, the load fails instead of re-resolving the same clients as Opus | the first track whose AAC URL opens but fails to decode, or any decision to prefer Opus | #16 |
 | 7 | Android untestable (no SDK on the build machine) | M8 | E-002 |
 
 Risk: the whole streaming path depends on `innertube-rs` internals and one

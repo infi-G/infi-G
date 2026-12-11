@@ -2,9 +2,14 @@
 //!
 //! Spec: `1 Streaming Playback` § "Client selection strategy".
 //!
-//! - `WEB_REMIX` resolves first: best audio (Opus 256 kbps) but the client most
-//!   likely to be blocked.
+//! - `WEB_REMIX` resolves first: best audio, but the client most likely to be
+//!   blocked.
 //! - `ANDROID_VR` is the fallback: no SABR, no decipher, lower quality.
+//!
+//! Both pass AAC first and Opus second (DECISION #16): the chain asks every
+//! client for MP4/AAC, and only when no client has AAC does it ask the same
+//! clients for WebM/Opus. Both codecs decode (`symphonia` for AAC,
+//! `rusty-opus` for Opus, DECISION #4/#12).
 //!
 //! Both share one [`Innertube`] session and pick their client identity **per
 //! request**. Setting `client_name` on the session instead leaves the matching
@@ -20,14 +25,17 @@ use innertube_rs::Innertube;
 
 use crate::error::{AppError, AuthAction, ErrorSource};
 use crate::streaming::resolve::{
-    geo_blocked, no_aac_format, unavailable, BoxFuture, Client, StreamSource,
+    geo_blocked, no_aac_format, no_opus_format, unavailable, BoxFuture, Client, StreamSource,
 };
 
 /// InnerTube alias whose context is YouTube Music (`WEB_REMIX`).
 const YTMUSIC_ALIAS: &str = "YTMUSIC";
 
-/// Container the decoder can actually play today: MP4 carrying AAC.
-const AUDIO_CONTAINER: &str = "mp4";
+/// Safe, fast first pass: MP4 carrying AAC.
+const AAC_CONTAINER: &str = "mp4";
+
+/// Second pass, only when no client has AAC: WebM carrying Opus.
+const OPUS_CONTAINER: &str = "webm";
 
 /// One client identity on a shared session.
 pub struct InnertubeSource {
@@ -79,18 +87,75 @@ impl InnertubeSource {
         }
     }
 
-    /// Audio-only, highest quality, MP4/AAC.
+    /// Audio-only, highest quality, in the requested container.
     ///
-    /// The decode engine is pure Rust (symphonia) and has no Opus codec, so an
-    /// `audio/webm` URL would resolve fine and then fail to decode. AAC in MP4
-    /// (itag 140/139/141) is served for every YouTube Music track. Opus
-    /// becomes selectable again when the FFmpeg backend lands — see
-    /// `docs/ERRORS.md` E-008 and `docs/API_DECISIONS.md` AD-12.
-    fn filter() -> FormatFilter {
+    /// AAC in MP4 is the first pass; Opus in WebM is the second, asked only
+    /// when no client has AAC (DECISION #16). Both decode natively: symphonia
+    /// for AAC, the in-house `rusty-opus` wrapper for Opus (DECISION #4, #12).
+    fn filter(container: &str) -> FormatFilter {
         FormatFilter {
             format_type: FormatType::AudioOnly,
             quality: QualityPreference::Highest,
-            container: Some(AUDIO_CONTAINER.to_owned()),
+            container: Some(container.to_owned()),
+        }
+    }
+
+    /// One resolve of the given container against this source's client.
+    async fn resolve_container(
+        &self,
+        track_id: &str,
+        container: &str,
+    ) -> Result<String, AppError> {
+        let resolved = match self.client {
+            Client::WebRemix => {
+                self.session
+                    .get_music_stream_url(track_id, &Self::filter(container))
+                    .await
+            }
+            Client::AndroidVr => {
+                let options = Self::android_options(container);
+
+                self.session
+                    .get_streaming_data_with_options(track_id, &options)
+                    .await
+                    .and_then(|format| {
+                        format.url.ok_or_else(|| {
+                            InnertubeError::Other(
+                                "resolved format carried no URL".to_owned(),
+                            )
+                        })
+                    })
+            }
+            Client::YtDlp => {
+                return Err(AppError::permanent(
+                    ErrorSource::Streaming,
+                    "yt-dlp is not an InnerTube client",
+                    None,
+                ))
+            }
+        };
+
+        match (container == OPUS_CONTAINER, resolved) {
+            (true, Err(error)) => Err(classify_opus(track_id, error)),
+            (_, resolved) => resolved.map_err(|error| classify(track_id, error)),
+        }
+    }
+
+    /// `ANDROID_VR` rich filter for one container.
+    ///
+    /// `choose_format` compares `format` against the mime type, so this keeps
+    /// the fallback on the requested container; for WebM it also pins the codec
+    /// to Opus.
+    fn android_options(container: &str) -> FormatOptions {
+        FormatOptions {
+            client: Self::client_name(Client::AndroidVr).map(str::to_owned),
+            po_token: None,
+            itag: None,
+            quality: None,
+            format_type: Some(FormatType::AudioOnly),
+            format: Some(container.to_owned()),
+            codec: (container == OPUS_CONTAINER).then(|| "opus".to_owned()),
+            language: None,
         }
     }
 }
@@ -101,49 +166,11 @@ impl StreamSource for InnertubeSource {
     }
 
     fn resolve<'a>(&'a self, track_id: &'a str) -> BoxFuture<'a, Result<String, AppError>> {
-        Box::pin(async move {
-            let resolved = match self.client {
-                Client::WebRemix => {
-                    self.session
-                        .get_music_stream_url(track_id, &Self::filter())
-                        .await
-                }
-                Client::AndroidVr => {
-                    let options = FormatOptions {
-                        client: Self::client_name(Client::AndroidVr).map(str::to_owned),
-                        po_token: None,
-                        itag: None,
-                        quality: None,
-                        format_type: Some(FormatType::AudioOnly),
-                        // `choose_format` compares this against the mime
-                        // type, so this keeps the fallback on AAC too.
-                        format: Some(AUDIO_CONTAINER.to_owned()),
-                        codec: None,
-                        language: None,
-                    };
+        Box::pin(async move { self.resolve_container(track_id, AAC_CONTAINER).await })
+    }
 
-                    self.session
-                        .get_streaming_data_with_options(track_id, &options)
-                        .await
-                        .and_then(|format| {
-                            format.url.ok_or_else(|| {
-                                InnertubeError::Other(
-                                    "resolved format carried no URL".to_owned(),
-                                )
-                            })
-                        })
-                }
-                Client::YtDlp => {
-                    return Err(AppError::permanent(
-                        ErrorSource::Streaming,
-                        "yt-dlp is not an InnerTube client",
-                        None,
-                    ))
-                }
-            };
-
-            resolved.map_err(|error| classify(track_id, error))
-        })
+    fn resolve_opus<'a>(&'a self, track_id: &'a str) -> BoxFuture<'a, Result<String, AppError>> {
+        Box::pin(async move { self.resolve_container(track_id, OPUS_CONTAINER).await })
     }
 }
 
@@ -183,6 +210,19 @@ pub fn classify(track_id: &str, error: InnertubeError) -> AppError {
             AppError::transient(ErrorSource::Streaming, error.to_string())
         }
         InnertubeError::Other(message) => AppError::transient(ErrorSource::Streaming, message),
+    }
+}
+
+/// A `Format`/format-mismatch `NotFound` during the Opus pass means "this
+/// client has no Opus", not "no AAC": name it correctly so the chain's
+/// terminal message and the log agree on the missing format (DECISION #16).
+fn classify_opus(track_id: &str, error: InnertubeError) -> AppError {
+    match error {
+        InnertubeError::Format(message) => no_opus_format(track_id, &message),
+        InnertubeError::NotFound(message) if is_format_mismatch(&message) => {
+            no_opus_format(track_id, &message)
+        }
+        other => classify(track_id, other),
     }
 }
 
@@ -313,6 +353,69 @@ mod tests {
         let error = classify("yt:abc", InnertubeError::Format("no audio".into()));
         assert!(error.is_transient());
         assert!(error.to_string().contains("no AAC format"));
+    }
+
+    #[test]
+    fn a_missing_opus_format_is_named_as_opus() {
+        let error = classify_opus("yt:abc", InnertubeError::Format("no webm".into()));
+        assert!(error.is_transient());
+        assert!(error.to_string().contains("no Opus format"), "{error}");
+        assert!(!error.to_string().contains("no AAC format"), "{error}");
+    }
+
+    /// The two passes ask for different containers, and the Android rich
+    /// filter pins WebM to Opus (DECISION #16). Uses the vendored selector, so
+    /// a crate bump that changes the matching rules fails here.
+    #[test]
+    fn aac_asks_for_mp4_and_opus_asks_for_webm() {
+        use innertube_rs::endpoints::player::{select_format, select_format_with_options};
+        use innertube_rs::models::video::PlayerResponse;
+
+        let response: PlayerResponse = serde_json::from_str(
+            r#"{
+                "playabilityStatus": { "status": "OK" },
+                "streamingData": {
+                    "adaptiveFormats": [
+                        {
+                            "itag": 140,
+                            "mimeType": "audio/mp4; codecs=\"mp4a.40.2\"",
+                            "bitrate": 129000,
+                            "audioBitrate": 129000
+                        },
+                        {
+                            "itag": 251,
+                            "mimeType": "audio/webm; codecs=\"opus\"",
+                            "bitrate": 160000,
+                            "audioBitrate": 160000
+                        }
+                    ]
+                }
+            }"#,
+        )
+        .expect("player response parses");
+
+        let aac = select_format(&response, &InnertubeSource::filter(AAC_CONTAINER))
+            .expect("MP4/AAC pass");
+        assert_eq!(aac.itag, 140);
+        assert_eq!(aac.mime_type, "audio/mp4; codecs=\"mp4a.40.2\"");
+
+        let opus = select_format(&response, &InnertubeSource::filter(OPUS_CONTAINER))
+            .expect("WebM/Opus pass");
+        assert_eq!(opus.itag, 251);
+
+        let android_opus = select_format_with_options(
+            &response,
+            &InnertubeSource::android_options(OPUS_CONTAINER),
+        )
+        .expect("Android VR WebM/Opus pass");
+        assert_eq!(android_opus.itag, 251);
+
+        let android_aac = select_format_with_options(
+            &response,
+            &InnertubeSource::android_options(AAC_CONTAINER),
+        )
+        .expect("Android VR MP4/AAC pass");
+        assert_eq!(android_aac.itag, 140);
     }
 
     /// Ask the vendored crate for the error, so this fails when a crate bump

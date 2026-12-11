@@ -5,12 +5,22 @@
 //! ```text
 //! cache hit (not expired) ──────────────────────────────▶ return (0 ms)
 //! WEB_REMIX ── ok ▶ cache (4 h TTL) ───────────────────▶ return
+//!           └ no AAC (recorded, Opus deferred) ▶ next source
 //!           └ transient (recorded, then) ▶ next source
 //!           └ permanent (403 / geo-block / removed) ──▶ return error
 //! ANDROID_VR ─ same rules
-//! yt-dlp ───── every source failed ─┬─ every failure was "no AAC" ─▶ permanent
+//! yt-dlp ───── every source failed ─┬─ nothing had AAC ▶ second pass over the
+//!                                   │  deferred clients, asking for Opus; the
+//!                                   │  first Opus URL wins
+//!                                   ├─ every failure was "no AAC"/"no Opus" ▶ permanent
 //!                                   └─ otherwise ─────────────────▶ transient
 //! ```
+//!
+//! AAC from any client beats Opus from any client (DECISION #16): the first
+//! pass asks every client for AAC and returns the first AAC stream; only when
+//! no client has AAC does a second pass ask the deferred clients for Opus, in
+//! client order. A stream never carries a format tag: the decoder probes the
+//! container itself.
 //!
 //! Only transient failures move to the next source. A permanent one stops the
 //! chain: retrying a geo-block wastes the user's time and earns a ban.
@@ -26,6 +36,9 @@ use std::fmt;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
+
+#[cfg(feature = "test-knob")]
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::error::{AppError, ErrorSource};
 use crate::streaming::cache::{CachedStream, StreamCache};
@@ -103,6 +116,19 @@ pub trait StreamSource: Send + Sync {
     fn client(&self) -> Client;
 
     fn resolve<'a>(&'a self, track_id: &'a str) -> BoxFuture<'a, Result<String, AppError>>;
+
+    /// Second pass: the same track as Opus, asked only when no client has AAC
+    /// (DECISION #16). A source that cannot serve Opus returns a
+    /// [`no_opus_format`] error; the default keeps every existing source and
+    /// test double honest without a signature change.
+    fn resolve_opus<'a>(&'a self, track_id: &'a str) -> BoxFuture<'a, Result<String, AppError>> {
+        Box::pin(async move {
+            Err(no_opus_format(
+                track_id,
+                "this source does not serve Opus separately",
+            ))
+        })
+    }
 }
 
 /// The ordered fallback chain. Order is [`Client::CHAIN`].
@@ -117,6 +143,19 @@ impl ResolveChain {
 
     pub fn clients(&self) -> impl Iterator<Item = Client> + '_ {
         self.sources.iter().map(|source| source.client())
+    }
+
+    /// Cache a resolved URL and hand back the stored row.
+    async fn store(
+        &self,
+        cache: &StreamCache,
+        track_id: &str,
+        client: Client,
+        url: String,
+        now_unix: i64,
+    ) -> Result<StreamUrl, AppError> {
+        let cached = cache.put(track_id, &url, client, now_unix).await?;
+        Ok(cached.into())
     }
 
     /// Resolve with the wall clock.
@@ -147,18 +186,46 @@ impl ResolveChain {
             ));
         }
 
-        // Every transient failure is kept with the client that produced it, so
-        // the terminal error can be classified from the whole list rather than
+        // Test-only: the DECISION #16 live proof needs a real Opus stream, but
+        // real tracks without AAC are rare. With the `test-knob` feature this
+        // branch asks only the Opus pass, so the same production client code is
+        // exercised end to end. Without the feature `forced_opus()` is `false`
+        // and the compiler removes the branch.
+        if forced_opus() {
+            let mut failures: Vec<(Client, AppError)> = Vec::new();
+            for source in &self.sources {
+                match source.resolve_opus(track_id).await {
+                    Ok(url) => {
+                        return self
+                            .store(cache, track_id, source.client(), url, now_unix)
+                            .await;
+                    }
+                    Err(error) if error.is_transient() => {
+                        failures.push((source.client(), error));
+                    }
+                    Err(error) => return Err(error),
+                }
+            }
+            return Err(self.terminal_error(track_id, &failures));
+        }
+
+        // Every failure is kept with the client that produced it, so the
+        // terminal error can be classified from the whole list rather than
         // from whichever source happened to run last (DECISION #7).
         let mut failures: Vec<(Client, AppError)> = Vec::new();
+        // Clients that answered "no AAC": the only ones asked for Opus.
+        let mut deferred: Vec<&Arc<dyn StreamSource>> = Vec::new();
 
         for source in &self.sources {
             match source.resolve(track_id).await {
                 Ok(url) => {
-                    let cached = cache
-                        .put(track_id, &url, source.client(), now_unix)
-                        .await?;
-                    return Ok(cached.into());
+                    return self
+                        .store(cache, track_id, source.client(), url, now_unix)
+                        .await;
+                }
+                Err(error) if is_missing_format(&error) => {
+                    deferred.push(source);
+                    failures.push((source.client(), error));
                 }
                 Err(error) if error.is_transient() => {
                     failures.push((source.client(), error));
@@ -167,21 +234,43 @@ impl ResolveChain {
             }
         }
 
-        if failures
-            .iter()
-            .all(|(_, error)| is_missing_format(error))
-        {
-            // Every client answered, none of them with AAC. The track exists,
-            // so this is permanent for now — and the message names the format
-            // debt, not a region or a removal.
-            return Err(AppError::permanent(
+        // Second pass (DECISION #16): no client had AAC, so ask the deferred
+        // clients for Opus in client order. The first Opus URL wins; the chain
+        // still returns one stream, never a list.
+        for source in deferred {
+            match source.resolve_opus(track_id).await {
+                Ok(url) => {
+                    return self
+                        .store(cache, track_id, source.client(), url, now_unix)
+                        .await;
+                }
+                Err(error) if error.is_transient() => {
+                    failures.push((source.client(), error));
+                }
+                Err(error) => return Err(error),
+            }
+        }
+
+        Err(self.terminal_error(track_id, &failures))
+    }
+
+    /// Classify the exhausted chain from **all** recorded failures
+    /// (DECISION #7). Every failure was "no AAC"/"no Opus" if and only if the
+    /// track exists and nothing would change on a retry, so that is permanent;
+    /// anything else stays transient.
+    fn terminal_error(&self, track_id: &str, failures: &[(Client, AppError)]) -> AppError {
+        if failures.iter().all(|(_, error)| is_missing_format(error)) {
+            // Every client answered, none of them with AAC or Opus. The track
+            // exists, so this is permanent for now — and the message names the
+            // format debt, not a region or a removal.
+            return AppError::permanent(
                 ErrorSource::Streaming,
                 format!(
-                    "{NO_FORMAT_MARKER} for {track_id} from any of {} sources",
+                    "no AAC or Opus format for {track_id} from any of {} sources",
                     self.sources.len()
                 ),
                 None,
-            ));
+            );
         }
 
         let detail = failures
@@ -194,13 +283,13 @@ impl ResolveChain {
         // outage, so this is transient: the retry path and a later load can
         // still succeed. The prefix is stable on purpose — the owner's risk
         // table detects IP blocking by "all N sources failed".
-        Err(AppError::transient(
+        AppError::transient(
             ErrorSource::Streaming,
             format!(
                 "all {} sources failed for {track_id}: {detail}",
                 self.sources.len()
             ),
-        ))
+        )
     }
 
     /// Recovery path for a 403 *during playback*: the cached URL died early,
@@ -221,6 +310,29 @@ pub fn now_unix() -> i64 {
     chrono::Utc::now().timestamp()
 }
 
+/// Test-only switch for the DECISION #16 live proof. Compiled only with the
+/// `test-knob` feature, which no production build enables; production has no
+/// way to select Opus ahead of AAC.
+#[cfg(feature = "test-knob")]
+static FORCE_OPUS: AtomicBool = AtomicBool::new(false);
+
+/// Test-only: force the Opus pass on or off. Reachable only through the
+/// `test-knob` feature, so `cargo build` and the app cannot call it.
+#[cfg(feature = "test-knob")]
+pub fn force_opus_for_tests(enabled: bool) {
+    FORCE_OPUS.store(enabled, Ordering::SeqCst);
+}
+
+#[cfg(feature = "test-knob")]
+fn forced_opus() -> bool {
+    FORCE_OPUS.load(Ordering::SeqCst)
+}
+
+#[cfg(not(feature = "test-knob"))]
+const fn forced_opus() -> bool {
+    false
+}
+
 /// 403 on a resolve: geo-blocked or removed. Never retried.
 pub fn geo_blocked(track_id: &str) -> AppError {
     AppError::permanent(
@@ -236,6 +348,9 @@ pub fn geo_blocked(track_id: &str) -> AppError {
 /// agrees.
 pub const NO_FORMAT_MARKER: &str = "no AAC format";
 
+/// Phrase that marks the same for the Opus pass (DECISION #16).
+pub const NO_OPUS_MARKER: &str = "no Opus format";
+
 /// A client answered, but no AAC format matched.
 ///
 /// Transient **inside the chain** so the next client is tried; if no client
@@ -247,9 +362,21 @@ pub fn no_aac_format(track_id: &str, detail: &str) -> AppError {
     )
 }
 
-/// True when a failure means "this client cannot serve the track as AAC".
+/// A client answered the Opus pass without an Opus format.
+///
+/// Transient inside the chain like [`no_aac_format`]; permanent only when no
+/// client had AAC or Opus (DECISION #16).
+pub fn no_opus_format(track_id: &str, detail: &str) -> AppError {
+    AppError::transient(
+        ErrorSource::Streaming,
+        format!("{track_id} has {NO_OPUS_MARKER}: {detail}"),
+    )
+}
+
+/// True when a failure means "this client cannot serve the track as AAC/Opus".
 pub fn is_missing_format(error: &AppError) -> bool {
-    error_message(error).contains(NO_FORMAT_MARKER)
+    let message = error_message(error);
+    message.contains(NO_FORMAT_MARKER) || message.contains(NO_OPUS_MARKER)
 }
 
 fn error_message(error: &AppError) -> &str {
@@ -283,20 +410,36 @@ mod tests {
     struct Scripted {
         client: Client,
         outcomes: Mutex<VecDeque<Result<String, AppError>>>,
+        opus: Mutex<VecDeque<Result<String, AppError>>>,
         calls: AtomicU32,
+        opus_calls: AtomicU32,
     }
 
     impl Scripted {
         fn new(client: Client, outcomes: Vec<Result<String, AppError>>) -> Arc<Self> {
+            Self::with_opus(client, outcomes, vec![])
+        }
+
+        fn with_opus(
+            client: Client,
+            outcomes: Vec<Result<String, AppError>>,
+            opus: Vec<Result<String, AppError>>,
+        ) -> Arc<Self> {
             Arc::new(Self {
                 client,
                 outcomes: Mutex::new(outcomes.into()),
+                opus: Mutex::new(opus.into()),
                 calls: AtomicU32::new(0),
+                opus_calls: AtomicU32::new(0),
             })
         }
 
         fn calls(&self) -> u32 {
             self.calls.load(Ordering::SeqCst)
+        }
+
+        fn opus_calls(&self) -> u32 {
+            self.opus_calls.load(Ordering::SeqCst)
         }
     }
 
@@ -315,6 +458,15 @@ mod tests {
                     .unwrap_or_else(|| {
                         Err(AppError::transient(ErrorSource::Streaming, "exhausted"))
                     })
+            })
+        }
+
+        fn resolve_opus<'a>(&'a self, track_id: &'a str) -> BoxFuture<'a, Result<String, AppError>> {
+            Box::pin(async move {
+                self.opus_calls.fetch_add(1, Ordering::SeqCst);
+                self.opus.lock().expect("lock").pop_front().unwrap_or_else(|| {
+                    Err(no_opus_format(track_id, "scripted source has no Opus"))
+                })
             })
         }
     }
@@ -547,6 +699,60 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn aac_on_the_second_client_beats_opus_on_the_first() {
+        let db = temp_database().await;
+        let cache = StreamCache::new(db);
+
+        let web_remix = Scripted::with_opus(
+            Client::WebRemix,
+            vec![Err(no_aac_format("yt:abc", "only Opus"))],
+            vec![ok("https://web/opus")],
+        );
+        let android = Scripted::new(Client::AndroidVr, vec![ok("https://android/aac")]);
+
+        let chain = ResolveChain::new(vec![web_remix.clone(), android.clone()]);
+        let url = chain.resolve(&cache, "yt:abc").await.expect("fallback");
+
+        assert_eq!(url.client, Client::AndroidVr);
+        assert_eq!(url.url, "https://android/aac");
+        assert_eq!(android.opus_calls(), 0, "an AAC client must not be asked for Opus");
+        assert_eq!(
+            web_remix.opus_calls(),
+            0,
+            "Opus from the first client must lose to AAC from the second (DECISION #16)"
+        );
+    }
+
+    #[tokio::test]
+    async fn opus_is_returned_only_when_no_client_has_aac() {
+        let db = temp_database().await;
+        let cache = StreamCache::new(db);
+
+        let web_remix = Scripted::with_opus(
+            Client::WebRemix,
+            vec![Err(no_aac_format("yt:abc", "only Opus"))],
+            vec![ok("https://web/opus")],
+        );
+        let android = Scripted::with_opus(
+            Client::AndroidVr,
+            vec![Err(no_aac_format("yt:abc", "only Opus"))],
+            vec![ok("https://android/opus")],
+        );
+
+        let chain = ResolveChain::new(vec![web_remix.clone(), android.clone()]);
+        let url = chain.resolve(&cache, "yt:abc").await.expect("opus fallback");
+
+        assert_eq!(url.client, Client::WebRemix);
+        assert_eq!(url.url, "https://web/opus", "the first Opus candidate wins");
+        assert_eq!(web_remix.opus_calls(), 1);
+        assert_eq!(
+            android.opus_calls(),
+            0,
+            "the second Opus candidate is never fetched when the first works"
+        );
+    }
+
+    #[tokio::test]
     async fn missing_format_advances_to_the_next_client() {
         let db = temp_database().await;
         let cache = StreamCache::new(db);
@@ -563,6 +769,11 @@ mod tests {
         assert_eq!(url.client, Client::AndroidVr);
         assert_eq!(web_remix.calls(), 1);
         assert_eq!(android.calls(), 1);
+        assert_eq!(
+            web_remix.opus_calls(),
+            0,
+            "there is no Opus pass when a later client has AAC"
+        );
     }
 
     #[tokio::test]
@@ -584,7 +795,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn every_client_without_aac_is_a_permanent_no_format_error() {
+    async fn every_client_without_aac_or_opus_is_a_permanent_error() {
         let db = temp_database().await;
         let cache = StreamCache::new(db);
 
@@ -602,7 +813,7 @@ mod tests {
 
         match error {
             AppError::Permanent { message, .. } => {
-                assert!(message.contains("no AAC format"), "{message}");
+                assert!(message.contains("no AAC or Opus format"), "{message}");
                 assert!(message.contains("yt:abc"), "{message}");
             }
             other => panic!("expected a permanent error, got {other:?}"),

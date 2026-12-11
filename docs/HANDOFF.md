@@ -11,12 +11,12 @@ is next, and what is blocking.
 | Field | Value |
 | --- | --- |
 | Agent | **deepseek-opencode** |
-| Date and time | 2026-12-11 (session 21, gate tiers #17) |
-| Issue and decision | **#17** implemented on `main` (DECISION 2026-12-11): three gate tiers, the heavy-job rule and `debug = "line-tables-only"` in `[profile.dev]`. Next: #16 (AAC-first candidate list), then #15 (yt-dlp last resort) |
-| Last green commit and test count | the #17 commit; **130** tests (123 lib, 1 loader cancellation, 4 Opus conformance, 1 Opus throughput, 1 Opus mutation); Tier 2 clean in the working tree and in a fresh clone at the pushed SHA |
+| Date and time | 2026-12-11 (session 21, #17 gate tiers then #16 AAC-first) |
+| Issue and decision | **#16** implemented on `main` (DECISION 2026-12-11): every client asked for AAC first, Opus only when no client has AAC, one stream returned; live Opus proof through the off-by-default `test-knob` feature. Next: #15 (yt-dlp last resort) |
+| Last green commit and test count | the #16 commit; **134** tests (127 lib, 1 loader cancellation, 4 Opus conformance, 1 Opus throughput, 1 Opus mutation); Tier 2 clean in the working tree and in a fresh clone at the pushed SHA |
 | WIP branch | none — work is on `main`, pushed |
-| Acceptance items done | #8 M1.5, #11, #10, #4, #9, #12, #13, #14, #17 |
-| Acceptance items remaining | (a) #16 then #15; (b) B2 onward — blocked until the owner posts the next DECISION; (c) M2 UI-side 80 ms debounce + cancellation, play-from-dropdown now live in M7; (d) UI implementation starts after B7 |
+| Acceptance items done | #8 M1.5, #11, #10, #4, #9, #12, #13, #14, #17, #16 |
+| Acceptance items remaining | (a) #15; (b) B2 onward — blocked until the owner posts the next DECISION; (c) M2 UI-side 80 ms debounce + cancellation, play-from-dropdown now live in M7; (d) UI implementation starts after B7 |
 | Commands to resume | `cd /c/Users/aryan/Documents/infi-G && git status && cargo clippy --all-targets -- -D warnings && INFI_REQUIRE_FFMPEG=1 cargo test` (Tier 2; see `consult/IMPLEMENTER.md`) |
 
 Related docs:
@@ -30,6 +30,30 @@ Related docs:
   `PLAYBOOK.md`, authoritative `PROJECT.md` / `ARCHITECTURE.md`, `STATE.md`,
   `DECISIONS-GIVEN.md`; live consultations are GitHub issues labelled
   `consultation-needed`.
+
+---
+
+## 2026-12-11 — Session 21: AAC-first resolve, Opus second (#16)
+
+- The chain is format-aware inside the existing client list: every client is
+  asked for AAC/MP4 first; only when no client has AAC are the same clients
+  asked for WebM/Opus, in order, and the first Opus URL wins. AAC from any
+  client beats Opus from any client; one stream is returned, so the cache
+  schema, `StreamSource` shape and facade are unchanged.
+- Terminal classification keeps #7: permanent only when every failure was "no
+  AAC"/"no Opus" (`no AAC or Opus format for <track> from any of N sources`);
+  any real transient failure keeps the chain transient, and a geo-block still
+  stops it. The #7 mixed tests and the geo-block stop test are unedited.
+- Live proof (real network + device, `dQw4w9WgXcQ`, 213.1 s): default path
+  resolved **MP4/AAC** (`web_remix`, loaded 1.87 s); forced Opus path resolved
+  **WebM/Opus** (loaded 1.97 s), 10.0 s of audio in 9.9 s of wall, seek to 60 s
+  from 10.2 s reported 60.0 s on the next tick, then 7.2 s of audio in 7.2 s.
+- The live knob is the off-by-default `test-knob` Cargo feature plus
+  `INFI_G_TEST_OPUS_ONLY`; the `play` example calls it only under
+  `#[cfg(feature = "test-knob")]`, and production builds cannot reach it.
+- Tests: **134** total (127 lib) — two new resolve tests, two new filter tests,
+  and the permanent-error test renamed/updated to the new message. Next: #15
+  (yt-dlp last resort); B2 onward waits for the next DECISION.
 
 ---
 

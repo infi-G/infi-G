@@ -29,6 +29,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // of playback (acceptance check for DECISION #14).
     let seek_after: Option<u64> = std::env::args().nth(4).and_then(|value| value.parse().ok());
 
+    // Test-only knob (DECISION #16): force the resolve chain's Opus pass so a
+    // real WebM/Opus stream can be exercised. Compiled only with the
+    // `test-knob` feature, which no production build enables.
+    #[cfg(feature = "test-knob")]
+    if std::env::var_os("INFI_G_TEST_OPUS_ONLY").is_some() {
+        infi_g_core::streaming::force_opus_for_tests(true);
+        println!("knob:   forcing the Opus pass (DECISION #16 live proof)");
+    }
+
     let db = Database::connect("infi-g-smoke.db").await?;
     let cache = StreamCache::new(db);
 
@@ -38,6 +47,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     println!("track:  {track_id}");
     println!("client: {}", resolved.client);
+    println!("format: {}", format_hint(&resolved.url));
     println!("url:    {} bytes", resolved.url.len());
 
     let refresher = Arc::new(ChainRefresher::new(
@@ -104,9 +114,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     if second != last_printed {
                         last_printed = second;
                         println!(
-                            "at {:>5.1} s / {:.1} s",
+                            "at {:>5.1} s / {:.1} s (wall {:.1} s)",
                             position_ms as f64 / 1000.0,
-                            duration_ms as f64 / 1000.0
+                            duration_ms as f64 / 1000.0,
+                            playback_started.map_or(0.0, |s| s.elapsed().as_secs_f64())
                         );
                     }
                 }
@@ -133,4 +144,17 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     player.stop();
 
     Ok(())
+}
+
+/// Container the resolved URL advertises. The chain returns one stream with no
+/// format tag (DECISION #16); `googlevideo` URLs carry the mime type, so the
+/// smoke test can report which pass produced it.
+fn format_hint(url: &str) -> &'static str {
+    if url.contains("mime=audio%2Fwebm") || url.contains("mime=audio/webm") {
+        "WebM/Opus"
+    } else if url.contains("mime=audio%2Fmp4") || url.contains("mime=audio/mp4") {
+        "MP4/AAC"
+    } else {
+        "unknown container"
+    }
 }

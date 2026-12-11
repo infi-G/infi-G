@@ -594,3 +594,49 @@ is unchanged.
 Recorded in `consult/IMPLEMENTER.md` (GATE TIERS, reporting and recovery),
 `docs/ONBOARDING.md` §4, `consult/README.md` and `consult/STATE.md`.
 Status: implemented.
+
+
+---
+
+## #16 — AAC from any client beats Opus; Opus only when no client has AAC
+
+Ruling (2026-12-11, Two-Way Door): make the existing client chain format-aware.
+Every client is asked for AAC/MP4 first. Only when no client has AAC are the
+same clients asked for Opus/WebM, in client order, and the first Opus URL wins.
+One stream is returned, never a list; the cache schema and `StreamSource` carry
+no format tag. No decode-time fallback between formats in this item; that is
+recorded as debt (ARCHITECTURE §11 row 17) with its trigger.
+
+Implementation (on `main`): `StreamSource::resolve_opus` is a defaulted method,
+so existing sources and test doubles keep their shape; the default returns a
+"no Opus format" transient. `ResolveChain` defers every client that answered
+"no AAC" and runs the Opus pass only after the AAC pass exhausted. A failure is
+permanent only when every failure was "no AAC"/"no Opus"; the message is now
+`no AAC or Opus format for <track id> from any of N sources`. A mix with a real
+transient failure stays transient, and a geo-block still stops the chain before
+the format fallback (the #7 tests and the geo-block test are otherwise
+unedited). `InnertubeSource` gained a container parameter (`mp4`, then `webm`
+with the codec pinned to `opus` for ANDROID_VR) and a `classify_opus` that names
+the Opus half correctly.
+
+Live proof (2026-12-11, `dQw4w9WgXcQ`, 213.1 s, real network and device):
+
+- Default run: `web_remix`, **MP4/AAC**, loaded in 1.87 s; position tracked
+  wall clock (6.2 s played in an 8 s window), so AAC behaviour is unchanged.
+- Forced Opus run: the test-only knob is the `test-knob` Cargo feature, which is
+  off by default; `play` calls `force_opus_for_tests(true)` under
+  `#[cfg(feature = "test-knob")]` when `INFI_G_TEST_OPUS_ONLY` is set. No
+  production build enables the feature, so production cannot select Opus ahead
+  of AAC. Result: `web_remix`, **WebM/Opus**, loaded in 1.97 s (a cold run took
+  4.10 s), duration 213.1 s. Played against wall in the first 10 s: 10.0 s of
+  audio in 9.9 s of wall (1.010). A seek to 60 s issued at 10.2 s reported
+  60.0 s on the next progress event; the following 7.2 s of audio took 7.2 s of
+  wall. The run ended playing at 78.0 s with no `Failed` event.
+
+Tests: 134 total (127 lib). New: AAC on the second client beats Opus on the
+first; Opus is returned only when no client has AAC; missing-Opus is named as
+Opus; the two filters select MP4/AAC and WebM/Opus against a vendored selector.
+The old `every_client_without_aac_is_a_permanent_no_format_error` became
+`every_client_without_aac_or_opus_is_a_permanent_error` and its assertion reads
+`no AAC or Opus format`; that is the only changed assertion. Status:
+implemented.

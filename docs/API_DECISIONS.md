@@ -67,7 +67,7 @@ checked against this list **in the same commit** that adds it.
 | Decode engine for M1 | **symphonia (pure Rust)** | `ffmpeg-sys-next` runs bindgen at build time and needs libclang, which is not installed; a ~700 MB LLVM download is not worth blocking the player. Pure Rust also means no DLLs to ship, so the build works on a clean machine |
 | Audio output | **cpal 0.15 (WASAPI backend)** | MIT/Apache, plays through the Windows mixer in shared mode, and needs no unsafe COM code from us |
 | Stream input | **spool the track to a temp file, then decode from disk** | the MP4 demuxer needs the whole index before it can name a track, and each demuxer seek cost an HTTP round trip; spooling turns opening into one sequential pass and makes every later seek local (E-009) |
-| Container preference | **MP4/AAC only, temporary** (`FormatFilter.container = "mp4"`, `format = "mp4"`) | AAC is the codec the decoder plays today. Approved as an explicit narrowing by the owner on 2026-12-04; expires **before M4 starts**, when the candidate-list fix (#2, B1.2) lands — the Opus decoder (#4) landed on 2026-12-08 (DECISION #12). See the container note below |
+| Container preference | **AAC/MP4 first, Opus/WebM second** (`FormatFilter.container`, then the Opus pass) | AAC is the safe, fast first pass; when no client has AAC the same clients are asked for Opus/WebM, decoded by `rusty-opus` (DECISION #12). The old MP4-only narrowing was repaid by the candidate list (#16, 2026-12-11). See the container note below |
 
 ## Decided 2026-12-03
 
@@ -89,13 +89,15 @@ checked against this list **in the same commit** that adds it.
 
 ## Notes
 
-## Container note (issue #2, temporary)
+## Container note (issue #2, repaid by #16 on 2026-12-11)
 
-The MP4/AAC filter is an approved, temporary narrowing, not the design. It
-stays only until the format chain returns a candidate list (AAC first, Opus
-second). The Opus decoder exists since 2026-12-08 (DECISION #12), so the
-candidate list (B1.2) is what remains before M4 starts. The debt row in
-`consult/STATE.md` carries that trigger.
+The chain is format-aware inside the existing client list: every client is
+asked for AAC/MP4 first, and only when no client has AAC is the same list asked
+for Opus/WebM. AAC from any client beats Opus from any client; one stream is
+returned, not a list, so neither the cache schema nor `StreamSource` needed a
+format field. Both codecs decode (`symphonia` for AAC, `rusty-opus` for Opus,
+DECISION #12). No decode-time fallback between formats is implemented; that is
+a recorded debt in `consult/ARCHITECTURE.md` §11 with its trigger.
 
 ## Opus decoder risk note (DECISION #12, 2026-12-08)
 

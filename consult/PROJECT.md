@@ -76,13 +76,18 @@ Working names: repository `infi-G/infi-G`, display name **Infi-G**, identifier
 
 ## 7. What "done" means right now (M1 and M1.5)
 
-M1 and M1.5 are complete. What still carries the M1 label is **B1**: the
-AAC-first candidate list (#2, B1.2) and the yt-dlp last-resort source (B1.3).
+M1 and M1.5 are complete. B1's format half is done (#16, AAC-first); the
+yt-dlp last-resort source (B1.3, #15) is what B1 still owes.
 
 Done:
 
 - Resolve through `WEB_REMIX` → `ANDROID_VR`, cache for 4 h, permanent vs
   transient classification, exhausted chain classified from all failures (#7).
+- Format-aware resolve (DECISION #16): every client is asked for MP4/AAC first;
+  only when no client has AAC are the same clients asked for WebM/Opus, in
+  client order, and the first Opus URL wins. AAC from any client beats Opus
+  from any client; one stream is returned, so the cache schema and
+  `StreamSource` carry no format tag.
 - Play a resolved stream: progressive spool, decode, resample, output, pause,
   seek, volume; first audio ~1.4 s live on the measured link (M1.5).
 - Position/duration events; `Ended` for queue advance.
@@ -95,10 +100,7 @@ Done:
 
 Still owed:
 
-- Only MP4/AAC is requested, so the format fallback is narrow — **approved
-  temporary** (DECISION #2); the AAC-first candidate list (B1.2) repays it
-  before M4.
-- yt-dlp is declared in the chain but not implemented (B1.3).
+- yt-dlp is declared in the chain but not implemented (B1.3, #15).
 - No UI, so nothing is verified through Compose.
 
 ## 8. Decisions already made (and where they live)
@@ -110,7 +112,7 @@ Still owed:
 | Pure-Rust decode (symphonia) for now, FFmpeg later | `docs/API_DECISIONS.md`, issues #1/#4 |
 | cpal/WASAPI output, in-house resampling | `docs/API_DECISIONS.md`, E-008 |
 | Spool to a temp file, decode from disk | `docs/API_DECISIONS.md`, E-009 |
-| MP4/AAC only (temporary) | issue #2 |
+| AAC/MP4 first, Opus/WebM second, one stream returned | DECISION #16, issue #2 |
 | Opus via `rusty-opus` 1.2.1, no FFmpeg | `docs/API_DECISIONS.md`, DECISION #12 |
 
 ## 9. Open consultations
@@ -118,9 +120,9 @@ Still owed:
 | Issue | Question | Blocking |
 | --- | --- | --- |
 | #1 | **Answered 2026-12-04:** MPL-2.0 approved for unmodified dependencies; allow-list extended; `LICENSES/` ships the text and notice | closed |
-| #2 | **Answered 2026-12-04:** narrowing approved as temporary; chain must not fail on "no AAC" from one client | closed |
+| #2 | **Answered 2026-12-04, repaid by #16:** the chain must not fail on "no AAC" from one client; the format-aware candidate list now asks AAC first and Opus second across the same clients | closed |
 | #3 | **Answered 2026-12-04:** spool-then-play approved for M1; M1.5 (progressive spooling) due before M4 | closed; M1 waits on #2 and #6 |
-| #4 | **Answered 2026-12-05, revised by #12:** pure-Rust Opus, no FFmpeg and no libclang. `rusty-opus` 1.2.1 replaced the vendored `opus-decoder`; the 10× gate now passes (262.9×/208.3×/175.1×). Awaiting `REVIEW: ACCEPTED` on #4 and #12 | no longer blocks the format fallback; B1.2 still does |
+| #4 | **Answered 2026-12-05, revised by #12:** pure-Rust Opus, no FFmpeg and no libclang. `rusty-opus` 1.2.1 replaced the vendored `opus-decoder`; the 10× gate now passes (262.9×/208.3×/175.1×). Awaiting `REVIEW: ACCEPTED` on #4 and #12 | format fallback repaid by #16; yt-dlp (#15) remains |
 | #5 | **Answered 2026-12-05:** `consult/ARCHITECTURE.md` and `consult/PROJECT.md` are the only authoritative copies; `docs/` is the session trail | closed |
 | #6 | **Answered 2026-12-05 and implemented:** the engine owns the refresh through a mandatory `StreamRefresher`; it returns a URL only, 403/410 only, cap 2 | closed |
 | #7 | **Answered 2026-12-05 and implemented:** an exhausted chain is Transient unless every client lacked AAC; classified from all failures, no retry inside the chain | closed |
