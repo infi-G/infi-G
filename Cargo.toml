@@ -34,7 +34,7 @@ symphonia = { version = "0.5.4", default-features = false, features = [
     "wav",
 ] }
 thiserror = "2"
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "fs", "sync"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "fs", "sync", "process", "io-util"] }
 tracing = "0.1"
 
 # The streaming client needs one local patch: YouTube resets HTTP/2 streams from

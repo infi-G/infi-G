@@ -27,10 +27,9 @@ features (playlist import, scrobbling, private playlists).
 | M8 Android | not started — **no Android SDK on this machine** (`ANDROID_HOME` empty) |
 | Work order | **UI implementation starts after B7**; backend B1–B7 first (Roadmap v1, owner-approved 2026-12-07) |
 
-Open now: **#17** (gate tiers, `line-tables-only`) and **#16** (AAC-first
-candidate list) are implemented on `main` and await review. The next backend item
-is **#15** (yt-dlp last-resort source), then B2 onward; B2 waits for the owner's
-next DECISION. Nothing is in progress.
+Open now: **#17**, **#16** and **#15** are implemented on `main` and await
+review. The next backend item is B2 onward; B2 waits for the owner's next
+DECISION. Nothing is in progress.
 
 ## What exists in code
 
@@ -43,6 +42,7 @@ next DECISION. Nothing is in progress.
 | `core/src/streaming/cache.rs` | `stream_cache`, 4 h TTL, expired = miss, `invalidate`, `prune_expired` |
 | `core/src/streaming/resolve.rs` | `Client::CHAIN`, `StreamSource` trait, `ResolveChain` (cache → WEB_REMIX → ANDROID_VR → yt-dlp; AAC first across all clients, Opus only when no client has AAC), `refresh` for 403 |
 | `core/src/streaming/innertube.rs` | both InnerTube clients on one session, per-request client identity, AAC/MP4 pass then Opus/WebM pass |
+| `core/src/streaming/ytdlp.rs` | optional last-resort `YtDlpSource` (DECISION #15): discovery (`INFI_G_YTDLP` → `tools\yt-dlp.exe` → `PATH`), `--ignore-config`/`--no-playlist`, 15 s deadline with tree kill, 1 MiB stdout cap, URL host validation, fixed failure table; `default_sources()` appends it only when found |
 | `core/src/streaming/search.rs` | `MusicSearch`: music suggestions, four-group parallel search (one task per group), song pagination, `SearchHit`/album/artist/playlist mapping, duration parsing |
 | `core/src/streaming/search_service.rs` | `SearchService`: network search with local FTS fallback, 0 ms local paint, bounded prefix/query cache |
 | `core/src/db/search.rs` | `search_local`: FTS5 query with quoted tokens, prefix match, bm25 ranking — the offline half of the search chain |
@@ -60,7 +60,7 @@ Examples: `resolve` (URL only), `play` (live playback + optional seek), `probe`
 ## Verified — measured (numbers, not adjectives)
 
 - Gate (DECISION #17), measured 2026-12-11: `cargo clippy --all-targets --
-  -D warnings` clean and `INFI_REQUIRE_FFMPEG=1 cargo test` **134/134** (127 lib,
+  -D warnings` clean and `INFI_REQUIRE_FFMPEG=1 cargo test` **148/148** (141 lib,
   1 loader cancellation, 4 Opus conformance, 1 Opus throughput, 1 Opus mutation),
   in the working tree and in a fresh clone at the reported SHA. Tier 1 is clippy
   plus the changed modules and the path-triggered suites. Dev/test builds use
@@ -75,6 +75,15 @@ Examples: `resolve` (URL only), `play` (live playback + optional seek), `probe`
   10.0 s played in 9.9 s of wall, seek to 60 s from 10.2 s reported 60.0 s on
   the next progress tick, then 7.2 s of audio in 7.2 s; no failure event.
   AAC from any client beats Opus; Opus is asked only when no client has AAC.
+- yt-dlp source (DECISION #15), live 2026-12-11 with the installed tool
+  (2026.08.19) on `dQw4w9WgXcQ`: sidecar-only chain (`test-knob` +
+  `INFI_G_TEST_YTDLP_ONLY`) reported **1 source**, client `ytdlp`, itag 140
+  (MP4/AAC) on `rr3---sn-gwpa-a3ve7.googlevideo.com`. The production downloader
+  played the URL through the normal range spool: loaded 2.10 s, **37.0 s played
+  in 37.0 s of wall** (1.000). The nonexistent id `aaaaaaaaaaa` returned
+  **Permanent** (`This video is unavailable`). The default chain still reported
+  3 sources and `web_remix` won, so the sidecar never displaced an earlier
+  client.
 - Search chain (M2): `SearchService` answers from the local FTS index when the
   network fails (`local: true`), keeps the network error when the library has
   no match, serves a cached prefix while offline, and never calls the network
@@ -141,7 +150,11 @@ Examples: `resolve` (URL only), `play` (live playback + optional seek), `probe`
   the absence of stream errors; the audio device exists (48 kHz, 2 ch).
 - No UI exists yet, so nothing is verified through Compose or UniFFI.
 - Nothing Android-related has been built (no SDK).
-- yt-dlp fallback source is not implemented; only two InnerTube clients are.
+- yt-dlp sidecar: the installed real tool (2026.08.19) resolved and played a
+  real track through the production downloader (see the live numbers above);
+  the fake-sidecar tests cover the failure table, deadline kill, bad host, bad
+  id, oversized output and discovery order. The tool is not bundled; a machine
+  without it exercises only the two InnerTube clients.
 - A 403/410 during stream acquisition now refreshes through the mandatory
   refresher (DECISION #6) and resumes at the next unwritten byte. A real URL
   expiry cannot be forced on demand, so the live path is **unverified**;
@@ -181,8 +194,9 @@ Examples: `resolve` (URL only), `play` (live playback + optional seek), `probe`
 
 ## Fallback chains as they exist today
 
-- **Resolve** (implemented): cache hit → `WEB_REMIX` → `ANDROID_VR` → `yt-dlp`
-  (declared, not implemented). Per client the chain asks AAC first; when no
+- **Resolve** (implemented): cache hit → `WEB_REMIX` → `ANDROID_VR` → optional
+  yt-dlp sidecar (DECISION #15; skipped when the tool is absent, so the source
+  count changes with discovery). Per client the chain asks AAC first; when no
   client has AAC it asks the same clients for Opus, in order (DECISION #16).
   Transient failures advance, permanent ones stop.
 - **Playback** (implemented, no chain yet): the engine has one path — spool,

@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 
 use infi_g_core::db::Database;
 use infi_g_core::playback::{Player, PlayerEvent};
-use infi_g_core::streaming::{ChainRefresher, InnertubeSource, ResolveChain, StreamCache};
+use infi_g_core::streaming::{default_sources, ChainRefresher, ResolveChain, StreamCache};
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -41,7 +41,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let db = Database::connect("infi-g-smoke.db").await?;
     let cache = StreamCache::new(db);
 
-    let sources = InnertubeSource::sources().await?;
+    let sources = default_sources().await?;
     let chain = Arc::new(ResolveChain::new(sources));
     let resolved = chain.resolve(&cache, &track_id).await?;
 

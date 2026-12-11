@@ -11,12 +11,12 @@ is next, and what is blocking.
 | Field | Value |
 | --- | --- |
 | Agent | **deepseek-opencode** |
-| Date and time | 2026-12-11 (session 21, #17 gate tiers then #16 AAC-first) |
-| Issue and decision | **#16** implemented on `main` (DECISION 2026-12-11): every client asked for AAC first, Opus only when no client has AAC, one stream returned; live Opus proof through the off-by-default `test-knob` feature. Next: #15 (yt-dlp last resort) |
-| Last green commit and test count | the #16 commit; **134** tests (127 lib, 1 loader cancellation, 4 Opus conformance, 1 Opus throughput, 1 Opus mutation); Tier 2 clean in the working tree and in a fresh clone at the pushed SHA |
+| Date and time | 2026-12-11 (session 21, #17 gate tiers, #16 AAC-first then #15 yt-dlp) |
+| Issue and decision | **#15** implemented on `main` (DECISION 2026-12-11): optional user-installed yt-dlp sidecar last in the chain, 15 s deadline with tree kill, 1 MiB stdout cap, fixed failure table, URL host validation. Next: B2 onward, waiting for the owner's next DECISION |
+| Last green commit and test count | the #15 commit; **148** tests (141 lib, 1 loader cancellation, 4 Opus conformance, 1 Opus throughput, 1 Opus mutation); Tier 2 clean in the working tree and in a fresh clone at the pushed SHA |
 | WIP branch | none — work is on `main`, pushed |
-| Acceptance items done | #8 M1.5, #11, #10, #4, #9, #12, #13, #14, #17, #16 |
-| Acceptance items remaining | (a) #15; (b) B2 onward — blocked until the owner posts the next DECISION; (c) M2 UI-side 80 ms debounce + cancellation, play-from-dropdown now live in M7; (d) UI implementation starts after B7 |
+| Acceptance items done | #8 M1.5, #11, #10, #4, #9, #12, #13, #14, #17, #16, #15 |
+| Acceptance items remaining | (a) B2 onward — blocked until the owner posts the next DECISION; (b) M2 UI-side 80 ms debounce + cancellation, play-from-dropdown now live in M7; (c) UI implementation starts after B7 |
 | Commands to resume | `cd /c/Users/aryan/Documents/infi-G && git status && cargo clippy --all-targets -- -D warnings && INFI_REQUIRE_FFMPEG=1 cargo test` (Tier 2; see `consult/IMPLEMENTER.md`) |
 
 Related docs:
@@ -30,6 +30,33 @@ Related docs:
   `PLAYBOOK.md`, authoritative `PROJECT.md` / `ARCHITECTURE.md`, `STATE.md`,
   `DECISIONS-GIVEN.md`; live consultations are GitHub issues labelled
   `consultation-needed`.
+
+---
+
+## 2026-12-11 — Session 21: optional yt-dlp last resort (#15)
+
+- `YtDlpSource` sits last in the chain and is added only when the tool is found
+  (`INFI_G_YTDLP` → `tools\yt-dlp.exe` → `PATH`). A miss logs one info line and
+  changes nothing: no source, no count, no request. The app never bundles,
+  downloads or updates the tool.
+- The tool runs with separate arguments (no shell), `--ignore-config
+  --no-playlist`, audio-only format preference m4a then WebM, `-j` JSON, and
+  `--` before the URL. Ids are validated as 11 characters from
+  `A-Z a-z 0-9 _ -`; the 15 s deadline kills the process tree (so children and
+  pipes cannot outlive the call), stdout is capped at 1 MiB, and the URL must be
+  `https` on `.googlevideo.com`.
+- Fixed failure table: unavailable/private/removed/region text is Permanent;
+  rate-limit, sign-in, network and HTTP 5xx text is Transient; unrecognised
+  errors and parse failures are Transient. Message-text matching is debt 18;
+  the absent updater is debt 19.
+- Live 2026-12-11 with yt-dlp 2026.08.19 on `dQw4w9WgXcQ`: sidecar-only chain
+  resolved **1 source** as `ytdlp`, itag 140; the production downloader played
+  it with loaded 2.10 s and **37.0 s played in 37.0 s of wall** (1.000).
+  `aaaaaaaaaaa` returned Permanent. The default chain stayed at 3 sources with
+  `web_remix` winning.
+- `tokio` gains the `process` and `io-util` features; `Cargo.lock` gains no
+  crate. Tests: **148** (14 new fake-sidecar tests). Next: B2 onward, waiting
+  for the owner's next DECISION.
 
 ---
 

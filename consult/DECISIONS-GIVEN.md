@@ -640,3 +640,58 @@ The old `every_client_without_aac_is_a_permanent_no_format_error` became
 `every_client_without_aac_or_opus_is_a_permanent_error` and its assertion reads
 `no AAC or Opus format`; that is the only changed assertion. Status:
 implemented.
+
+
+---
+
+## #15 — yt-dlp as an optional, user-installed last resort
+
+Ruling (2026-12-11, Two-Way Door): implement yt-dlp as an optional sidecar at
+the end of the chain. The app never bundles, downloads or updates it, never adds
+it to the repository, and silently skips it when it is not found. It runs as a
+short-lived child with separate arguments (no shell), a 15 s deadline, a 1 MiB
+stdout cap and no console window; its output is untrusted (the URL must be
+`https` on `.googlevideo.com`); failures are mapped by a fixed table.
+
+Implementation (on `main`): `core/src/streaming/ytdlp.rs` adds `YtDlpSource`.
+Discovery is once per session: `INFI_G_YTDLP`, then `tools\yt-dlp.exe` next to
+the executable, then `PATH`; a miss logs one info line and the source is not
+added, so the chain and its `all N sources failed` count are exactly today's.
+`default_sources()` in `streaming/mod.rs` appends the sidecar only when found;
+`resolve` and `play` use it. The arguments are
+`--ignore-config --no-playlist --no-progress -f
+bestaudio[ext=m4a]/bestaudio[ext=webm]/bestaudio -j -- <url>`; the id must be 11
+characters from `A-Z a-z 0-9 _ -` before the process starts. On the deadline the
+process tree is killed (`taskkill /F /T`) so no child of the tool survives and
+the pipes close, then the direct child is killed. Version is read with
+`--ignore-config --version` and logged, with a warning after 60 days.
+
+Classification (fixed): Permanent for `video unavailable`, `private video`,
+`has been removed`, `removed by the uploader`, `not made this video available in
+your country`, `not available in your country`, `not available in your region`,
+`blocked it in your country`;
+Transient for rate limiting, sign-in/bot checks, network and timeout text, HTTP
+5xx, `unable to download/connect`; every unrecognised failure and every parse
+failure is Transient. The message-text match is debt 18, the absent updater debt
+19 (ARCHITECTURE §11).
+
+Live proof (2026-12-11, installed yt-dlp 2026.08.19, real network and device,
+`dQw4w9WgXcQ`, 213.1 s): the sidecar-only chain (`test-knob` +
+`INFI_G_TEST_YTDLP_ONLY`) reported **1 source**, client `ytdlp`, itag 140 on
+`rr3---sn-gwpa-a3ve7.googlevideo.com`. The production downloader played it
+through the normal range spool: loaded in 2.10 s, **37.0 s played in 37.0 s of
+wall** (1.000, criterion ≥ 0.98). The nonexistent id `aaaaaaaaaaa` returned
+Permanent (`This video is unavailable`). The default chain reported 3 sources
+and `web_remix` still won, so the sidecar never displaced an earlier client.
+
+Tests: 148 total (141 lib). New `streaming::ytdlp` tests use a scripted fake
+sidecar in a temp folder (cmd scripts through `cmd.exe /c`): argument list
+pinned; success passes the id as one argument; bad ids never start a process;
+every Permanent and every Transient class; nonzero exit uses the table; hostile
+URLs (http, wrong host, suffix spoof, userinfo, bad port, empty host) rejected;
+a good URL with a port accepted; malformed/missing-field JSON Transient;
+oversized stdout Transient; missing tool is a Transient spawn failure; discovery
+order env → tools → PATH; deadline kills the script and its `ping` child (no
+orphan, no completion marker); version age parsing. No test was removed or
+changed. `Cargo.lock` gains no crate: only the existing `tokio` gains `process`
+and `io-util`. Status: implemented.

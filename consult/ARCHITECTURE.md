@@ -115,7 +115,8 @@ track id
    ├─ WEB_REMIX  (MP4/AAC)   transient? → next   permanent? → stop
    ├─ ANDROID_VR (MP4/AAC)   transient? → next   permanent? → stop
    ├─ no client had AAC ──▶ second pass in the same client order, WebM/Opus
-   └─ yt-dlp sidecar         declared in Client::CHAIN, not implemented yet
+   └─ yt-dlp sidecar         optional last resort (DECISION #15): user-installed,
+                             15 s deadline, killed on deadline, output validated
 
 terminal classification (DECISION #7), from ALL recorded failures:
    every failure was "no AAC"/"no Opus" ──▶ permanent "no AAC or Opus format"
@@ -221,7 +222,7 @@ This section is the reason this document exists. **Weakening any row requires a
 
 | Chain | Order | State |
 | --- | --- | --- |
-| Stream resolve | cache → `WEB_REMIX` → `ANDROID_VR` → `yt-dlp` | first three implemented (yt-dlp source not written) |
+| Stream resolve | cache → `WEB_REMIX` → `ANDROID_VR` → `yt-dlp` | **all four implemented** (DECISION #15, 2026-12-11): the yt-dlp sidecar is optional and user-installed; when it is absent the chain is exactly `cache → WEB_REMIX → ANDROID_VR` |
 | Search (M2) | network answer → local FTS only after a failure | implemented: the network answer always wins; the local library answers only once the network search has failed, and an empty library keeps the network error instead of an empty screen (`SearchResults::local` / `SearchPage::local` mark a local answer) |
 | Format (per stream) | AAC/MP4 → Opus/WebM | **implemented** (DECISION #16, 2026-12-11): every client is asked for AAC first; only when no client has AAC are the same clients asked for Opus/WebM, in client order. AAC from any client beats Opus from any client; one stream is returned |
 | Expired URL mid-playback | `ResolveChain::refresh` (invalidate + resolve) | **implemented and wired** (DECISION #6): a 403/410 in the spool refreshes and resumes at the next unwritten byte |
@@ -322,6 +323,8 @@ Degradation rules already honoured:
 | 15 | `rusty-opus` carries 113 `unsafe` blocks and 74 `unsafe fn` in 42,412 lines and has a single maintainer, while decoding network bytes | any one: a published memory-safety advisory; no upstream release for 12 months; an unexplained crash or caught decoder fault in the field; the owner asks for process isolation | #12 |
 | 16 | ~~A mid-track seek reported the target plus the pre-seek position, because the cumulative output counter was never rebased~~ — repaid by DECISION #14: the counter is snapshotted when a seek takes effect, and the formula is above | — | #14 |
 | 17 | No decode-time fallback between formats: if an AAC URL opens but fails to decode, the load fails instead of re-resolving the same clients as Opus | the first track whose AAC URL opens but fails to decode, or any decision to prefer Opus | #16 |
+| 18 | yt-dlp failure classification matches the tool's message text, the same fragile debt as the `innertube-rs` message match | the first misclassified live failure, or the B2.1 health-check findings | #15 |
+| 19 | No app-managed yt-dlp updater: the tool is never bundled, downloaded or updated, so a stale copy is the user's responsibility (a discovery warning fires after 60 days) | a separate consultation when the owner wants one | #15 |
 | 7 | Android untestable (no SDK on the build machine) | M8 | E-002 |
 
 Risk: the whole streaming path depends on `innertube-rs` internals and one

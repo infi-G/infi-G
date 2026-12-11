@@ -21,6 +21,11 @@ pub mod refresher;
 pub mod resolve;
 pub mod search;
 pub mod search_service;
+pub mod ytdlp;
+
+use std::sync::Arc;
+
+use crate::error::AppError;
 
 pub use cache::{CachedStream, StreamCache, CACHE_TTL_SECS, MAX_CACHE_TTL_SECS};
 pub use innertube::InnertubeSource;
@@ -35,3 +40,25 @@ pub use search::{
     AlbumHit, ArtistHit, MusicSearch, PlaylistHit, SearchHit, SearchPage, SearchResults,
 };
 pub use search_service::{SearchBackend, SearchService};
+pub use ytdlp::YtDlpSource;
+
+/// The production chain: InnerTube clients first, the optional yt-dlp sidecar
+/// last (DECISION #15). A missing tool simply leaves the chain as it was.
+pub async fn default_sources() -> Result<Vec<Arc<dyn StreamSource>>, AppError> {
+    let mut sources: Vec<Arc<dyn StreamSource>> = Vec::new();
+
+    // Test-only: the DECISION #15 live check needs the sidecar alone. Only the
+    // `test-knob` feature exposes this switch; a production build cannot.
+    #[cfg(feature = "test-knob")]
+    let sidecar_only = std::env::var_os("INFI_G_TEST_YTDLP_ONLY").is_some();
+    #[cfg(not(feature = "test-knob"))]
+    let sidecar_only = false;
+
+    if !sidecar_only {
+        sources.extend(InnertubeSource::sources().await?);
+    }
+    if let Some(ytdlp) = YtDlpSource::discover().await {
+        sources.push(Arc::new(ytdlp));
+    }
+    Ok(sources)
+}

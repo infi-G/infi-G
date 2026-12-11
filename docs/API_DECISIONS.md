@@ -32,7 +32,7 @@ checked against this list **in the same commit** that adds it.
 
 | Crate / library | Licence | Why |
 | --- | --- | --- |
-| `tokio` | MIT | async runtime |
+| `tokio` | MIT | async runtime; the `process`, `io-util` and `time` features are enabled for the yt-dlp sidecar (DECISION #15). Feature-only change: no new crate, no version bump, `Cargo.lock` unchanged |
 | `reqwest` 0.12 (blocking) | MIT/Apache-2.0 | ranged HTTP for spooling stream URLs; the blocking client runs on the engine thread |
 | `sqlx` | MIT/Apache-2.0 | SQLite, embedded migrations |
 | `moka` | MIT/Apache-2.0 | in-memory cache layer |
@@ -98,6 +98,59 @@ returned, not a list, so neither the cache schema nor `StreamSource` needed a
 format field. Both codecs decode (`symphonia` for AAC, `rusty-opus` for Opus,
 DECISION #12). No decode-time fallback between formats is implemented; that is
 a recorded debt in `consult/ARCHITECTURE.md` §11 with its trigger.
+
+## Optional external tool: yt-dlp (DECISION #15, 2026-12-11)
+
+**Unlicense, invoked as a process, never linked.** The tool is a user-installed
+sidecar: the app does not bundle it, download it or update it, and adds nothing
+to `vendor/`. When it is not found, the source is skipped, the chain is exactly
+`cache → WEB_REMIX → ANDROID_VR`, and the skipped source is not counted in
+`all N sources failed`. Windows only, like the rest of the core.
+
+Discovery, once per session, first match wins:
+
+1. the executable path in the `INFI_G_YTDLP` environment variable;
+2. `tools\yt-dlp.exe` next to the running executable;
+3. `yt-dlp.exe` on `PATH`.
+
+The tool is started **directly with separate arguments, never through a shell**.
+Exact argument list, pinned by a test:
+
+```text
+--ignore-config  --no-playlist  --no-progress
+-f  bestaudio[ext=m4a]/bestaudio[ext=webm]/bestaudio
+-j  --  https://www.youtube.com/watch?v=<id>
+```
+
+`--ignore-config` keeps user config files out, `--no-playlist` refuses lists,
+`-f` prefers m4a (AAC) then WebM (Opus), `-j` asks for one JSON line with the
+direct URL, `ext` and `duration`, and `--` ends option parsing so the video id
+can never become a flag. No cookies and no extra network use: `--version` (also
+with `--ignore-config`) is the only other call.
+
+Limits: the video id must be exactly 11 characters from `A-Z a-z 0-9 _ -`
+before the process starts. Each call has a **15 s deadline**; on expiry the
+process tree is killed (`taskkill /F /T`, a system executable, not a shell) and
+the direct child is killed too. stdout is capped at **1 MiB** and stderr at
+64 KiB; a larger stdout is a Transient error. The child runs with
+`CREATE_NO_WINDOW` and `kill_on_drop`.
+
+Output is untrusted: the URL must be `https`, with no userinfo, on a host that
+ends with `.googlevideo.com`; anything else is Transient. The `--version` string
+is logged, and a warning is logged when the version date is more than 60 days
+old (the app never updates the tool itself).
+
+Failure table (fixed; scripts in tests replay it):
+
+| Class | Matched text (lower-cased substrings) |
+| --- | --- |
+| Permanent | `video unavailable`, `this video is unavailable`, `private video`, `has been removed`, `removed by the uploader`, `not made this video available in your country`, `not available in your country`, `not available in your region`, `blocked it in your country` |
+| Transient | `429`, `too many requests`, `rate limit`, `sign in`, `not a bot`, `confirm you`, `network`, `timed out`, `timeout`, `connection`, `temporary failure`, `http error 5`, `unable to download`, `unable to connect` |
+| Transient (catch-all) | every unrecognised stderr and every parse failure |
+
+Matching the tool's message text is fragile in the same way as the
+`innertube-rs` message match: it is recorded as debt 18, with debt 19 for the
+absent updater (both in `consult/ARCHITECTURE.md` §11).
 
 ## Opus decoder risk note (DECISION #12, 2026-12-08)
 

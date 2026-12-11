@@ -7,7 +7,7 @@
 //! Needs network. Prints which client won, the URL host, and the cache TTL.
 
 use infi_g_core::db::Database;
-use infi_g_core::streaming::{InnertubeSource, ResolveChain, StreamCache};
+use infi_g_core::streaming::{default_sources, ResolveChain, StreamCache};
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -16,7 +16,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let db = Database::connect("infi-g-smoke.db").await?;
     let cache = StreamCache::new(db);
 
-    let sources = match InnertubeSource::sources().await {
+    let sources = match default_sources().await {
         Ok(sources) => sources,
         Err(error) => {
             println!("session failed: {error}");
