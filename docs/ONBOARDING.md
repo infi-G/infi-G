@@ -67,6 +67,10 @@ INFI_REQUIRE_FFMPEG=1 cargo test
 
 # Tier 3 - end of every phase and on any dependency version change:
 # Tier 2 in a fresh clone with an EMPTY target directory.
+
+# Live resolver health check (network; run by hand, never CI) - writes the
+# [health] lines to INFI_G_LOG_DIR and prints the report as JSON (DECISION #19).
+INFI_G_LOG_DIR=target/tmp/health cargo run --example health
 ```
 
 Tier definitions, the path-trigger table and the heavy-job rule are in

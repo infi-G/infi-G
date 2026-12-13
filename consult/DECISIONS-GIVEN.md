@@ -748,7 +748,7 @@ names, the method and date in its header, the three watched tests as comments
 (not skipped), and an empty "local-only timing" section. `IMPLEMENTER.md`,
 `ONBOARDING.md`, `ARCHITECTURE.md` §12 and `STATE.md` record the after-push CI
 check, the fix-forward rule and the known gap (device tests run locally only).
-Commit: the `#20:` commit that adds the workflow and the skip list. Status: implemented.
+Commit: `3f171bea1e5a5788a1348c37b9eb976d3fd92b95`. Status: implemented.
 
 ---
 
@@ -763,3 +763,62 @@ runs, and the three tests never reach the device.
 
 Applied in #18's table and in `.github/ci-skip-device-tests.txt`; no test or
 code change. Status: implemented.
+
+---
+
+## #19 — Resolver health check and the `innertube-rs` upgrade routine
+
+Ruling (2026-12-11, Two-Way Door): option 1 — a diagnostic that asks each
+source for one fixed track at startup and daily, writes one structured line per
+source plus a summary to the existing logs, never fails startup, and sends
+nothing off the machine beyond the requests playback already makes; plus a
+written upgrade routine at `docs/INNERTUBE-UPGRADE.md`. Options 2 (health
+endpoint/indicator) and 3 (manual probe) rejected.
+
+Implementation: `core/src/streaming/health.rs`. `run_once` probes each
+production source directly with the same AAC-then-Opus pass the chain uses and
+returns a serde plain-data `HealthReport`: per source `ok` / `transient` /
+`permanent` / `skipped`, the #7 classification, latency and format; yt-dlp
+presence, version and age; and `ok` / `degraded` / `down`. The canary
+`aaaaaaaaaaa` goes through the full chain via the new
+`ResolveChain::classify_without_cache`, which runs the same walk with no cache;
+a result other than Permanent logs `classification drift`. The stream cache is
+untouched by construction (no cache parameter anywhere on the path; a test
+seeds a row and proves it survives). Tracks are `dQw4w9WgXcQ`, `kJQP7kiw5Fk`,
+`9bZkp7q19f0`, rotating by UTC day, recorded in `docs/API_DECISIONS.md`.
+`log_report` writes `[health] source ...`, `[health] summary ...` and a yt-dlp
+line to the existing `LogWriter` files; failures, drift and a stale yt-dlp are
+`WARN` so the release default level keeps them. The schedule (30–120 s first
+run, daily jitter, offline skipped silently, one retry after an hour, cap three
+attempts a day) is a pure value with an injected clock, jitter and online probe;
+`spawn_scheduler` returns at once and catches a panicking run as a join error.
+The `health` example runs it once live. No new dependency, no new error class.
+`VERSION_DEADLINE` moved 5 s → 15 s: a cold PyInstaller `--version` exceeded
+5 s and silently lost the version and its 60-day warning.
+
+Live run (2026-12-13, `dQw4w9WgXcQ`): `overall=ok`; `web_remix` 616 ms,
+`android_vr` 1004 ms, `ytdlp` 7002 ms, all MP4/AAC; canary Permanent, no drift;
+yt-dlp 2026.08.19, 116 days old, `stale=true` with the warning line.
+
+Tests: 19 health tests (all ok, one transient, one permanent, all down, canary
+drift and no drift, empty source list, absent/present/stale yt-dlp, rotation,
+first-run delay, offline skip, retry then next day, daily cap, new-day reset,
+cache untouched, startup not blocked, panic caught, log lines and WARN levels)
+plus `the_cacheless_walk_uses_the_same_clients_and_writes_nothing`. Total
+**171** (164 lib). `consult/ARCHITECTURE.md` (module map, §11 debt 18/20, §12),
+`consult/STATE.md`, `docs/API_DECISIONS.md`, `docs/ONBOARDING.md` and
+`docs/HANDOFF.md` are updated. Commit: the `#19:` commit on `main`. Status:
+implemented.
+
+---
+
+## #25 — The yt-dlp deadline-kill test flakes (consultation)
+
+Filed 2026-12-13 from the #19 gate. The test asserts the fake sidecar never
+writes its completion marker, but the #15 follow-up only promises that the
+tree-kill helper is bounded at 10 s and the direct child kill still runs; when
+`taskkill` is slow, a grandchild can reach the marker. The test also polls with
+`powershell(Get-CimInstance ...)` calls that have no timeout, so one lib run
+took 19 minutes. Questions: relax the test to the documented guarantee (or
+change `kill_tree`), and bound the probe. Not blocking #19; the gate reran
+171/171. Status: waiting for a DECISION.

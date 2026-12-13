@@ -32,8 +32,11 @@ use crate::streaming::resolve::{BoxFuture, Client, StreamSource};
 /// Hard deadline for one extraction. A tool that hangs must not hang the chain.
 pub const DEADLINE: Duration = Duration::from_secs(15);
 
-/// Deadline for the one-off `--version` probe at discovery.
-const VERSION_DEADLINE: Duration = Duration::from_secs(5);
+/// Deadline for the one-off `--version` probe at discovery. The Windows build
+/// is a PyInstaller one-file executable that unpacks itself on the first start;
+/// on a cold run that alone took over five seconds here, which silently lost
+/// the version and the 60-day warning. Same bound as an extraction.
+const VERSION_DEADLINE: Duration = Duration::from_secs(15);
 
 /// Output caps. Anything larger is a broken or hostile tool.
 pub const MAX_STDOUT: usize = 1024 * 1024;
@@ -68,6 +71,9 @@ pub struct YtDlpSource {
     /// discovery leaves this empty and invokes the tool directly.
     prefix_args: Vec<String>,
     deadline: Duration,
+    /// The `--version` string read at discovery, for the health report
+    /// (DECISION #19). `None` when the tool did not answer.
+    version: Option<String>,
 }
 
 impl YtDlpSource {
@@ -93,15 +99,20 @@ impl YtDlpSource {
             program,
             prefix_args: Vec::new(),
             deadline: DEADLINE,
+            version: None,
         };
-        match source.version().await {
-            Ok(version) => log_version(&source.program, &version),
+        let read = source.read_version().await;
+        match &read {
+            Ok(version) => log_version(&source.program, version),
             Err(error) => tracing::warn!(
                 path = %source.program.display(),
                 "yt-dlp --version failed: {error}"
             ),
         }
-        Some(source)
+        Some(Self {
+            version: read.ok(),
+            ..source
+        })
     }
 
     /// The exact argument list, for the documentation test.
@@ -109,8 +120,13 @@ impl YtDlpSource {
         ARGS.iter().map(|arg| (*arg).to_owned()).collect()
     }
 
+    /// The `--version` string read at discovery, for the health report.
+    pub fn version(&self) -> Option<&str> {
+        self.version.as_deref()
+    }
+
     /// The `--version` string, or the failure that prevented reading it.
-    async fn version(&self) -> Result<String, AppError> {
+    async fn read_version(&self) -> Result<String, AppError> {
         let mut command = self.command();
         command.args(["--ignore-config", "--version"]);
         let output = run_with_deadline(command, VERSION_DEADLINE, MAX_VERSION).await?;
@@ -154,6 +170,7 @@ impl YtDlpSource {
             program: program.into(),
             prefix_args: Vec::new(),
             deadline: DEADLINE,
+            version: None,
         }
     }
 

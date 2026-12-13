@@ -11,12 +11,12 @@ is next, and what is blocking.
 | Field | Value |
 | --- | --- |
 | Agent | **deepseek-opencode** |
-| Date and time | 2026-12-11 (session 21, #17 gate tiers, #16 AAC-first, #15 yt-dlp, REVIEW #15 follow-ups) |
-| Issue and decision | **#17**, **#16** and **#15** closed as completed after the REVIEW #15 follow-up commit. Next: B2 onward, waiting for the owner's next DECISION |
-| Last green commit and test count | the REVIEW #15 follow-up commit (tip of `main`); **151** tests (144 lib, 1 loader cancellation, 4 Opus conformance, 1 Opus throughput, 1 Opus mutation); clippy clean with and without `test-knob`, Tier 2 clean in the working tree and in a fresh clone at the pushed SHA |
+| Date and time | 2026-12-13 (session 23, #19 health check; session 22 added #20 CI and the #18 measurement) |
+| Issue and decision | **#19** and **#20** are implemented on `main` and await review; #18 is closed out by its measurement comment. Next: **#21** (B3 discovery) |
+| Last green commit and test count | the `#19:` commit (tip of `main`); **171** tests (164 lib, 1 loader cancellation, 4 Opus conformance, 1 Opus throughput, 1 Opus mutation); clippy clean with and without `test-knob`, Tier 2 clean in the working tree and in a fresh clone at the pushed SHA |
 | WIP branch | none — work is on `main`, pushed |
-| Acceptance items done | #8 M1.5, #11, #10, #4, #9, #12, #13, #14, #17, #16, #15 |
-| Acceptance items remaining | (a) B2 onward — blocked until the owner posts the next DECISION; (b) M2 UI-side 80 ms debounce + cancellation, play-from-dropdown now live in M7; (c) UI implementation starts after B7 |
+| Acceptance items done | #8 M1.5, #11, #10, #4, #9, #12, #13, #14, #17, #16, #15, #20 |
+| Acceptance items remaining | (a) #21 B3 discovery is next; (b) M2 UI-side 80 ms debounce + cancellation, play-from-dropdown now live in M7; (c) UI implementation starts after B7 |
 | Commands to resume | `cd /c/Users/aryan/Documents/infi-G && git status && cargo clippy --all-targets -- -D warnings && INFI_REQUIRE_FFMPEG=1 cargo test` (Tier 2; see `consult/IMPLEMENTER.md`) |
 
 Related docs:
@@ -30,6 +30,38 @@ Related docs:
   `PLAYBOOK.md`, authoritative `PROJECT.md` / `ARCHITECTURE.md`, `STATE.md`,
   `DECISIONS-GIVEN.md`; live consultations are GitHub issues labelled
   `consultation-needed`.
+
+---
+
+## 2026-12-13 — Session 23: resolver health check and the upgrade routine (#19)
+
+- `streaming::health` runs one fixed track through every production source
+  (directly, with the AAC-then-Opus pass) and a nonexistent canary through the
+  full chain, and returns a plain-data `HealthReport` (serde, no lifetimes). The
+  cache stays untouched by construction: `run_once` takes no cache, and the new
+  `ResolveChain::classify_without_cache` takes none either (test: a resolving
+  dry walk writes no row).
+- The report is written to the existing log files under `[health]` as one
+  `key=value` line per source, a summary, and a yt-dlp line; failures, a
+  non-Permanent canary (`classification drift`) and a stale yt-dlp are `WARN`,
+  so the release default level still records them. Schedule: first run 30–120 s
+  after start, then daily with up to an hour of jitter, offline skipped
+  silently, one retry after an hour, hard cap three attempts a day; the
+  scheduler returns at once and catches a panicking run as a join error.
+- Live run (2026-12-13, `dQw4w9WgXcQ`): `overall=ok`; `web_remix` 616 ms,
+  `android_vr` 1004 ms, `ytdlp` 7002 ms, all MP4/AAC; canary Permanent;
+  yt-dlp 2026.08.19, 116 days old, `stale=true` with the 60-day warning. The
+  first run lost the version because a cold PyInstaller `--version` exceeded the
+  5 s discovery deadline; `VERSION_DEADLINE` is now 15 s (the extraction bound).
+- `docs/INNERTUBE-UPGRADE.md` records the monthly/on-both-clients-failing
+  procedure: release notes, diff the vendored copy against the crates.io
+  archive (only the `.http1_only()` hunk is allowed), re-apply, three resolves
+  plus a 30 s play plus a health run, Tier 2, E-005 entry, rollback.
+- Gate: clippy clean with and without `test-knob`; **171/171** tests (164 lib).
+  One full run before this was red: the known audio-device flake (recurrence 4
+  in `docs/ERRORS.md`) and the yt-dlp deadline test's marker assertion, which is
+  now consultation **#25** (its unbounded `powershell` probes also stretched one
+  lib run to 19 minutes). #19 does not change that test.
 
 ---
 

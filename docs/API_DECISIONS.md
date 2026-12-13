@@ -152,6 +152,27 @@ Matching the tool's message text is fragile in the same way as the
 `innertube-rs` message match: it is recorded as debt 18, with debt 19 for the
 absent updater (both in `consult/ARCHITECTURE.md` §11).
 
+## Streaming health check tracks (DECISION #19, 2026-12-13)
+
+`streaming::health` asks every production source for one fixed track once a day
+and resolves one canary through the full chain. The set rotates by UTC day, so
+removing one track cannot blind the check. These are YouTube **video ids**, the
+only form the resolve chain takes; they are official label uploads, available
+worldwide, and have been stable for years:
+
+| Use | Video id | Track |
+| --- | --- | --- |
+| Track, day 0 | `dQw4w9WgXcQ` | Rick Astley — "Never Gonna Give You Up" |
+| Track, day 1 | `kJQP7kiw5Fk` | Luis Fonsi — "Despacito" |
+| Track, day 2 | `9bZkp7q19f0` | PSY — "Gangnam Style" |
+| Canary | `aaaaaaaaaaa` | no such video: must classify as `Permanent` |
+
+The canary id has the exact 11-character video-id shape on purpose. A malformed
+id would be rejected by the clients as a bad request (or, worse, by yt-dlp
+before any request), so it would not test the unavailable-track classification
+that the health check watches. Any canary result other than `Permanent` is
+logged as `classification drift` under the `health` category.
+
 ## Opus decoder risk note (DECISION #12, 2026-12-08)
 
 `rusty-opus` 1.2.1 replaced the vendored `opus-decoder` 0.1.1, so no local

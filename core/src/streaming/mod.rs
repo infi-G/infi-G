@@ -16,6 +16,7 @@
 //! [`ResolveChain`]; nothing here opens a socket on its own.
 
 pub mod cache;
+pub mod health;
 pub mod innertube;
 pub mod refresher;
 pub mod resolve;
@@ -28,6 +29,10 @@ use std::sync::Arc;
 use crate::error::AppError;
 
 pub use cache::{CachedStream, StreamCache, CACHE_TTL_SECS, MAX_CACHE_TTL_SECS};
+pub use health::{
+    pick_track, run_once, HealthReport, HealthSchedule, OverallState, SourceHealth, SourceResult,
+    YtdlpHealth, CANARY, HEALTH_TARGET, STALE_AFTER_DAYS, TRACKS,
+};
 pub use innertube::InnertubeSource;
 pub use resolve::{
     geo_blocked, is_missing_format, no_aac_format, now_unix, unavailable, BoxFuture, Client,
@@ -45,6 +50,15 @@ pub use ytdlp::YtDlpSource;
 /// The production chain: InnerTube clients first, the optional yt-dlp sidecar
 /// last (DECISION #15). A missing tool simply leaves the chain as it was.
 pub async fn default_sources() -> Result<Vec<Arc<dyn StreamSource>>, AppError> {
+    Ok(default_sources_with_ytdlp().await?.0)
+}
+
+/// The same chain plus the discovered sidecar (DECISION #19): the health check
+/// needs its version without discovering the tool a second time. `None` means
+/// the tool is not installed; `Some` with an unreadable version still counts as
+/// present.
+pub async fn default_sources_with_ytdlp(
+) -> Result<(Vec<Arc<dyn StreamSource>>, Option<Arc<YtDlpSource>>), AppError> {
     let mut sources: Vec<Arc<dyn StreamSource>> = Vec::new();
 
     // Test-only: the DECISION #15 live check needs the sidecar alone. Only the
@@ -57,8 +71,12 @@ pub async fn default_sources() -> Result<Vec<Arc<dyn StreamSource>>, AppError> {
     if !sidecar_only {
         sources.extend(InnertubeSource::sources().await?);
     }
-    if let Some(ytdlp) = YtDlpSource::discover().await {
-        sources.push(Arc::new(ytdlp));
+
+    let mut ytdlp: Option<Arc<YtDlpSource>> = None;
+    if let Some(discovered) = YtDlpSource::discover().await {
+        let discovered = Arc::new(discovered);
+        sources.push(discovered.clone());
+        ytdlp = Some(discovered);
     }
-    Ok(sources)
+    Ok((sources, ytdlp))
 }

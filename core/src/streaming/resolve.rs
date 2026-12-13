@@ -41,7 +41,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::error::{AppError, ErrorSource};
-use crate::streaming::cache::{CachedStream, StreamCache};
+use crate::streaming::cache::{CachedStream, StreamCache, CACHE_TTL_SECS};
 
 /// Boxed future, so `StreamSource` stays object safe without `async-trait`.
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
@@ -177,7 +177,28 @@ impl ResolveChain {
         if let Some(hit) = cache.get(track_id, now_unix).await? {
             return Ok(hit.into());
         }
+        self.walk(Some(cache), track_id, now_unix).await
+    }
 
+    /// The same walk with no cache at all (DECISION #19's canary): the sources
+    /// are called in chain order and classified exactly as playback classifies
+    /// them, and nothing is read from or written to `stream_cache`.
+    pub async fn classify_without_cache(
+        &self,
+        track_id: &str,
+        now_unix: i64,
+    ) -> Result<StreamUrl, AppError> {
+        self.walk(None, track_id, now_unix).await
+    }
+
+    /// One walk of the chain. `cache` is `None` for the health canary, so no
+    /// success is stored and no hit is read.
+    async fn walk(
+        &self,
+        cache: Option<&StreamCache>,
+        track_id: &str,
+        now_unix: i64,
+    ) -> Result<StreamUrl, AppError> {
         if self.sources.is_empty() {
             return Err(AppError::permanent(
                 ErrorSource::Streaming,
@@ -197,7 +218,7 @@ impl ResolveChain {
                 match source.resolve_opus(track_id).await {
                     Ok(url) => {
                         return self
-                            .store(cache, track_id, source.client(), url, now_unix)
+                            .settle(cache, track_id, source.client(), url, now_unix)
                             .await;
                     }
                     Err(error) if error.is_transient() => {
@@ -220,7 +241,7 @@ impl ResolveChain {
             match source.resolve(track_id).await {
                 Ok(url) => {
                     return self
-                        .store(cache, track_id, source.client(), url, now_unix)
+                        .settle(cache, track_id, source.client(), url, now_unix)
                         .await;
                 }
                 Err(error) if is_missing_format(&error) => {
@@ -241,7 +262,7 @@ impl ResolveChain {
             match source.resolve_opus(track_id).await {
                 Ok(url) => {
                     return self
-                        .store(cache, track_id, source.client(), url, now_unix)
+                        .settle(cache, track_id, source.client(), url, now_unix)
                         .await;
                 }
                 Err(error) if error.is_transient() => {
@@ -252,6 +273,26 @@ impl ResolveChain {
         }
 
         Err(self.terminal_error(track_id, &failures))
+    }
+
+    /// Store a success when there is a cache; describe it when there is not.
+    async fn settle(
+        &self,
+        cache: Option<&StreamCache>,
+        track_id: &str,
+        client: Client,
+        url: String,
+        now_unix: i64,
+    ) -> Result<StreamUrl, AppError> {
+        match cache {
+            Some(cache) => self.store(cache, track_id, client, url, now_unix).await,
+            None => Ok(StreamUrl {
+                url,
+                client,
+                resolved_at: now_unix,
+                expires_at: now_unix + CACHE_TTL_SECS,
+            }),
+        }
     }
 
     /// Classify the exhausted chain from **all** recorded failures
@@ -818,6 +859,41 @@ mod tests {
             }
             other => panic!("expected a permanent error, got {other:?}"),
         }
+    }
+
+    #[tokio::test]
+    async fn the_cacheless_walk_uses_the_same_clients_and_writes_nothing() {
+        let db = temp_database().await;
+        let cache = StreamCache::new(db);
+        let kept = cache
+            .put("yt:kept", "https://kept/audio", Client::WebRemix, 1_000)
+            .await
+            .expect("seed");
+
+        let web_remix = Scripted::new(Client::WebRemix, vec![ok("https://fresh/audio")]);
+        let android = Scripted::new(Client::AndroidVr, vec![ok("https://unused/audio")]);
+        let chain = ResolveChain::new(vec![web_remix.clone(), android.clone()]);
+
+        let url = chain
+            .classify_without_cache("yt:new", 2_000)
+            .await
+            .expect("dry walk");
+
+        assert_eq!(url.client, Client::WebRemix);
+        assert_eq!(url.url, "https://fresh/audio");
+        assert_eq!(url.resolved_at, 2_000);
+        assert_eq!(url.expires_at, 2_000 + CACHE_TTL_SECS);
+        assert_eq!(web_remix.calls(), 1);
+        assert_eq!(android.calls(), 0, "the walk stops at the first hit");
+        assert!(
+            cache.get("yt:new", 2_000).await.expect("get").is_none(),
+            "a cacheless walk must not write a row"
+        );
+        assert_eq!(
+            cache.get("yt:kept", 2_000).await.expect("get"),
+            Some(kept),
+            "existing rows must be untouched"
+        );
     }
 
     #[test]

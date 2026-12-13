@@ -1,6 +1,6 @@
 # INFI-G — State Snapshot for the Senior Consultant
 
-Snapshot: 2026-12-13, session 22 (#18 device-double measurement, #20 CI).
+Snapshot: 2026-12-13, session 23 (#19 resolver health check).
 Repo: `infi-G/infi-G` (**public**), branch `main`, MIT, no GPL/AGPL code.
 Trail: `docs/HANDOFF.md` (sessions, newest first), `docs/BUILD-PLAN.md`
 (milestones), `docs/ERRORS.md` (every real failure + fix), `docs/API_DECISIONS.md`
@@ -27,10 +27,10 @@ features (playlist import, scrobbling, private playlists).
 | M8 Android | not started — **no Android SDK on this machine** (`ANDROID_HOME` empty) |
 | Work order | **UI implementation starts after B7**; backend B1–B7 first (Roadmap v1, owner-approved 2026-12-07) |
 
-Open now: **#20** (CI) is implemented on `main` and awaits review; **#18** is
-closed out by its measurement comment (no code change) and **#23** asks one
-question about a loader-cancel spool leak seen once in 20 runs. The next backend
-items are #19 (B2.1 health check) and #21 (B3 discovery), in that order.
+Open now: **#19** (B2.1 health check) and **#20** (CI) are implemented on `main`
+and await review; **#18** is closed out by its measurement comment (no code
+change) and **#23** asks one question about a loader-cancel spool leak seen once
+in 20 runs. The next backend item is **#21** (B3 discovery).
 
 ## What exists in code
 
@@ -44,6 +44,7 @@ items are #19 (B2.1 health check) and #21 (B3 discovery), in that order.
 | `core/src/streaming/resolve.rs` | `Client::CHAIN`, `StreamSource` trait, `ResolveChain` (cache → WEB_REMIX → ANDROID_VR → yt-dlp; AAC first across all clients, Opus only when no client has AAC), `refresh` for 403 |
 | `core/src/streaming/innertube.rs` | both InnerTube clients on one session, per-request client identity, AAC/MP4 pass then Opus/WebM pass |
 | `core/src/streaming/ytdlp.rs` | optional last-resort `YtDlpSource` (DECISION #15): discovery (`INFI_G_YTDLP` → `tools\yt-dlp.exe` → `PATH`), `--ignore-config`/`--no-playlist`, 15 s deadline with tree kill, 1 MiB stdout cap, URL host validation, fixed failure table; `default_sources()` appends it only when found |
+| `core/src/streaming/health.rs` | daily resolver health check (DECISION #19): one fixed track per source, the canary through the full chain with no cache, plain-data `HealthReport`, `health` log lines, schedule with backoff, panics caught per run |
 | `core/src/streaming/search.rs` | `MusicSearch`: music suggestions, four-group parallel search (one task per group), song pagination, `SearchHit`/album/artist/playlist mapping, duration parsing |
 | `core/src/streaming/search_service.rs` | `SearchService`: network search with local FTS fallback, 0 ms local paint, bounded prefix/query cache |
 | `core/src/db/search.rs` | `search_local`: FTS5 query with quoted tokens, prefix match, bm25 ranking — the offline half of the search chain |
@@ -58,14 +59,15 @@ items are #19 (B2.1 health check) and #21 (B3 discovery), in that order.
 | `.github/ci-skip-device-tests.txt` | the 15 measured device-opening tests (method and date in the header), the three watched tests, and the empty "local-only timing" section |
 
 Examples: `resolve` (URL only), `play` (live playback + optional seek), `probe`
-(session error chain).
+(session error chain), `health` (one live health check, JSON + `health` log
+lines).
 
 ## Verified — measured (numbers, not adjectives)
 
-- Gate (DECISION #17), measured 2026-12-11 (after the REVIEW #15 follow-up
-  commit): `cargo clippy --all-targets -- -D warnings` and
+- Gate (DECISION #17), measured 2026-12-13 at the #19 tree:
+  `cargo clippy --all-targets -- -D warnings` and
   `cargo clippy --all-targets --features test-knob -- -D warnings` both clean,
-  and `INFI_REQUIRE_FFMPEG=1 cargo test` **151/151** (144 lib, 1 loader
+  and `INFI_REQUIRE_FFMPEG=1 cargo test` **171/171** (164 lib, 1 loader
   cancellation, 4 Opus conformance, 1 Opus throughput, 1 Opus mutation), in the
   working tree and in a fresh clone at the reported SHA. Tier 1 is clippy
   plus the changed modules and the path-triggered suites. Dev/test builds use
@@ -92,6 +94,18 @@ Examples: `resolve` (URL only), `play` (live playback + optional seek), `probe`
   `taskkill` falls back to the direct kill; test with a helper that outlives its
   bound), and the device gate recovers from a poisoned lock (regression test), so
   a panicking engine test cannot turn later device opens into a cascade.
+- Health check (DECISION #19), live 2026-12-13 with `cargo run --example
+  health` on `dQw4w9WgXcQ`: `overall=ok`, `web_remix` 616 ms MP4/AAC,
+  `android_vr` 1004 ms MP4/AAC, `ytdlp` 7002 ms MP4/AAC (itag 140), canary
+  **Permanent**, `canary_drift=false`; the yt-dlp line reported
+  `version=2026.08.19 age_days=116 stale=true` and the 60-day `WARN`, which is
+  correct on this machine. The first run lost the version: a cold PyInstaller
+  `--version` took over the old **5 s** `VERSION_DEADLINE`; it is now **15 s**
+  (the extraction bound), and the second run read the version in 7 s of
+  discovery. Tests: 19 health tests (all-ok, transient, permanent, all-down,
+  canary drift and no-drift, absent/present/stale yt-dlp, backoff and daily cap,
+  offline skip jitter, cache untouched, panic caught, log lines and WARNs) plus
+  one chain test proving `classify_without_cache` writes no row.
 - Search chain (M2): `SearchService` answers from the local FTS index when the
   network fails (`local: true`), keeps the network error when the library has
   no match, serves a cached prefix while offline, and never calls the network
@@ -272,3 +286,8 @@ Examples: `resolve` (URL only), `play` (live playback + optional seek), `probe`
    and `consult/PROJECT.md` are the only authoritative copies (DECISION #5).
 5. Output is F32-only; devices that expose I16 mix formats are rejected with a
    clear error.
+6. The health scheduler is not started by any runtime yet: `spawn_scheduler`
+   exists, is tested (immediate return, per-run panic caught, offline skip) and
+   the `health` example runs it once, but nothing calls it at app start. Trigger:
+   **M7**, when an application runtime exists (DECISION #19; ARCHITECTURE §11
+   row 20).

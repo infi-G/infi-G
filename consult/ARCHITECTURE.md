@@ -94,6 +94,7 @@ cannot run ahead of audible audio.
 | `playback::queue` | order, shuffle, repeat, next/previous | pure state: no I/O, no player, reproducible from a seed |
 | `playback::refresh` | `StreamRefresher`: fresh URL for a refused stream | trait only; playback imports nothing from `streaming` |
 | `streaming::refresher` | `ChainRefresher`: sync contract over the async chain | calls `ResolveChain::refresh`, never `resolve`; 20 s deadline |
+| `streaming::health` | daily resolver health check (DECISION #19): one track per source, the canary through the full chain, plain-data report and `health` log lines | never fails startup, never touches `stream_cache`, writes nothing off the machine; a failing run is retried once after an hour |
 | `playback::decoder` | spool + demux + decode to `f32` | spool file is deleted on drop; a read at the written edge waits; container/codec errors are permanent |
 | `playback::loader` | cancellable stream acquisition on its own thread | one load in flight; generation-tagged handover, never joined by the engine; Stop is answered within 250 ms (DECISION #8) |
 | `playback::opus` | `rusty-opus` 1.2.1 wrapper for WebM/Opus packets | OpusHead pre-skip applied, 48 kHz output, 320 ms pre-roll before a seek target, decoder faults become `AppError` |
@@ -323,13 +324,16 @@ Degradation rules already honoured:
 | 15 | `rusty-opus` carries 113 `unsafe` blocks and 74 `unsafe fn` in 42,412 lines and has a single maintainer, while decoding network bytes | any one: a published memory-safety advisory; no upstream release for 12 months; an unexplained crash or caught decoder fault in the field; the owner asks for process isolation | #12 |
 | 16 | ~~A mid-track seek reported the target plus the pre-seek position, because the cumulative output counter was never rebased~~ — repaid by DECISION #14: the counter is snapshotted when a seek takes effect, and the formula is above | — | #14 |
 | 17 | No decode-time fallback between formats: if an AAC URL opens but fails to decode, the load fails instead of re-resolving the same clients as Opus | the first track whose AAC URL opens but fails to decode, or any decision to prefer Opus | #16 |
-| 18 | yt-dlp failure classification matches the tool's message text, the same fragile debt as the `innertube-rs` message match | the first misclassified live failure, or the B2.1 health-check findings | #15 |
+| 18 | yt-dlp and InnerTube failure classification matches message text; the health check classifies the same way and its canary is the drift detector | the first `classification drift` warning, or a misclassified live failure | #15, #19 |
 | 19 | No app-managed yt-dlp updater: the tool is never bundled, downloaded or updated, so a stale copy is the user's responsibility (a discovery warning fires after 60 days) | a separate consultation when the owner wants one | #15 |
+| 20 | The health scheduler is not started by any runtime yet: `spawn_scheduler` exists and is tested, but nothing calls it, so the daily lines appear only from the `health` example | M7, when an application runtime exists | #19 |
 | 7 | Android untestable (no SDK on the build machine) | M8 | E-002 |
 
 Risk: the whole streaming path depends on `innertube-rs` internals and one
 vendored patch. An upstream bump must re-apply `.http1_only()` (E-005) or the
-session bootstrap fails with HTTP/2 resets. That is now the only vendored patch
+session bootstrap fails with HTTP/2 resets; the written routine, including the
+live proof and the rollback, is `docs/INNERTUBE-UPGRADE.md` (DECISION #19). That
+is now the only vendored patch
 in the tree: the Opus side runs on unmodified `rusty-opus` 1.2.1, exact-pinned,
 so a bump is a deliberate version change rather than a re-applied hand fix
 (DECISION #12, debt 15).
@@ -340,7 +344,7 @@ so a bump is a deliberate version change rather than a re-applied hand fix
 
 ```bash
 cargo check --all-targets
-cargo test                      # 151 tests; the 15 device-opening tests run locally only
+cargo test                      # 171 tests; the 15 device-opening tests run locally only
 INFI_REQUIRE_FFMPEG=1 cargo test -p infi-g-core --test opus_conformance
                                 # the Opus gate: a missing ffmpeg CLI fails here
 cargo test --release --test opus_conformance   # same gate with overflow checks
@@ -349,13 +353,14 @@ cargo clippy --all-targets -- -D warnings
 # live, needs network and an audio device
 cargo run --example resolve -- dQw4w9WgXcQ
 cargo run --example play -- dQw4w9WgXcQ 12 90000   # 12 s, seek to 90 s
+INFI_G_LOG_DIR=target/tmp/health cargo run --example health   # health check, once
 ```
 
 CI (`.github/workflows/ci.yml`, DECISION #20) runs the same gates on
 `windows-latest` for every push to `main` and every pull request: both clippy
 runs and `cargo test` with the 15 device-opening tests named in
 `.github/ci-skip-device-tests.txt` skipped, and the executed count printed and
-checked (136 of 151 at the time of writing). **Known gap:** the runner has no
+checked (156 of 171 at the time of writing). **Known gap:** the runner has no
 audio device, so those 15 tests, and any test added to the list's "local-only
 timing" section, are covered by local Tier 2 only.
 
