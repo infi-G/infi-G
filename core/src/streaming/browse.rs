@@ -34,6 +34,12 @@ pub const MAX_PAGES_PER_CALL: usize = 5;
 /// Log category for browse diagnostics.
 pub const BROWSE_CATEGORY: &str = "browse";
 
+/// Cache-key region when neither a stored setting nor a locale value yields
+/// a region: no `gl` override is sent (the service default applies) and the
+/// cache row is keyed `-` so the unknown case never collides with a real
+/// region (#21 review follow-up).
+pub const UNKNOWN_REGION: &str = "-";
+
 /// Which browse destination a feed came from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -330,6 +336,7 @@ impl BrowseFetcher for SessionFetcher {
 
             if let Some(response_region) = response_region(&raw) {
                 if !request.region.is_empty()
+                    && request.region != UNKNOWN_REGION
                     && !response_region.eq_ignore_ascii_case(&request.region)
                 {
                     self.log_warn(format!(
@@ -422,7 +429,17 @@ impl BrowseFetcherFactory for SessionFactory {
         let region = region.to_owned();
         let language = language.to_owned();
         Box::pin(async move {
-            if let Some(shared) = &self.shared {
+            // Unknown region: send no override. Reuse the shared session
+            // untouched (its own gl/hl are the service default for this
+            // device); with no shared session, build one with no location.
+            if region == UNKNOWN_REGION {
+                if let Some(shared) = &self.shared {
+                    return Ok(Arc::new(SessionFetcher {
+                        session: Arc::clone(shared),
+                        writer: self.writer.clone(),
+                    }) as Arc<dyn BrowseFetcher>);
+                }
+            } else if let Some(shared) = &self.shared {
                 let client = &shared.session.context.client;
                 if client.gl.eq_ignore_ascii_case(&region)
                     && client.hl.eq_ignore_ascii_case(&language)
@@ -450,7 +467,7 @@ impl BrowseFetcherFactory for SessionFactory {
 
             let session = Innertube::with_options(SessionOptions {
                 lang: Some(language.clone()),
-                location: Some(region.clone()),
+                location: (region != UNKNOWN_REGION).then(|| region.clone()),
                 ..SessionOptions::default()
             })
             .await
@@ -491,7 +508,11 @@ pub fn system_locale_from_env() -> SystemLocale {
     }
     SystemLocale {
         language: "en".to_owned(),
-        region: "US".to_owned(),
+        // Unknown, not "US": with no locale environment the region stays
+        // empty here and resolution maps it to `UNKNOWN_REGION` (no region
+        // override is sent). Defaulting to US would send gl=US for users
+        // whose actual region is unknown (#21 review follow-up).
+        region: String::new(),
     }
 }
 
@@ -610,6 +631,13 @@ impl BrowseService {
     /// used for this request only and nothing is written back to settings.
     pub async fn feed(&self, kind: BrowseKind) -> Result<BrowseResult, AppError> {
         let (region, language) = self.resolve_locale().await;
+        if region == UNKNOWN_REGION {
+            self.log_warn(format!(
+                "region unknown (service default): kind={} language={}",
+                kind.as_str(),
+                language
+            ));
+        }
         let now = (self.clock)();
 
         if let Some((cached, row)) = self.read_cache(kind, &region, &language).await {
@@ -692,6 +720,13 @@ impl BrowseService {
         }
     }
 
+    fn log_warn(&self, message: String) {
+        match &self.writer {
+            Some(writer) => writer.write(LogLevel::Warn, BROWSE_CATEGORY, &message),
+            None => tracing::warn!("{message}"),
+        }
+    }
+
     async fn resolve_locale(&self) -> (String, String) {
         let stored_region = get_setting(&self.db, "region")
             .await
@@ -712,7 +747,7 @@ impl BrowseService {
                 let region = locale.region.trim().to_uppercase();
                 (!region.is_empty()).then_some(region)
             })
-            .unwrap_or_else(|| "US".to_owned());
+            .unwrap_or_else(|| UNKNOWN_REGION.to_owned());
         let language = stored_language
             .or_else(|| {
                 let language = locale.language.trim().to_lowercase();
@@ -1945,6 +1980,40 @@ mod tests {
         let result = service.feed(BrowseKind::Home).await.expect("feed");
 
         assert!(result.offline && result.feed.shelves.is_empty());
+    }
+
+    #[tokio::test]
+    async fn unknown_region_sends_no_override_and_keys_cache_as_unknown() {
+        let db = crate::test_support::temp_database().await;
+        let fetcher = StubFetcher::new(shelf_feed(BrowseKind::Home, "network"));
+        // No stored setting and a locale with no region: never "US".
+        let service = service(
+            db.clone(),
+            fetcher.clone(),
+            5_000,
+            locale("", "en"),
+        );
+
+        let result = service.feed(BrowseKind::Home).await.expect("feed");
+        assert_eq!(result.feed.shelves[0].id, "network");
+
+        let requests = fetcher.requests();
+        assert_eq!(requests[0].region, UNKNOWN_REGION);
+        assert_ne!(requests[0].region, "US");
+
+        service.await_background().await;
+        assert!(
+            browse_cache_get(&db, "home", UNKNOWN_REGION, "en")
+                .await
+                .expect("read cache")
+                .is_some(),
+            "the unknown-region feed caches under the '-' key"
+        );
+        assert_eq!(
+            get_setting(&db, "region").await.expect("settings"),
+            None,
+            "unknown region must never be persisted either"
+        );
     }
 
     #[tokio::test]

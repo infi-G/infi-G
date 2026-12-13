@@ -224,7 +224,11 @@ charts 3 shelves (50 items), moods/genres 2 shelves (50 items).
 
 `BrowseService` resolves region and language per request: the stored
 `region` / `language` settings win; otherwise the system locale is used for
-that request only. Resolution is read-only — neither `gl` nor
+that request only. When neither yields a region, **no region override is
+sent** (the service default applies), the cache key is `-`
+(`UNKNOWN_REGION`), and `region unknown (service default)` is logged —
+the region is never defaulted to `US` (#21 review follow-up, 2026-12-13).
+Resolution is read-only — neither `gl` nor
 `formData.selectedValues` (nor any derived region/language) is ever written
 back to `settings` (test: a stored row stays the only row, and a derived
 locale creates none). Region/language ride in a dedicated guest session per
