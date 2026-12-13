@@ -514,7 +514,7 @@ pub(crate) fn normalise_query(query: &str) -> Option<String> {
 /// Search is read-only and cheap to retry, so a bot wall or a 5xx is
 /// transient. Authentication problems ask the user to sign in; a removed
 /// entity is permanent.
-fn classify_search(query: &str, error: InnertubeError) -> AppError {
+pub(crate) fn classify_search(query: &str, error: InnertubeError) -> AppError {
     match error {
         InnertubeError::Network(ref inner) => {
             AppError::transient(ErrorSource::Streaming, inner.to_string())

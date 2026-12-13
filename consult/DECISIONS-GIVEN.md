@@ -850,6 +850,43 @@ Status: implemented, phase report to follow; B3.2 not started.
 
 ---
 
+## #21 B3.2 — Shared shelf model for home, charts and moods/genres
+
+Ruling (2026-12-11, Two-Way Door): option 1, phase B3.2 — `browse` for home,
+charts and moods/genres returns one shared plain-serde shelf model with
+paging capped at 5 pages per call; unknown shelf types are skipped and
+counted; the browse request uses WEB_REMIX identity per request, never by
+changing the session.
+
+Implementation: new `core/src/streaming/browse.rs`. `MusicBrowse` posts to
+`/browse` through the vendored session's per-request `YTMUSIC` selector
+(which the vendor maps onto a cloned `WEB_REMIX` context per request; the
+literal `"WEB_REMIX"` string is rejected by the vendor whitelist) and parses
+the raw response in core, because the vendored explore parser discards shelf
+grouping and never populates moods/genres. `ShelfFeed`/`Shelf`/`ShelfItem`
+are plain serde data (no lifetimes/generics): playable items carry
+`yt:<video_id>`, browse destinations carry their browse id. `feed` follows
+at most 5 native pages per call and returns the next token. Unknown section
+renderers are skipped, counted in `unknown_shelves`, and logged under
+`browse` (failure mode 1: an unparseable shelf never discards good ones —
+unit-tested with an unknown shelf first and good shelves after). Display
+text is collected only from `text`/`simpleText` runs after a live run showed
+endpoint params polluting titles (regression test added). No new dependency,
+error class, schema or resolve-chain change; no cache yet (B3.3).
+
+Live probe (2026-12-13, `cargo run --example browse`): home 9 shelves /
+93 items, 1 unknown (tastebuilder prompt, WARN logged); charts 3 shelves /
+50 items; moods/genres 2 shelves / 50 items.
+
+Tests: 5 added (home parse + unknown counting, charts/moods shared model,
+empty feed, 5-page cap aggregation, natural termination). Total **185**
+(178 lib). `consult/ARCHITECTURE.md` (module map, §7 browse row, §11 debt 22,
+§12), `consult/STATE.md`, `docs/API_DECISIONS.md`, `docs/BUILD-PLAN.md` and
+`docs/HANDOFF.md` are updated. Commit: the `#21:` B3.2 commit on `main`.
+Status: implemented, phase report to follow; B3.3 not started.
+
+---
+
 ## #25 — The yt-dlp deadline-kill test flakes (consultation)
 
 Filed 2026-12-13 from the #19 gate. The test asserts the fake sidecar never

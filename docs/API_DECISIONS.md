@@ -187,6 +187,39 @@ albums 20 hits with page 2 (20), artists 10 hits with no continuation token
 `love` probe gave 20 hits and a second page of 20 for all three groups,
 including artists, proving artist continuation works when more results exist.
 
+## Browse shelf model (DECISION #21, B3.2, 2026-12-13)
+
+`streaming::browse` returns one plain serde model for home
+(`FEmusic_home`), charts (`FEmusic_charts`) and moods/genres
+(`FEmusic_moods_and_genres`): `ShelfFeed { kind, shelves, continuation,
+unknown_shelves }`, `Shelf { id, title, kind, items }`, and
+`ShelfItem { id, kind, title, subtitle, thumbnail, duration_ms }` — no
+lifetimes, no generics. Playable tracks carry `yt:<video_id>` ids; albums,
+artists, playlists, charts and moods carry their browse ids verbatim.
+`MusicBrowse::feed` follows continuations for at most
+`MAX_PAGES_PER_CALL` (5) native pages per call and returns the next token
+for resumption via `MusicBrowse::page`.
+
+The parser works on the raw browse response in core rather than the vendored
+parsed models: the vendored explore parser discards shelf grouping and never
+populates moods/genres, and neither vendored parser exposes an unknown-shelf
+count. Here, known renderers (`musicCarouselShelfRenderer`,
+`musicShelfRenderer`, `gridRenderer`) parse into shelves; any other section
+renderer is skipped, counted in `unknown_shelves`, and logged under
+`browse`, so one unrecognised shelf cannot discard the feed. Unknown
+*items* inside a known shelf are skipped silently.
+
+Requests use the vendored session's per-request `YTMUSIC` selector, which the
+vendor maps to the `WEB_REMIX` client context on a cloned context per
+request; the literal string `WEB_REMIX` is rejected by the vendor client
+whitelist, and the shared session is never mutated either way. Display text
+is collected only from `text`/`simpleText` run fields — endpoint params and
+tracking strings nearby are never harvested (regression-tested).
+
+Live probe (2026-12-13, `cargo run --example browse`): home 9 shelves
+(93 items, 1 unknown shelf — the tastebuilder prompt — logged as WARN),
+charts 3 shelves (50 items), moods/genres 2 shelves (50 items).
+
 ## Streaming health check tracks (DECISION #19, 2026-12-13)
 
 `streaming::health` asks every production source for one fixed track once a day

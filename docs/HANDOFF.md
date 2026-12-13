@@ -11,12 +11,12 @@ is next, and what is blocking.
 | Field | Value |
 | --- | --- |
 | Agent | **deepseek-opencode** |
-| Date and time | 2026-12-13 (session 24, #21 B3.1 search groups; session 23 added #19 health check) |
-| Issue and decision | **#21 B3.1** is implemented on `main` and awaits its phase report/review; **#19** and **#20** are implemented and await review. Next after the B3.1 report: **#21 B3.2** (shelf model) |
-| Last green commit and test count | the `#21:` B3.1 commit (tip of `main`); **180** tests (173 lib, 1 loader cancellation, 4 Opus conformance, 1 Opus throughput, 1 Opus mutation); clippy clean with and without `test-knob`, Tier 2 clean in the working tree and in a fresh clone at the pushed SHA |
+| Date and time | 2026-12-13 (session 25, #21 B3.2 browse shelves; session 24 added B3.1 search groups) |
+| Issue and decision | **#21 B3.2** is implemented on `main` and awaits its phase report/review; B3.1 is reported and awaits review; **#19** and **#20** await review. Next after the B3.2 report: **#21 B3.3** (region + browse cache) |
+| Last green commit and test count | the `#21:` B3.2 commit (tip of `main`); **185** tests (178 lib, 1 loader cancellation, 4 Opus conformance, 1 Opus throughput, 1 Opus mutation); clippy clean with and without `test-knob`, Tier 2 clean in the working tree and in a fresh clone at the pushed SHA |
 | WIP branch | none — work is on `main`, pushed |
-| Acceptance items done | #8 M1.5, #11, #10, #4, #9, #12, #13, #14, #17, #16, #15, #20, #21 B3.1 |
-| Acceptance items remaining | (a) #21 B3.2 shelf model, then B3.3 region/cache; (b) M2 UI-side 80 ms debounce + cancellation, play-from-dropdown now live in M7; (c) UI implementation starts after B7 |
+| Acceptance items done | #8 M1.5, #11, #10, #4, #9, #12, #13, #14, #17, #16, #15, #20, #21 B3.1, #21 B3.2 |
+| Acceptance items remaining | (a) #21 B3.3 region + browse cache; (b) M2 UI-side 80 ms debounce + cancellation, play-from-dropdown now live in M7; (c) UI implementation starts after B7 |
 | Commands to resume | `cd /c/Users/aryan/Documents/infi-G && git status && cargo clippy --all-targets -- -D warnings && INFI_REQUIRE_FFMPEG=1 cargo test` (Tier 2; see `consult/IMPLEMENTER.md`) |
 
 Related docs:
@@ -30,6 +30,28 @@ Related docs:
   `PLAYBOOK.md`, authoritative `PROJECT.md` / `ARCHITECTURE.md`, `STATE.md`,
   `DECISIONS-GIVEN.md`; live consultations are GitHub issues labelled
   `consultation-needed`.
+
+---
+
+## 2026-12-13 — Session 25: browse shelf model for home/charts/moods (#21 B3.2)
+
+- New `streaming::browse`: `MusicBrowse` fetches `FEmusic_home`,
+  `FEmusic_charts` and `FEmusic_moods_and_genres` through the vendored
+  session's per-request WEB_REMIX selection (vendor whitelist name
+  `YTMUSIC`; session never mutated) and parses the raw response into the
+  plain serde `ShelfFeed`/`Shelf`/`ShelfItem` model. The vendored explore
+  parser loses shelf grouping and moods, so core parsing is deliberate.
+- `feed` follows continuations for at most 5 pages per call. Unknown shelf
+  renderers are skipped, counted in `unknown_shelves`, and logged under
+  `browse` — never discarding known shelves (unit-tested). Display text now
+  comes only from `text`/`simpleText` runs after the first live run showed
+  endpoint params polluting titles (regression-tested).
+- Live probe (`cargo run --example browse`, 2026-12-13): home 9 shelves /
+  93 items with 1 unknown (tastebuilder prompt, WARN logged), charts 3/50,
+  moods/genres 2/50.
+- Gate in the working tree: clippy clean with and without `test-knob`;
+  **185/185** tests (178 lib, 5 browse tests added). B3.3 (region + cache)
+  not started; it begins only after the B3.2 report is posted.
 
 ---
 

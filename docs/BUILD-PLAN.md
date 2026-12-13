@@ -73,9 +73,11 @@ Exit criteria (from M2/M3):
 - The local FTS fallback, first paint and prefix cache from M2 keep their
   existing semantics (`local` marks a local answer; the network answer wins).
 - `browse("FEmusic_home")`, charts and moods/genres return a shelf model with
-  paging; `gl` and `formData.selectedValues` handle the region.
+  paging (✅ B3.2: shared `ShelfFeed` model in `streaming::browse`, at most 5
+  pages per call, unknown shelves skipped/counted/logged); region handling
+  (`gl` + `formData.selectedValues`) is B3.3.
 - Stale-while-revalidate serves the cached shelf while refreshing it, and a
-  failure leaves a usable cached or empty state.
+  failure leaves a usable cached or empty state. (B3.3)
 
 ### B4 — M5: lyrics + metadata
 
@@ -218,12 +220,15 @@ Spec: `4 Search`.
 
 ### M3 — Home feed + browse
 
-**Status:** not started (backend scheduled as **B3**).
+**Status:** browse backend B3.2 built (`streaming::browse` shelf model);
+region handling and the stale-while-revalidate cache are B3.3.
 
-- `browse("FEmusic_home")`, charts, moods/genres.
+- `browse("FEmusic_home")`, charts, moods/genres. ✅ B3.2 (one shared shelf
+  model, paging capped at 5 pages/call; live home 9 shelves/93 items, charts
+  3/50, moods 2/50).
 - Local "Listen again" from play history; region handling
-  (`gl` + `formData.selectedValues`).
-- Shelf model + paging; stale-while-revalidate.
+  (`gl` + `formData.selectedValues`). (B3.3 for region; Listen again later)
+- Shelf model + paging; ✅ paging in B3.2. Stale-while-revalidate is B3.3.
 
 Spec: `5 Recommendation Home Feed`.
 

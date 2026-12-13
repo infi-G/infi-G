@@ -15,6 +15,7 @@
 //! Concrete network clients implement [`StreamSource`] and are injected into a
 //! [`ResolveChain`]; nothing here opens a socket on its own.
 
+pub mod browse;
 pub mod cache;
 pub mod health;
 pub mod innertube;
@@ -28,6 +29,10 @@ use std::sync::Arc;
 
 use crate::error::AppError;
 
+pub use browse::{
+    BrowseKind, MusicBrowse, Shelf, ShelfFeed, ShelfItem, ShelfItemKind, ShelfKind,
+    MAX_PAGES_PER_CALL,
+};
 pub use cache::{CachedStream, StreamCache, CACHE_TTL_SECS, MAX_CACHE_TTL_SECS};
 pub use health::{
     pick_track, run_once, HealthReport, HealthSchedule, OverallState, SourceHealth, SourceResult,
