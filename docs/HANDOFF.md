@@ -11,12 +11,12 @@ is next, and what is blocking.
 | Field | Value |
 | --- | --- |
 | Agent | **deepseek-opencode** |
-| Date and time | 2026-12-13 (session 26, #21 B3.3 region + browse cache; session 25 added B3.2 browse shelves) |
-| Issue and decision | **#21 B3.3** is implemented on `main` and awaits its (third) phase report/review; B3.1/B3.2 are reported and await review; **#19** and **#20** await review. #21 closes only after REVIEW of the B3.3 report; next backend phase after that is B4 |
-| Last green commit and test count | the `#21:` B3.3 commit (tip of `main`); **198** tests (191 lib, 1 loader cancellation, 4 Opus conformance, 1 Opus throughput, 1 Opus mutation); clippy clean with and without `test-knob`, Tier 2 clean in the working tree and in a fresh clone at the pushed SHA |
+| Date and time | 2026-12-13 (session 27, senior REVIEW follow-ups for #21/#23/#25 + #18 measurement + tracing consultation) |
+| Issue and decision | Senior REVIEWs ACCEPTED #18/#19/#20/#21 with follow-ups; DECISIONs on #23/#25 implemented. Follow-up reports posted per issue; #22/#20 closed completed, #19/#21/#18 closed after their follow-ups, #23/#25 await REVIEW. Next: wait for senior's next DECISION (no B4) |
+| Last green commit and test count | the `#21:` handoff commit (tip of `main`); **199** tests (192 lib, 1 loader cancellation, 4 Opus conformance, 1 Opus throughput, 1 Opus mutation); clippy clean with and without `test-knob`, Tier 2 clean in the working tree and in a fresh clone at the pushed SHA |
 | WIP branch | none — work is on `main`, pushed |
-| Acceptance items done | #8 M1.5, #11, #10, #4, #9, #12, #13, #14, #17, #16, #15, #20, #21 B3.1, #21 B3.2, #21 B3.3 |
-| Acceptance items remaining | (a) senior REVIEW of the #21 B3.3 report, then B4; (b) M2 UI-side 80 ms debounce + cancellation, play-from-dropdown now live in M7; (c) UI implementation starts after B7 |
+| Acceptance items done | #8 M1.5, #11, #10, #4, #9, #12, #13, #14, #17, #16, #15, #20, #21 B3.1-B3.3 + region fix, #23, #25, #18 measurement |
+| Acceptance items remaining | (a) senior REVIEWs of #23/#25 reports; (b) next DECISION before B4; (c) M2 UI-side 80 ms debounce + cancellation in M7; (d) UI implementation starts after B7 |
 | Commands to resume | `cd /c/Users/aryan/Documents/infi-G && git status && cargo clippy --all-targets -- -D warnings && INFI_REQUIRE_FFMPEG=1 cargo test` (Tier 2; see `consult/IMPLEMENTER.md`) |
 
 Related docs:
@@ -30,6 +30,33 @@ Related docs:
   `PLAYBOOK.md`, authoritative `PROJECT.md` / `ARCHITECTURE.md`, `STATE.md`,
   `DECISIONS-GIVEN.md`; live consultations are GitHub issues labelled
   `consultation-needed`.
+
+---
+
+## 2026-12-13 — Session 27: senior review follow-ups (#21 region, #23, #25, #18 measurement)
+
+- **#21 region fix** (`16265e6`): unknown region sends no `gl` override
+  (never `US`), caches under `-`, logs `region unknown (service default)`;
+  regression test added.
+- **#23 snapshot-diff** (`cdc0fdc`): loader-cancel test compares against a
+  pre-action snapshot of this pid's spool files with a stale fixture
+  present; deliberate-leak check (uncommitted, reverted) fails it. ERRORS
+  recurrence 6.
+- **#25 kill-helper observable** (`76656b8` + corrective `1014b3d`):
+  helper outcome recorded test-visibly; assertions follow the documented
+  guarantee; grandchild pid captured batch-natively; `tasklist` probes
+  bounded at 5 s, polling ≤10 s; oversized fake is `type` of a cap+1 file.
+  IMPLEMENTER.md gains the 60 s per-test budget + 5 s probe rule. ytdlp
+  suite 4.87 s. Deliberate-break check fails the strong assertion.
+- **#18 measurement** (no commit; probe deleted): 30 opens + 30 loads in
+  one process. Open time does not grow (slope −22 ms/index, first10 median
+  2064 ms vs last10 1958 ms); load-to-loaded +6% median shift within noise.
+  No growth consultation triggered.
+- **Tracing consultation** filed from the #19 REVIEW (inventory of all 20
+  `tracing::` sites, options to connect them to `LogWriter`); nothing built.
+- Gate: clippy clean both feature sets at `76656b8`; full runs flaked only
+  on the known device/#25 classes under load before the corrective commit;
+  fresh-clone Tier 2 at the final SHA cited in each report.
 
 ---
 

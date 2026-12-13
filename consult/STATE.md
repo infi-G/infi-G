@@ -1,6 +1,6 @@
 # INFI-G — State Snapshot for the Senior Consultant
 
-Snapshot: 2026-12-13, session 26 (#21 B3.3 region + browse cache).
+Snapshot: 2026-12-13, session 27 (senior REVIEW follow-ups #21/#23/#25, #18 measurement).
 Repo: `infi-G/infi-G` (**public**), branch `main`, MIT, no GPL/AGPL code.
 Trail: `docs/HANDOFF.md` (sessions, newest first), `docs/BUILD-PLAN.md`
 (milestones), `docs/ERRORS.md` (every real failure + fix), `docs/API_DECISIONS.md`
@@ -27,13 +27,11 @@ features (playlist import, scrobbling, private playlists).
 | M8 Android | not started — **no Android SDK on this machine** (`ANDROID_HOME` empty) |
 | Work order | **UI implementation starts after B7**; backend B1–B7 first (Roadmap v1, owner-approved 2026-12-07) |
 
-Open now: **#21 B3.3** (region + browse cache) is implemented on `main` and
-awaits its phase report/review; **#21 B3.1/B3.2** are reported and await
-review; **#19** (B2.1 health check) and **#20** (CI) are implemented on
-`main` and await review; **#18** is closed out by its measurement comment
-(no code change) and **#23** asks one question about a loader-cancel spool
-leak seen once in 20 runs. #21 closes only after review of the third phase
-report; after that the next backend phase is B4.
+Open now: senior REVIEWs ACCEPTED #18/#19/#20/#21 with follow-ups done
+(#21 region fix, #23 snapshot-diff, #25 bounded probes, #18 measurement, tracing
+consultation filed). #22/#20 closed completed; #19/#21/#18 closed after their
+follow-ups; #23/#25 await REVIEW. Next backend phase (B4) waits for the next
+DECISION.
 
 ## What exists in code
 
@@ -72,7 +70,7 @@ lines), `search` (live four-group search and B3.1 group-pagination probe),
 - Gate (DECISION #17), measured 2026-12-13 at the #21 B3.3 tree:
   `cargo clippy --all-targets -- -D warnings` and
   `cargo clippy --all-targets --features test-knob -- -D warnings` both clean,
-  and `INFI_REQUIRE_FFMPEG=1 cargo test` **198/198** (191 lib, 1 loader
+  and `INFI_REQUIRE_FFMPEG=1 cargo test` **199/199** (192 lib, 1 loader
   cancellation, 4 Opus conformance, 1 Opus throughput, 1 Opus mutation), in the
   working tree and in a fresh clone at the reported SHA. Tier 1 is clippy
   plus the changed modules and the path-triggered suites. Dev/test builds use
