@@ -60,11 +60,29 @@ fn spools() -> std::collections::BTreeSet<String> {
         .unwrap_or_default()
 }
 
+/// Spool files carrying this process's pid prefix that were not in
+/// `snapshot`. The property under test is about what *this* load creates:
+/// a stale file from an interrupted earlier run that reused this pid must
+/// not fail the test, and must not mask a leak from this load either
+/// (DECISION #23).
+fn new_spools(snapshot: &std::collections::BTreeSet<String>) -> std::collections::BTreeSet<String> {
+    spools().difference(snapshot).cloned().collect()
+}
+
 #[test]
 fn cancelling_a_load_ends_the_loader_and_leaves_no_spool() {
+    // A stale spool from a previous interrupted run whose pid this process
+    // reused. It predates the snapshot, so the assertions below must ignore
+    // it — and must still catch a leak from this load.
+    let stale_name = format!("infi-g-stream-{}-stale-fixture", std::process::id());
+    let stale_path = std::env::temp_dir().join(&stale_name);
+    std::fs::write(&stale_path, b"left behind by an interrupted earlier run")
+        .expect("write stale fixture");
+
+    let snapshot = spools();
     assert!(
-        spools().is_empty(),
-        "this binary must start with no spool files of its own"
+        snapshot.contains(&stale_name),
+        "fixture sanity: the snapshot must contain the stale file"
     );
 
     let player = Player::start(Arc::new(NeverReturns)).expect("engine starts");
@@ -72,26 +90,26 @@ fn cancelling_a_load_ends_the_loader_and_leaves_no_spool() {
 
     // Wait until the loader has created its spool and is sitting in the refresh.
     let deadline = Instant::now() + Duration::from_secs(5);
-    while Instant::now() < deadline && spools().is_empty() {
+    while Instant::now() < deadline && new_spools(&snapshot).is_empty() {
         std::thread::sleep(Duration::from_millis(5));
     }
     assert_eq!(
-        spools().len(),
+        new_spools(&snapshot).len(),
         1,
-        "the loader must have exactly one spool file"
+        "the loader must have created exactly one new spool file"
     );
 
     player.stop();
 
     let deadline = Instant::now() + Duration::from_secs(2);
-    while Instant::now() < deadline && !spools().is_empty() {
+    while Instant::now() < deadline && !new_spools(&snapshot).is_empty() {
         std::thread::sleep(Duration::from_millis(20));
     }
 
+    let leaked = new_spools(&snapshot);
     assert!(
-        spools().is_empty(),
-        "cancelling left spool files behind: {:?}",
-        spools()
+        leaked.is_empty(),
+        "cancelling left new spool files behind: {leaked:?}"
     );
 
     let deadline = Instant::now() + Duration::from_secs(1);
@@ -104,4 +122,7 @@ fn cancelling_a_load_ends_the_loader_and_leaves_no_spool() {
         "the loader thread outlived the cancel by more than 1 s"
     );
     assert_eq!(player.state(), PlaybackState::Idle);
+
+    // Our own fixture: remove it so the next run starts clean.
+    let _ = std::fs::remove_file(&stale_path);
 }
