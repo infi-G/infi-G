@@ -695,3 +695,71 @@ order env → tools → PATH; deadline kills the script and its `ping` child (no
 orphan, no completion marker); version age parsing. No test was removed or
 changed. `Cargo.lock` gains no crate: only the existing `tokio` gains `process`
 and `io-util`. Status: implemented.
+
+---
+
+## #18 — Measure the case for an `AudioOutput` test double (no code change)
+
+Ruling (2026-12-11, Two-Way Door): measure before deciding, record the result as
+one comment on the issue, and keep real-device smoke tests whatever the outcome.
+The rule was fixed in advance: recommend the double only if at least 10 of the
+device-opening tests need only a sink **and** either their device time is at
+least 20 % of the lib-suite wall or they flake at least 2 % of full runs. Issue
+#22 later fixed the count at the measured 15.
+
+Measurement (2026-12-11 to 2026-12-13; temporary, uncommitted instrumentation of
+`AudioOutput::open`, reverted): the 15 tests in `playback::engine` are the only
+callers. Isolated, 10 runs each: open median 0.83–0.93 s, all 150 runs passed.
+Serial in-suite: 15 opens summed 39.9 s against a 73.4 s lib wall (**54.4 %**);
+opens inside one long-lived process are ~3× slower than in a fresh process. 20
+consecutive full `cargo test` runs, one at a time: lib suite **144/144 in all
+20**, **0 device-test failures (0 %)**, one unrelated loader-cancel failure
+(filed as #23). Classification by assertion: **7 need only a sink, 8 need the
+device clock**.
+
+Outcome: the first condition fails (7 < 10), so the recommendation is the real
+device with serialisation — the gate already shipped in `9efb136` — and no test
+double. No repository file changed; the `docs/ERRORS.md` flake log stayed
+untouched because no new device recurrence occurred. Status: measured, no code.
+
+---
+
+## #20 — CI on GitHub Actions
+
+Ruling (2026-12-11, Two-Way Door): one `windows-latest` job that mirrors the
+local gates, with the device-opening tests excluded by a checked-in list of
+names (no `cfg`, no feature change). Only first-party `actions/*` actions,
+pinned by commit SHA. Informational until the owner sees 10 consecutive green
+runs. #22 later fixed the list at the 15 measured tests and the executed count
+at 151 − 15 = 136.
+
+Implementation: `.github/workflows/ci.yml` runs on push to `main` and on pull
+requests, `permissions: contents: read`, 45-minute timeout, concurrency that
+cancels older runs on the same ref. Steps: `actions/checkout` v7.0.1, Rust
+**1.99.1** installed with rustup (the version both agents use), `actions/cache`
+v6.1.0 keyed on `Cargo.lock`, `choco install ffmpeg` with its version printed,
+both clippy runs (`--all-targets -- -D warnings`, then with
+`--features test-knob`), and `cargo test` with `INFI_REQUIRE_FFMPEG=1` and one
+`--skip` per name read from `.github/ci-skip-device-tests.txt`; the log prints
+the executed count and fails on a mismatch when the tests pass. The test log
+uploads as an artifact on failure (7 days). No `cargo fmt`, no live-network
+step, no secret. `.github/ci-skip-device-tests.txt` carries the 15 measured
+names, the method and date in its header, the three watched tests as comments
+(not skipped), and an empty "local-only timing" section. `IMPLEMENTER.md`,
+`ONBOARDING.md`, `ARCHITECTURE.md` §12 and `STATE.md` record the after-push CI
+check, the fix-forward rule and the known gap (device tests run locally only).
+Commit: the `#20:` commit that adds the workflow and the skip list. Status: implemented.
+
+---
+
+## #22 — The measured 15 device tests replace the 18 in #18 and #20
+
+Ruling (2026-12-11, Two-Way Door): use the measured **15**, not 18. The three
+early-failing `Player::start` tests run in CI and are listed as "watch"; the
+skip list covers exactly the 15; the executed count becomes total − 15 (136 at
+151 tests). The reason is that the 18 came from reading code, while the
+measurement counted real calls to `AudioOutput::open` in serial and parallel
+runs, and the three tests never reach the device.
+
+Applied in #18's table and in `.github/ci-skip-device-tests.txt`; no test or
+code change. Status: implemented.

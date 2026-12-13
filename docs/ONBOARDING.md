@@ -80,6 +80,16 @@ The Opus conformance tests need the `ffmpeg` CLI for the reference decode. With
 gate`; without it they print `SKIPPED` and pass, so a plain `cargo test` is not
 a conformance run.
 
+**CI (DECISION #20).** `.github/workflows/ci.yml` runs on every push to `main`
+and every pull request: one `windows-latest` job with both clippy runs and
+`cargo test`, with the device-opening tests named in
+`.github/ci-skip-device-tests.txt` skipped and the executed count printed.
+After every push, check the CI result of that SHA; a red run is fixed forward in
+the same session. CI does not replace Tier 2 — the local run stays required, and
+an IMPLEMENTATION REPORT cites the CI run URL next to it. The runner has no
+audio device, so those tests (and any test added under "local-only timing")
+are covered locally only.
+
 Dev and test builds use `debug = "line-tables-only"` (DECISION #17): a backtrace
 keeps `file:line`, and the rest of the debug information is dropped. The release
 profile is unchanged.

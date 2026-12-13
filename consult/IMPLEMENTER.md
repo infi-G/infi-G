@@ -109,6 +109,17 @@ own `CARGO_TARGET_DIR` (never the working tree's) and the same commands. Cite
 the SHA and the wall times in the report. A report measured only on a working
 tree does not count: the committed tree is what merges.
 
+**CI (DECISION #20).** Every push to `main` and every pull request runs
+`.github/workflows/ci.yml` on `windows-latest`: clippy (default and `test-knob`)
+and `cargo test` with the device-opening tests in
+`.github/ci-skip-device-tests.txt` skipped and the executed count checked
+against the total. After every push, check the CI result of that SHA; a red run
+is fixed forward in the same session. CI never replaces Tier 2: the
+IMPLEMENTATION REPORT cites the CI run URL next to the local evidence, which
+stays required. The runner has no sound card, so the listed device tests — and
+any timing test moved to the list's "local-only timing" section — are covered
+locally only.
+
 **Tier 3 — at the end of every phase, and whenever `Cargo.lock` changes a
 dependency version.** The same clean-checkout run with an **empty** target
 directory. This is the only tier that pays the cold-build cost.

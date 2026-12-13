@@ -340,7 +340,7 @@ so a bump is a deliberate version change rather than a re-applied hand fix
 
 ```bash
 cargo check --all-targets
-cargo test                      # 130 tests, re-run 2026-12-09 (session 20)
+cargo test                      # 151 tests; the 15 device-opening tests run locally only
 INFI_REQUIRE_FFMPEG=1 cargo test -p infi-g-core --test opus_conformance
                                 # the Opus gate: a missing ffmpeg CLI fails here
 cargo test --release --test opus_conformance   # same gate with overflow checks
@@ -350,6 +350,14 @@ cargo clippy --all-targets -- -D warnings
 cargo run --example resolve -- dQw4w9WgXcQ
 cargo run --example play -- dQw4w9WgXcQ 12 90000   # 12 s, seek to 90 s
 ```
+
+CI (`.github/workflows/ci.yml`, DECISION #20) runs the same gates on
+`windows-latest` for every push to `main` and every pull request: both clippy
+runs and `cargo test` with the 15 device-opening tests named in
+`.github/ci-skip-device-tests.txt` skipped, and the executed count printed and
+checked (136 of 151 at the time of writing). **Known gap:** the runner has no
+audio device, so those 15 tests, and any test added to the list's "local-only
+timing" section, are covered by local Tier 2 only.
 
 Acceptance for playback, as measured: `loaded` reports the real duration and
 device format, a seek lands on the requested millisecond, and no `Failed` event

@@ -1,6 +1,6 @@
 # INFI-G — State Snapshot for the Senior Consultant
 
-Snapshot: 2026-12-11, session 21 (#17 gate tiers, #16 AAC-first).
+Snapshot: 2026-12-13, session 22 (#18 device-double measurement, #20 CI).
 Repo: `infi-G/infi-G` (**public**), branch `main`, MIT, no GPL/AGPL code.
 Trail: `docs/HANDOFF.md` (sessions, newest first), `docs/BUILD-PLAN.md`
 (milestones), `docs/ERRORS.md` (every real failure + fix), `docs/API_DECISIONS.md`
@@ -27,9 +27,10 @@ features (playlist import, scrobbling, private playlists).
 | M8 Android | not started — **no Android SDK on this machine** (`ANDROID_HOME` empty) |
 | Work order | **UI implementation starts after B7**; backend B1–B7 first (Roadmap v1, owner-approved 2026-12-07) |
 
-Open now: **#17**, **#16** and **#15** are implemented on `main` and await
-review. The next backend item is B2 onward; B2 waits for the owner's next
-DECISION. Nothing is in progress.
+Open now: **#20** (CI) is implemented on `main` and awaits review; **#18** is
+closed out by its measurement comment (no code change) and **#23** asks one
+question about a loader-cancel spool leak seen once in 20 runs. The next backend
+items are #19 (B2.1 health check) and #21 (B3 discovery), in that order.
 
 ## What exists in code
 
@@ -53,6 +54,8 @@ DECISION. Nothing is in progress.
 | `core/src/playback/convert.rs` | channel folding + rubato resampler to the device rate |
 | `core/src/playback/output.rs` | cpal/WASAPI stream, 2 s queue, pause via `set_active`, frames-played clock, volume |
 | `core/src/playback/engine.rs` | `Player` handle + engine thread: commands in, events out, exact seeks, 250 ms progress |
+| `.github/workflows/ci.yml` | CI on `windows-latest` (DECISION #20): both clippy runs and `cargo test` with the device list skipped and the executed count checked |
+| `.github/ci-skip-device-tests.txt` | the 15 measured device-opening tests (method and date in the header), the three watched tests, and the empty "local-only timing" section |
 
 Examples: `resolve` (URL only), `play` (live playback + optional seek), `probe`
 (session error chain).

@@ -1,0 +1,44 @@
+# Device-opening tests excluded from CI.
+#
+# The CI runner has no audio device. These tests call AudioOutput::open and
+# therefore fail there with a device error; they run locally, in Tier 2, on the
+# machine with a sound card.
+#
+# Method (2026-12-11): AudioOutput::open() was instrumented temporarily (the
+# instrumentation was reverted, never committed) and the full lib suite was run
+# serial (--test-threads=1) and parallel. Both runs measured exactly 15 calls to
+# open(), all in playback::engine, and those 15 names are listed below. The
+# measurement and its decision are on issue #18, and #22 fixes this list at the
+# measured 15.
+#
+# One full test name per line. Blank lines and lines starting with # are
+# ignored. Do not add a name to make a red run green: a new device test that is
+# not listed fails on the runner with a device error, which is the signal to
+# add it here (one line), and the executed-count check below makes the change
+# visible in the run log.
+playback::engine::tests::a_decoder_error_fails_the_track_instead_of_crashing
+playback::engine::tests::a_deferred_seek_applied_after_loading_reports_exactly_its_target
+playback::engine::tests::a_new_load_clears_the_intent_of_the_previous_one
+playback::engine::tests::a_refused_stream_is_refreshed_and_loads
+playback::engine::tests::a_seek_near_the_end_still_ends
+playback::engine::tests::a_stale_load_never_becomes_the_loaded_track
+playback::engine::tests::consecutive_and_paused_seeks_report_their_own_target
+playback::engine::tests::pause_then_play_during_loading_ends_playing
+playback::engine::tests::play_before_the_load_finishes_starts_playback
+playback::engine::tests::play_then_pause_during_loading_ends_paused
+playback::engine::tests::seek_during_loading_positions_the_stream_before_audio
+playback::engine::tests::seek_from_a_playing_stream_reports_target_plus_elapsed_only
+playback::engine::tests::seek_reports_the_requested_position_exactly
+playback::engine::tests::the_latest_seek_during_loading_wins
+playback::engine::tests::volume_set_during_loading_is_applied_when_the_stream_starts
+
+# Watch (NOT skipped): these three Player::start tests never reach the device
+# (they fail on a dead port or a refresh deadline first), so they run in CI.
+# Their result on the runner is reported on issue #20.
+# playback::engine::tests::loading_is_emitted_before_the_download_starts
+# playback::engine::tests::the_engine_still_answers_stop_after_a_refresh_timeout
+# playback::engine::tests::stop_is_answered_within_250_ms_during_a_refresh_wait
+
+# Local-only timing (empty today). A test that fails only because the shared
+# runner is slower goes here, with a note in docs/ERRORS.md; its bound is never
+# loosened. (DECISION #20, failure mode 3.)
