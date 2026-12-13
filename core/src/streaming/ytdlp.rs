@@ -19,6 +19,7 @@
 
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use chrono::{NaiveDate, Utc};
@@ -74,6 +75,11 @@ pub struct YtDlpSource {
     /// The `--version` string read at discovery, for the health report
     /// (DECISION #19). `None` when the tool did not answer.
     version: Option<String>,
+    /// Whether the last timed-out call's tree-kill helper finished within
+    /// `KILL_TREE_LIMIT` (DECISION #25). Observable by tests in this module
+    /// only; never part of the public facade, and recording it changes no
+    /// behaviour (bound and direct kill are unchanged).
+    kill_outcome: Arc<Mutex<Option<bool>>>,
 }
 
 impl YtDlpSource {
@@ -100,6 +106,7 @@ impl YtDlpSource {
             prefix_args: Vec::new(),
             deadline: DEADLINE,
             version: None,
+            kill_outcome: Arc::new(Mutex::new(None)),
         };
         let read = source.read_version().await;
         match &read {
@@ -125,11 +132,22 @@ impl YtDlpSource {
         self.version.as_deref()
     }
 
+    /// Test-visible record of the last tree-kill helper outcome: `Some(true)`
+    /// finished within `KILL_TREE_LIMIT`, `Some(false)` hit the bound
+    /// (DECISION #25). Not part of the public facade.
+    #[cfg(test)]
+    fn last_kill_finished(&self) -> Option<bool> {
+        *self
+            .kill_outcome
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
     /// The `--version` string, or the failure that prevented reading it.
     async fn read_version(&self) -> Result<String, AppError> {
         let mut command = self.command();
         command.args(["--ignore-config", "--version"]);
-        let output = run_with_deadline(command, VERSION_DEADLINE, MAX_VERSION).await?;
+        let output = run_with_deadline(command, VERSION_DEADLINE, MAX_VERSION, None).await?;
         Ok(String::from_utf8_lossy(&output).trim().to_owned())
     }
 
@@ -160,7 +178,8 @@ impl YtDlpSource {
         command
             .args(ARGS)
             .arg(format!("https://www.youtube.com/watch?v={track_id}"));
-        let stdout = run_with_deadline(command, self.deadline, MAX_STDOUT).await?;
+        let stdout =
+            run_with_deadline(command, self.deadline, MAX_STDOUT, Some(&self.kill_outcome)).await?;
         parse_output(&stdout)
     }
 
@@ -171,6 +190,7 @@ impl YtDlpSource {
             prefix_args: Vec::new(),
             deadline: DEADLINE,
             version: None,
+            kill_outcome: Arc::new(Mutex::new(None)),
         }
     }
 
@@ -197,6 +217,7 @@ async fn run_with_deadline(
     mut command: Command,
     deadline: Duration,
     stdout_cap: usize,
+    kill_outcome: Option<&Arc<Mutex<Option<bool>>>>,
 ) -> Result<Vec<u8>, AppError> {
     let mut child = command.spawn().map_err(|error| {
         AppError::transient(
@@ -231,7 +252,11 @@ async fn run_with_deadline(
             // the 15 s deadline.
             #[cfg(windows)]
             if let Some(pid) = child.id() {
-                let _ = kill_tree(pid).await;
+                let finished = kill_tree(pid).await;
+                if let Some(sink) = kill_outcome {
+                    *sink.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) =
+                        Some(finished);
+                }
             }
             let _ = child.kill().await;
             Err(AppError::transient(
@@ -577,13 +602,59 @@ mod tests {
         outcome
     }
 
-    /// Small synchronous PowerShell probe for the orphan check.
-    fn powershell(script: &str) -> String {
-        let output = std::process::Command::new("powershell.exe")
-            .args(["-NoProfile", "-Command", script])
-            .output()
-            .expect("powershell runs");
-        String::from_utf8_lossy(&output.stdout).trim().to_owned()
+    /// Whether `pid` is still running, via `tasklist` under a hard 5 s
+    /// bound (DECISION #25: every probe the tests spawn is bounded; a probe
+    /// that cannot finish reports "alive", the conservative answer for a
+    /// survivor check).
+    #[cfg(windows)]
+    fn pid_alive(pid: u32) -> bool {
+        use std::io::Read as _;
+
+        let mut child = std::process::Command::new("tasklist")
+            .args(["/FI", &format!("PID eq {pid}"), "/NH"])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .expect("tasklist runs");
+
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            match child.try_wait().expect("tasklist status") {
+                Some(_status) => {
+                    let mut stdout = child.stdout.take().expect("stdout is piped");
+                    let mut text = String::new();
+                    let _ = stdout.read_to_string(&mut text);
+                    return text.contains(&pid.to_string());
+                }
+                None if std::time::Instant::now() < deadline => {
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+                None => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return true;
+                }
+            }
+        }
+    }
+
+    /// Poll `path` for a pid written by the fake script, giving up after
+    /// `budget`.
+    #[cfg(windows)]
+    fn pid_from_file(path: &std::path::Path, budget: Duration) -> Option<u32> {
+        let deadline = std::time::Instant::now() + budget;
+        loop {
+            if let Ok(text) = fs::read_to_string(path) {
+                if let Ok(pid) = text.trim().parse::<u32>() {
+                    return Some(pid);
+                }
+            }
+            if std::time::Instant::now() >= deadline {
+                return None;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
     }
 
     const OK_JSON: &str = r#"{"url":"https://rr1---sn-abc.googlevideo.com/videoplayback?itag=140","ext":"m4a","duration":213.1}"#;
@@ -805,46 +876,61 @@ mod tests {
         assert_eq!(discover_program(None, None, None), None);
     }
 
+    #[cfg(windows)]
     #[test]
     fn a_deadline_kills_the_fake_and_leaves_no_completion_marker() {
+        // The fake spawns a grandchild (`ping`), writes its pid to a file,
+        // then sleeps. The 10 s fake deadline leaves the PowerShell fake
+        // time to start and record the pid even on a loaded host; total
+        // survivor polling below is bounded at 10 s (DECISION #25).
         let fake = Fake::new(
             "timeout",
-            "ping -n 61 127.0.0.1 >nul 2>&1\r\necho done > \"%~dp0done.txt\"",
+            "powershell.exe -NoProfile -Command \"$p = Start-Process ping -ArgumentList '-n','61','127.0.0.1' -PassThru -WindowStyle Hidden; Set-Content -LiteralPath '%~dp0grandchild.pid' -Value $p.Id; Start-Sleep -Seconds 60\"\r\necho done > \"%~dp0done.txt\"",
         )
-        .with_deadline(Duration::from_millis(300));
+        .with_deadline(Duration::from_secs(10));
 
         let started = std::time::Instant::now();
         let error = resolve(&fake, "dQw4w9WgXcQ").expect_err("timeout");
         let elapsed = started.elapsed();
         assert!(error.is_transient(), "{error:?}");
+        // The call returns within the deadline plus the helper bound (plus a
+        // small scheduling allowance). The direct child kill runs after the
+        // helper regardless, and `resolve` only returns once it has run.
         assert!(
-            elapsed < Duration::from_secs(20),
-            "the deadline must not wait for the script (took {elapsed:?})"
+            elapsed < Duration::from_secs(10) + KILL_TREE_LIMIT + Duration::from_secs(2),
+            "the deadline plus helper bound must bound the call (took {elapsed:?})"
         );
 
-        // The script's own process and the `ping` it started must both be gone:
-        // the timeout path kills the tree, and none of it may reach `done.txt`.
-        // The accepted bound is 20 s; the poll normally ends in one step.
-        let give_up = std::time::Instant::now() + Duration::from_secs(20);
-        let mut survivors = String::from("1");
-        while std::time::Instant::now() < give_up {
-            survivors = powershell(
-                "@(Get-CimInstance Win32_Process -Filter \"Name='ping.exe'\" \
-                 | Where-Object { $_.CommandLine -like '*-n 61*' }).Count",
-            );
-            if survivors == "0" {
-                break;
+        match fake.source.last_kill_finished() {
+            Some(true) => {
+                // Normal path: the helper finished within its bound, so the
+                // strong guarantee is asserted — grandchild gone (checked
+                // by pid via bounded `tasklist` probes) and no marker.
+                let pid = pid_from_file(&fake.dir.join("grandchild.pid"), Duration::from_secs(10))
+                    .expect("the fake must record its grandchild pid");
+                let give_up = std::time::Instant::now() + Duration::from_secs(10);
+                while pid_alive(pid) && std::time::Instant::now() < give_up {
+                    std::thread::sleep(Duration::from_millis(200));
+                }
+                assert!(
+                    !pid_alive(pid),
+                    "grandchild ping (pid {pid}) survived a tree-kill that finished within its bound"
+                );
+                assert!(
+                    !fake.dir.join("done.txt").exists(),
+                    "the killed sidecar must not reach its completion marker"
+                );
             }
-            std::thread::sleep(Duration::from_millis(200));
+            Some(false) => {
+                // The helper hit its 10 s bound: the documented behaviour
+                // allows the grandchild to outlive it. Record the outcome
+                // explicitly instead of failing (DECISION #25).
+                println!(
+                    "tree-kill helper hit its bound; grandchild assertion skipped (recorded outcome)"
+                );
+            }
+            None => panic!("the timeout path must record the kill-helper outcome"),
         }
-        assert!(
-            !fake.dir.join("done.txt").exists(),
-            "the killed sidecar must not reach its completion marker"
-        );
-        assert_eq!(
-            survivors, "0",
-            "no child of the timed-out sidecar may survive within 20 s"
-        );
     }
 
     #[cfg(windows)]

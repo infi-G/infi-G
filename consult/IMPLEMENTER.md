@@ -73,6 +73,15 @@ keep the same coverage without paying for a full clean build per commit
 (DECISION #17). Remove no test, ignore no test and change no test bound at any
 tier.
 
+**Per-test budget (DECISION #25).** Every test that spawns an external process
+gets a worst-case budget of **60 s**, including its probes. Every external
+probe a test spawns (process checks, `tasklist`, shells) carries its own hard
+limit — **5 s** per call — and survivor polling is bounded in total (10 s in
+the yt-dlp deadline test). An unbounded probe can turn a loaded host into a
+19-minute gate run; a bounded one fails fast with a message instead. If an
+existing test exceeds 60 s under normal host conditions, report it in the
+IMPLEMENTATION REPORT rather than silently keeping it.
+
 **Tier 1 — before every push, in the working tree.**
 
 ```bash
