@@ -58,10 +58,15 @@ Related docs:
   archive (only the `.http1_only()` hunk is allowed), re-apply, three resolves
   plus a 30 s play plus a health run, Tier 2, E-005 entry, rollback.
 - Gate: clippy clean with and without `test-knob`; **171/171** tests (164 lib).
-  One full run before this was red: the known audio-device flake (recurrence 4
-  in `docs/ERRORS.md`) and the yt-dlp deadline test's marker assertion, which is
-  now consultation **#25** (its unbounded `powershell` probes also stretched one
-  lib run to 19 minutes). #19 does not change that test.
+  CI green on the pushed SHA (`49089490658`: clippy both, "Executed 156 of 171
+  tests (15 skipped)"). The fresh-clone gate went red five times on the same
+  host-contention flake (seven `playback::engine` loading tests and
+  `oversized_stdout_is_transient` at its 15 s deadline while Defender ran a
+  scheduled scan; the same suite at `3f171be` fails identically, so it is not a
+  #19 regression), then green: **171/171** in 54 s. Recorded as ERRORS.md
+  recurrence 5 and added to consultation **#25**, which also covers the yt-dlp
+  marker assertion and the unbounded `powershell` probes that stretched one lib
+  run to 19 minutes. #19 does not change those tests.
 
 ---
 

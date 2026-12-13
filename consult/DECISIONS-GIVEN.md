@@ -820,5 +820,9 @@ tree-kill helper is bounded at 10 s and the direct child kill still runs; when
 `taskkill` is slow, a grandchild can reach the marker. The test also polls with
 `powershell(Get-CimInstance ...)` calls that have no timeout, so one lib run
 took 19 minutes. Questions: relax the test to the documented guarantee (or
-change `kill_tree`), and bound the probe. Not blocking #19; the gate reran
-171/171. Status: waiting for a DECISION.
+change `kill_tree`), and bound the probe. A second symptom was added the same
+day: `oversized_stdout_is_transient` fails at the 15 s `DEADLINE` when
+`powershell.exe` itself takes 6.8-8.0 s on a loaded host (reproduced at
+`3f171be`, so not a #19 regression), so the question of a separate test-only
+deadline is open too. Not blocking #19; the gate reran 171/171 in the working
+tree and in a fresh clone. Status: waiting for a DECISION.
