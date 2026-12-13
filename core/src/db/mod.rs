@@ -17,8 +17,10 @@ use sqlx::SqlitePool;
 
 use crate::error::{AppError, ErrorSource};
 
+pub mod browse;
 pub mod search;
 
+pub use browse::{browse_cache_get, browse_cache_put, get_setting, BrowseCacheRow};
 pub use search::{search_local, search_local_albums, search_local_artists, to_match_query};
 
 /// Number of read connections when the device cannot be probed.

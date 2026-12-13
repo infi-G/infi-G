@@ -91,7 +91,7 @@ cannot run ahead of audible audio.
 | `streaming::innertube` | two InnerTube clients on one session | client identity is per **request**, never by mutating the session (E-006) |
 | `streaming::search` | music suggestions, four-group parallel search (songs, albums, artists, playlists), continuation pagination for every group | hits carry the namespaced id, so a result is immediately queueable and resolvable; a missing secondary group degrades to empty instead of failing the screen |
 | `streaming::search_service` | network search + local FTS fallback + bounded prefix/query cache | the network answer wins; the library answers only after a failure, and an empty library keeps the network error instead of an empty screen; local albums/artists are derived from matched tracks, playlists fall back to an empty `local` group until M4, and continuation pages are network-only (DECISION #21, B3.1) |
-| `streaming::browse` | home/charts/moods browse feeds (DECISION #21, B3.2): raw per-request `WEB_REMIX` browse responses parsed into the plain `ShelfFeed`/`Shelf`/`ShelfItem` model, at most 5 native pages per `feed` call | unknown shelf renderers are skipped, counted in `ShelfFeed::unknown_shelves` and logged under `browse`, never discarding the known shelves; the shared session identity is never mutated (client selected per request inside the vendored session) |
+| `streaming::browse` | home/charts/moods browse feeds (DECISION #21, B3.2/B3.3): raw per-request `WEB_REMIX` browse responses parsed into the plain `ShelfFeed`/`Shelf`/`ShelfItem` model (at most 5 native pages per `feed` call), plus `BrowseService` region resolution and the `browse_cache` stale-while-revalidate layer | unknown shelf renderers are skipped, counted in `ShelfFeed::unknown_shelves` and logged under `browse`, never discarding the known shelves; the shared session identity is never mutated (client selected per request inside the vendored session; a dedicated session per `(region, language)` carries `gl`/`hl`); region/language resolve from settings, else the system locale for that request only, and are never written back |
 | `playback::queue` | order, shuffle, repeat, next/previous | pure state: no I/O, no player, reproducible from a seed |
 | `playback::refresh` | `StreamRefresher`: fresh URL for a refused stream | trait only; playback imports nothing from `streaming` |
 | `streaming::refresher` | `ChainRefresher`: sync contract over the async chain | calls `ResolveChain::refresh`, never `resolve`; 20 s deadline |
@@ -194,7 +194,12 @@ fresh stream reports a different total length the spool restarts at byte 0.
 - Track ids are namespaced (`yt:<video_id>`, `local:/path/...`), so sources
   never collide.
 - Caches have their own tables with explicit TTL columns (`stream_cache`,
-  `lyrics_cache`); expiry is enforced on read, not by a background job.
+  `lyrics_cache`, and `browse_cache` since `0002_browse_cache.sql`); expiry is
+  enforced on read, not by a background job. `browse_cache` is keyed by
+  `(kind, region, language)` and stores `fetched_at` / `fresh_until` /
+  `stale_until` plus the serialised `ShelfFeed`; a stale-but-usable entry is
+  served immediately while a background refresh rewrites it (DECISION #21,
+  B3.3).
 
 Rule: **expiry is a read-side decision**. A background pruner only reclaims
 space; it never changes behaviour.
@@ -226,7 +231,7 @@ This section is the reason this document exists. **Weakening any row requires a
 | --- | --- | --- |
 | Stream resolve | cache → `WEB_REMIX` → `ANDROID_VR` → `yt-dlp` | **all four implemented** (DECISION #15, 2026-12-11): the yt-dlp sidecar is optional and user-installed; when it is absent the chain is exactly `cache → WEB_REMIX → ANDROID_VR` |
 | Search (M2/B3.1) | network answer → local FTS only after a failure | implemented for songs, albums and artists; playlists fall back to an empty `local` group until the library exists in M4. The network answer always wins; an empty local albums/artists/songs library keeps the network error (`local` flags mark a local answer). Continuation pages have no local fallback (DECISION #21, B3.1) |
-| Browse discovery (B3.2) | native browse page → continuation, capped at 5 pages per `feed` call | implemented without cache (region + stale-while-revalidate are B3.3): known shelves parse into the shared shelf model; an unknown shelf renderer is skipped and counted/logged, and a feed with no continuation token is the last page |
+| Browse discovery (B3.2/B3.3) | `browse_cache` (fresh) → `browse_cache` (stale, refresh in background) → network (≤5 pages) → cached/empty `offline` | implemented (DECISION #21): a usable cached entry is returned immediately (`stale` past its fresh window) and refreshed in the background; a failed or empty refresh never replaces a good cached entry; with no usable cache and no network the result is an empty feed flagged `offline`, never an error. Region/language come from settings, else the system locale for that request only, and are never written back; a response echoing a different `gl` is logged |
 | Format (per stream) | AAC/MP4 → Opus/WebM | **implemented** (DECISION #16, 2026-12-11): every client is asked for AAC first; only when no client has AAC are the same clients asked for Opus/WebM, in client order. AAC from any client beats Opus from any client; one stream is returned |
 | Expired URL mid-playback | `ResolveChain::refresh` (invalidate + resolve) | **implemented and wired** (DECISION #6): a 403/410 in the spool refreshes and resumes at the next unwritten byte |
 | Decoder | symphonia → Opus wrapper → FFmpeg | symphonia for AAC/FLAC/MP3 and the demuxers; **Opus in WebM decoded by the pure-Rust `rusty-opus`** (DECISION #4, swapped in by #12, 2026-12-08); FFmpeg still not linked |
@@ -331,6 +336,7 @@ Degradation rules already honoured:
 | 20 | The health scheduler is not started by any runtime yet: `spawn_scheduler` exists and is tested, but nothing calls it, so the daily lines appear only from the `health` example | M7, when an application runtime exists | #19 |
 | 21 | Local album/artist fallback uses synthetic browse ids (`local:album:<title>`, `local:artist:<name>`) because `tracks` stores no YouTube album/artist browse ids; those hits are display results, not openable YouTube pages | M4, when the library schema stores real browse ids | #21 B3.1 |
 | 22 | Browse shelf parsing tracks raw renderer/item shapes in `streaming::browse`; unknown renderers are skipped and counted, but their content is unavailable until the parser is extended | a sustained unknown-shelf warning for a content shelf (the home `musicTastebuilderShelfRenderer` prompt is expected), or a shelf unexpectedly losing its items | #21 B3.2 |
+| 23 | System-locale fallback for browse region/language reads locale environment variables (`LC_ALL`/`LANG`/`LANGUAGE`) because no OS locale API is in the dependency set; on a bare Windows launch without them it falls back to `en`/`US` | M7, when the shell can supply the platform locale (or a DECISION adds a locale dependency) | #21 B3.3 |
 | 7 | Android untestable (no SDK on the build machine) | M8 | E-002 |
 
 Risk: the whole streaming path depends on `innertube-rs` internals and one
@@ -348,7 +354,7 @@ so a bump is a deliberate version change rather than a re-applied hand fix
 
 ```bash
 cargo check --all-targets
-cargo test                      # 185 tests; the 15 device-opening tests run locally only
+cargo test                      # 198 tests; the 15 device-opening tests run locally only
 INFI_REQUIRE_FFMPEG=1 cargo test -p infi-g-core --test opus_conformance
                                 # the Opus gate: a missing ffmpeg CLI fails here
 cargo test --release --test opus_conformance   # same gate with overflow checks
@@ -365,7 +371,7 @@ CI (`.github/workflows/ci.yml`, DECISION #20) runs the same gates on
 `windows-latest` for every push to `main` and every pull request: both clippy
 runs and `cargo test` with the 15 device-opening tests named in
 `.github/ci-skip-device-tests.txt` skipped, and the executed count printed and
-checked (170 of 185 at the time of writing). **Known gap:** the runner has no
+checked (183 of 198 at the time of writing). **Known gap:** the runner has no
 audio device, so those 15 tests, and any test added to the list's "local-only
 timing" section, are covered by local Tier 2 only.
 

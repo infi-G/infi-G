@@ -9,19 +9,23 @@
 //! request and never mutates the shared session, so playlist/session
 //! identity cannot drift between calls.
 //!
-//! B3.3 adds the region handling and the SQLite browse cache on top of this
-//! module; paging here is already capped at [`MAX_PAGES_PER_CALL`] pages per
-//! [`MusicBrowse::feed`] call.
+//! B3.3 adds region resolution (stored setting, then the injected system
+//! locale — never written back to settings) and the SQLite browse cache
+//! with stale-while-revalidate on top of this module. Paging is capped at
+//! [`MAX_PAGES_PER_CALL`] pages per [`MusicBrowse::feed`] call, and the
+//! cached [`BrowseService::feed`] follows the same cap.
 
-use std::sync::Arc;
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
 
-use innertube_rs::{Innertube, InnertubeError};
+use innertube_rs::{Innertube, InnertubeError, SessionOptions};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
+use crate::db::{browse_cache_get, browse_cache_put, get_setting, Database};
 use crate::error::AppError;
 use crate::logging::{LogLevel, LogWriter};
-use crate::streaming::resolve::BoxFuture;
+use crate::streaming::resolve::{now_unix, BoxFuture};
 use crate::streaming::search::{classify_search, parse_duration_ms};
 
 /// Hard cap on native pages one [`MusicBrowse::feed`] call may follow.
@@ -163,17 +167,35 @@ pub struct ShelfFeed {
     pub unknown_shelves: usize,
 }
 
+/// One browse request: a feed kind plus the region/language it is resolved
+/// for. Region and language are request-scoped (stored setting, else the
+/// system locale for this request only) and are never persisted back.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BrowseRequest {
+    pub kind: BrowseKind,
+    pub region: String,
+    pub language: String,
+    pub continuation: Option<String>,
+}
+
 /// Browse client over the shared guest session.
 pub struct MusicBrowse {
     fetcher: Arc<dyn BrowseFetcher>,
+    region: String,
+    language: String,
 }
 
 impl MusicBrowse {
     /// Browse over `session`, logging unknown-shelf skips to `writer` when
-    /// one is supplied.
+    /// one is supplied. The session's own `gl`/`hl` become the request
+    /// region/language for direct (uncached) calls.
     pub fn new(session: Arc<Innertube>, writer: Option<Arc<LogWriter>>) -> Self {
+        let region = session.session.context.client.gl.clone();
+        let language = session.session.context.client.hl.clone();
         Self {
             fetcher: Arc::new(SessionFetcher { session, writer }),
+            region,
+            language,
         }
     }
 
@@ -186,7 +208,14 @@ impl MusicBrowse {
         let continuation = continuation
             .filter(|token| !token.is_empty())
             .map(ToOwned::to_owned);
-        self.fetcher.fetch(kind, continuation).await
+        self.fetcher
+            .fetch_page(&BrowseRequest {
+                kind,
+                region: self.region.clone(),
+                language: self.language.clone(),
+                continuation,
+            })
+            .await
     }
 
     /// A feed call: follow continuations for at most
@@ -194,26 +223,7 @@ impl MusicBrowse {
     /// aggregate's `continuation` is the token after the last fetched page,
     /// so a caller may resume with [`Self::page`].
     pub async fn feed(&self, kind: BrowseKind) -> Result<ShelfFeed, AppError> {
-        let mut shelves = Vec::new();
-        let mut unknown_shelves = 0usize;
-        let mut next: Option<String> = None;
-
-        for _ in 0..MAX_PAGES_PER_CALL {
-            let page = self.page(kind, next.as_deref()).await?;
-            unknown_shelves += page.unknown_shelves;
-            shelves.extend(page.shelves);
-            next = page.continuation;
-            if next.is_none() {
-                break;
-            }
-        }
-
-        Ok(ShelfFeed {
-            kind,
-            shelves,
-            continuation: next,
-            unknown_shelves,
-        })
+        fetch_feed(&*self.fetcher, kind, &self.region, &self.language).await
     }
 
     /// Home feed (`FEmusic_home`), up to the per-call page cap.
@@ -232,11 +242,45 @@ impl MusicBrowse {
     }
 }
 
+async fn fetch_feed(
+    fetcher: &dyn BrowseFetcher,
+    kind: BrowseKind,
+    region: &str,
+    language: &str,
+) -> Result<ShelfFeed, AppError> {
+    let mut shelves = Vec::new();
+    let mut unknown_shelves = 0usize;
+    let mut next: Option<String> = None;
+
+    for _ in 0..MAX_PAGES_PER_CALL {
+        let page = fetcher
+            .fetch_page(&BrowseRequest {
+                kind,
+                region: region.to_owned(),
+                language: language.to_owned(),
+                continuation: next,
+            })
+            .await?;
+        unknown_shelves += page.unknown_shelves;
+        shelves.extend(page.shelves);
+        next = page.continuation;
+        if next.is_none() {
+            break;
+        }
+    }
+
+    Ok(ShelfFeed {
+        kind,
+        shelves,
+        continuation: next,
+        unknown_shelves,
+    })
+}
+
 trait BrowseFetcher: Send + Sync {
-    fn fetch<'a>(
+    fn fetch_page<'a>(
         &'a self,
-        kind: BrowseKind,
-        continuation: Option<String>,
+        request: &BrowseRequest,
     ) -> BoxFuture<'a, Result<ShelfFeed, AppError>>;
 }
 
@@ -245,14 +289,24 @@ struct SessionFetcher {
     writer: Option<Arc<LogWriter>>,
 }
 
+impl SessionFetcher {
+    fn log_warn(&self, message: String) {
+        match &self.writer {
+            Some(writer) => writer.write(LogLevel::Warn, BROWSE_CATEGORY, &message),
+            None => tracing::warn!("{message}"),
+        }
+    }
+}
+
 impl BrowseFetcher for SessionFetcher {
-    fn fetch<'a>(
+    fn fetch_page<'a>(
         &'a self,
-        kind: BrowseKind,
-        continuation: Option<String>,
+        request: &BrowseRequest,
     ) -> BoxFuture<'a, Result<ShelfFeed, AppError>> {
+        let request = request.clone();
         Box::pin(async move {
-            let payload = match continuation.as_deref() {
+            let kind = request.kind;
+            let payload = match request.continuation.as_deref() {
                 Some(token) => json!({ "continuation": token }),
                 None => json!({ "browseId": kind.browse_id() }),
             };
@@ -261,7 +315,8 @@ impl BrowseFetcher for SessionFetcher {
             // the `YTMUSIC` selector: it clones the context per request and
             // rewrites client_name to WEB_REMIX, so the shared session is
             // never mutated. (The literal string "WEB_REMIX" is rejected by
-            // the vendor's client whitelist.)
+            // the vendor's client whitelist.) Region/language ride in the
+            // session this fetcher was built for; see `SessionFactory`.
             let response = self
                 .session
                 .session
@@ -273,18 +328,27 @@ impl BrowseFetcher for SessionFetcher {
                 .await
                 .map_err(|error| classify_search(kind.browse_id(), InnertubeError::Network(error)))?;
 
+            if let Some(response_region) = response_region(&raw) {
+                if !request.region.is_empty()
+                    && !response_region.eq_ignore_ascii_case(&request.region)
+                {
+                    self.log_warn(format!(
+                        "response region differs: kind={} requested={} response={}",
+                        kind.as_str(),
+                        request.region,
+                        response_region
+                    ));
+                }
+            }
+
             let page = parse_feed(kind, &raw);
             if page.feed.unknown_shelves > 0 {
-                let message = format!(
+                self.log_warn(format!(
                     "unknown shelves skipped: kind={} count={} renderers={}",
                     kind.as_str(),
                     page.feed.unknown_shelves,
                     page.unknown_renderers.join(",")
-                );
-                match &self.writer {
-                    Some(writer) => writer.write(LogLevel::Warn, BROWSE_CATEGORY, &message),
-                    None => tracing::warn!("{message}"),
-                }
+                ));
             }
 
             Ok(page.feed)
@@ -292,6 +356,489 @@ impl BrowseFetcher for SessionFetcher {
     }
 }
 
+/// Extract a region echo (`gl` / `countryCode`) from a browse response, if
+/// the service sent one. Live home/charts responses carry none; when a
+/// response does echo a region that differs from the request, the caller
+/// logs it (DECISION #21, B3.3).
+fn response_region(raw: &Value) -> Option<String> {
+    fn walk(value: &Value) -> Option<String> {
+        match value {
+            Value::Object(map) => {
+                for (key, child) in map {
+                    if key == "gl" || key == "countryCode" {
+                        if let Some(code) = child.as_str() {
+                            if code.len() == 2 && code.chars().all(|c| c.is_ascii_alphabetic()) {
+                                return Some(code.to_owned());
+                            }
+                        }
+                    }
+                    if let Some(found) = walk(child) {
+                        return Some(found);
+                    }
+                }
+                None
+            }
+            Value::Array(items) => items.iter().find_map(walk),
+            _ => None,
+        }
+    }
+    walk(raw)
+}
+
+trait BrowseFetcherFactory: Send + Sync {
+    fn fetcher<'a>(
+        &'a self,
+        region: &str,
+        language: &str,
+    ) -> BoxFuture<'a, Result<Arc<dyn BrowseFetcher>, AppError>>;
+}
+
+/// Builds (and caches) one guest session per `(region, language)` so the
+/// per-request `gl`/`hl` ride in that session's context. The shared app
+/// session is reused untouched when it already matches; it is never
+/// mutated.
+struct SessionFactory {
+    shared: Option<Arc<Innertube>>,
+    writer: Option<Arc<LogWriter>>,
+    sessions: Mutex<HashMap<(String, String), Arc<Innertube>>>,
+}
+
+impl SessionFactory {
+    fn new(shared: Option<Arc<Innertube>>, writer: Option<Arc<LogWriter>>) -> Self {
+        Self {
+            shared,
+            writer,
+            sessions: Mutex::new(HashMap::new()),
+        }
+    }
+}
+
+impl BrowseFetcherFactory for SessionFactory {
+    fn fetcher<'a>(
+        &'a self,
+        region: &str,
+        language: &str,
+    ) -> BoxFuture<'a, Result<Arc<dyn BrowseFetcher>, AppError>> {
+        let region = region.to_owned();
+        let language = language.to_owned();
+        Box::pin(async move {
+            if let Some(shared) = &self.shared {
+                let client = &shared.session.context.client;
+                if client.gl.eq_ignore_ascii_case(&region)
+                    && client.hl.eq_ignore_ascii_case(&language)
+                {
+                    return Ok(Arc::new(SessionFetcher {
+                        session: Arc::clone(shared),
+                        writer: self.writer.clone(),
+                    }) as Arc<dyn BrowseFetcher>);
+                }
+            }
+
+            let key = (region.to_uppercase(), language.to_lowercase());
+            let cached = self
+                .sessions
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .get(&key)
+                .cloned();
+            if let Some(session) = cached {
+                return Ok(Arc::new(SessionFetcher {
+                    session,
+                    writer: self.writer.clone(),
+                }) as Arc<dyn BrowseFetcher>);
+            }
+
+            let session = Innertube::with_options(SessionOptions {
+                lang: Some(language.clone()),
+                location: Some(region.clone()),
+                ..SessionOptions::default()
+            })
+            .await
+            .map(Arc::new)
+            .map_err(|error| classify_search(&region, error))?;
+
+            self.sessions
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .insert(key, Arc::clone(&session));
+
+            Ok(Arc::new(SessionFetcher {
+                session,
+                writer: self.writer.clone(),
+            }) as Arc<dyn BrowseFetcher>)
+        })
+    }
+}
+
+/// The system locale as far as this process can see it (DECISION #21, B3.3:
+/// used for one request only when no region/language is stored). There is
+/// no OS locale API in the dependency set and no new dependency is allowed,
+/// so the production source is the standard locale environment
+/// (`LC_ALL` / `LANG` / `LANGUAGE`); tests inject their own.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SystemLocale {
+    pub language: String,
+    pub region: String,
+}
+
+pub fn system_locale_from_env() -> SystemLocale {
+    for var in ["LC_ALL", "LANG", "LANGUAGE"] {
+        if let Ok(value) = std::env::var(var) {
+            if let Some(locale) = parse_locale_tag(&value) {
+                return locale;
+            }
+        }
+    }
+    SystemLocale {
+        language: "en".to_owned(),
+        region: "US".to_owned(),
+    }
+}
+
+/// `"en_US.UTF-8"` / `"fr-FR"` → language + region. Returns `None` for
+/// tags with no plausible language subtag (e.g. `C`, `POSIX`).
+pub fn parse_locale_tag(tag: &str) -> Option<SystemLocale> {
+    let tag = tag.trim().split('.').next()?;
+    let mut parts = tag.split(['-', '_']);
+    let language = parts.next()?.trim();
+    if language.len() < 2 || !language.chars().all(|c| c.is_ascii_alphabetic()) {
+        return None;
+    }
+    let region = parts
+        .find(|part| part.len() == 2 && part.chars().all(|c| c.is_ascii_alphabetic()))
+        .map(|part| part.to_uppercase())
+        .unwrap_or_default();
+    Some(SystemLocale {
+        language: language.to_lowercase(),
+        region,
+    })
+}
+
+pub const HOME_FRESH_SECS: i64 = 15 * 60;
+pub const HOME_USABLE_SECS: i64 = 7 * 24 * 60 * 60;
+pub const CHARTS_FRESH_SECS: i64 = 60 * 60;
+pub const CHARTS_USABLE_SECS: i64 = 7 * 24 * 60 * 60;
+pub const MOODS_FRESH_SECS: i64 = 24 * 60 * 60;
+pub const MOODS_USABLE_SECS: i64 = 30 * 24 * 60 * 60;
+
+/// `(fresh window, usable window)` in seconds for a feed kind.
+pub const fn freshness(kind: BrowseKind) -> (i64, i64) {
+    match kind {
+        BrowseKind::Home => (HOME_FRESH_SECS, HOME_USABLE_SECS),
+        BrowseKind::Charts => (CHARTS_FRESH_SECS, CHARTS_USABLE_SECS),
+        BrowseKind::MoodsGenres => (MOODS_FRESH_SECS, MOODS_USABLE_SECS),
+    }
+}
+
+/// Absolute `(fresh_until, stale_until)` unix times for a fetch at
+/// `fetched_at`.
+pub fn cache_expiry(kind: BrowseKind, fetched_at: i64) -> (i64, i64) {
+    let (fresh, usable) = freshness(kind);
+    (fetched_at + fresh, fetched_at + usable)
+}
+
+/// The answer `BrowseService::feed` returns: the feed plus where it came
+/// from. `stale` means a usable-but-past-fresh cache entry (a background
+/// refresh is running); `offline` means the network failed and nothing
+/// usable was cached, so the feed is an empty model — never an error.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BrowseResult {
+    pub feed: ShelfFeed,
+    #[serde(default)]
+    pub stale: bool,
+    #[serde(default)]
+    pub offline: bool,
+    #[serde(default)]
+    pub from_cache: bool,
+}
+
+/// Cached discovery feeds with stale-while-revalidate (DECISION #21, B3.3).
+///
+/// A cached entry inside its usable window is returned immediately —
+/// flagged `stale` once past its fresh window — and refreshed in the
+/// background; a failed or empty refresh leaves the cached entry untouched.
+/// A cache miss fetches (up to the 5-page cap) and writes the cache in the
+/// background, so the write never blocks the returned answer. With no
+/// usable cache and no network the result is an empty feed flagged
+/// `offline`, never an error.
+pub struct BrowseService {
+    db: Database,
+    writer: Option<Arc<LogWriter>>,
+    factory: Arc<dyn BrowseFetcherFactory>,
+    clock: Arc<dyn Fn() -> i64 + Send + Sync>,
+    system_locale: Arc<dyn Fn() -> SystemLocale + Send + Sync>,
+    pending: Arc<Mutex<Vec<tokio::task::JoinHandle<()>>>>,
+}
+
+impl BrowseService {
+    /// Service over the shared guest `session` plus the library database.
+    pub fn new(
+        db: Database,
+        session: Arc<Innertube>,
+        writer: Option<Arc<LogWriter>>,
+    ) -> Self {
+        Self {
+            db,
+            writer: writer.clone(),
+            factory: Arc::new(SessionFactory::new(Some(session), writer)),
+            clock: Arc::new(now_unix),
+            system_locale: Arc::new(system_locale_from_env),
+            pending: Arc::new(Mutex::new(Vec::new())),
+        }
+    }
+
+    #[cfg(test)]
+    fn with_factory(
+        db: Database,
+        writer: Option<Arc<LogWriter>>,
+        factory: Arc<dyn BrowseFetcherFactory>,
+        clock: Arc<dyn Fn() -> i64 + Send + Sync>,
+        system_locale: Arc<dyn Fn() -> SystemLocale + Send + Sync>,
+    ) -> Self {
+        Self {
+            db,
+            writer,
+            factory,
+            clock,
+            system_locale,
+            pending: Arc::new(Mutex::new(Vec::new())),
+        }
+    }
+
+    /// The feed for `kind`, from cache or network per the freshness rules
+    /// above. Stored region/language win; otherwise the system locale is
+    /// used for this request only and nothing is written back to settings.
+    pub async fn feed(&self, kind: BrowseKind) -> Result<BrowseResult, AppError> {
+        let (region, language) = self.resolve_locale().await;
+        let now = (self.clock)();
+
+        if let Some((cached, row)) = self.read_cache(kind, &region, &language).await {
+            if now < row.stale_until {
+                let stale = now >= row.fresh_until;
+                if stale {
+                    self.spawn_refresh(kind, region.clone(), language.clone());
+                }
+                return Ok(BrowseResult {
+                    feed: cached,
+                    stale,
+                    offline: false,
+                    from_cache: true,
+                });
+            }
+        }
+
+        match self.fetch_network(kind, &region, &language).await {
+            Ok(feed) if !feed.shelves.is_empty() => {
+                self.spawn_cache_write(
+                    kind,
+                    region,
+                    language,
+                    feed.clone(),
+                    now,
+                );
+                Ok(BrowseResult {
+                    feed,
+                    stale: false,
+                    offline: false,
+                    from_cache: false,
+                })
+            }
+            Ok(feed) => Ok(BrowseResult {
+                feed,
+                stale: false,
+                offline: false,
+                from_cache: false,
+            }),
+            Err(error) => {
+                if let Some(writer) = &self.writer {
+                    writer.write(
+                        LogLevel::Warn,
+                        BROWSE_CATEGORY,
+                        &format!(
+                            "network browse failed: kind={} region={} language={} error={error}",
+                            kind.as_str(),
+                            region,
+                            language
+                        ),
+                    );
+                }
+                Ok(BrowseResult {
+                    feed: ShelfFeed {
+                        kind,
+                        shelves: Vec::new(),
+                        continuation: None,
+                        unknown_shelves: 0,
+                    },
+                    stale: false,
+                    offline: true,
+                    from_cache: false,
+                })
+            }
+        }
+    }
+
+    /// Await background refreshes/writes spawned by [`Self::feed`]. For
+    /// tests and orderly shutdown; production callers may ignore it.
+    pub async fn await_background(&self) {
+        let handles: Vec<_> = {
+            let mut pending = self
+                .pending
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            std::mem::take(&mut *pending)
+        };
+        for handle in handles {
+            let _ = handle.await;
+        }
+    }
+
+    async fn resolve_locale(&self) -> (String, String) {
+        let stored_region = get_setting(&self.db, "region")
+            .await
+            .ok()
+            .flatten()
+            .map(|value| value.trim().to_uppercase())
+            .filter(|value| !value.is_empty());
+        let stored_language = get_setting(&self.db, "language")
+            .await
+            .ok()
+            .flatten()
+            .map(|value| value.trim().to_lowercase())
+            .filter(|value| !value.is_empty());
+
+        let locale = (self.system_locale)();
+        let region = stored_region
+            .or_else(|| {
+                let region = locale.region.trim().to_uppercase();
+                (!region.is_empty()).then_some(region)
+            })
+            .unwrap_or_else(|| "US".to_owned());
+        let language = stored_language
+            .or_else(|| {
+                let language = locale.language.trim().to_lowercase();
+                (!language.is_empty()).then_some(language)
+            })
+            .unwrap_or_else(|| "en".to_owned());
+
+        (region, language)
+    }
+
+    async fn read_cache(
+        &self,
+        kind: BrowseKind,
+        region: &str,
+        language: &str,
+    ) -> Option<(ShelfFeed, crate::db::BrowseCacheRow)> {
+        let row = browse_cache_get(&self.db, kind.as_str(), region, language)
+            .await
+            .ok()??;
+        match serde_json::from_str::<ShelfFeed>(&row.feed_json) {
+            Ok(feed) => Some((feed, row)),
+            Err(error) => {
+                if let Some(writer) = &self.writer {
+                    writer.write(
+                        LogLevel::Warn,
+                        BROWSE_CATEGORY,
+                        &format!(
+                            "cached browse feed unreadable: kind={} region={} language={} error={error}",
+                            kind.as_str(),
+                            region,
+                            language
+                        ),
+                    );
+                }
+                None
+            }
+        }
+    }
+
+    async fn fetch_network(
+        &self,
+        kind: BrowseKind,
+        region: &str,
+        language: &str,
+    ) -> Result<ShelfFeed, AppError> {
+        let fetcher = self.factory.fetcher(region, language).await?;
+        fetch_feed(&*fetcher, kind, region, language).await
+    }
+
+    fn spawn_background<F>(&self, future: F)
+    where
+        F: std::future::Future<Output = ()> + Send + 'static,
+    {
+        let mut pending = self
+            .pending
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        pending.retain(|handle| !handle.is_finished());
+        pending.push(tokio::spawn(future));
+    }
+
+    fn spawn_cache_write(
+        &self,
+        kind: BrowseKind,
+        region: String,
+        language: String,
+        feed: ShelfFeed,
+        fetched_at: i64,
+    ) {
+        let db = self.db.clone();
+        self.spawn_background(async move {
+            let Ok(feed_json) = serde_json::to_string(&feed) else {
+                return;
+            };
+            let (fresh_until, stale_until) = cache_expiry(kind, fetched_at);
+            let _ = browse_cache_put(
+                &db,
+                kind.as_str(),
+                &region,
+                &language,
+                &crate::db::BrowseCacheRow {
+                    feed_json,
+                    fetched_at,
+                    fresh_until,
+                    stale_until,
+                },
+            )
+            .await;
+        });
+    }
+
+    fn spawn_refresh(&self, kind: BrowseKind, region: String, language: String) {
+        let factory = Arc::clone(&self.factory);
+        let db = self.db.clone();
+        let clock = Arc::clone(&self.clock);
+        self.spawn_background(async move {
+            let Ok(fetcher) = factory.fetcher(&region, &language).await else {
+                return;
+            };
+            let Ok(feed) = fetch_feed(&*fetcher, kind, &region, &language).await else {
+                return;
+            };
+            if feed.shelves.is_empty() {
+                return;
+            }
+            let Ok(feed_json) = serde_json::to_string(&feed) else {
+                return;
+            };
+            let fetched_at = clock();
+            let (fresh_until, stale_until) = cache_expiry(kind, fetched_at);
+            let _ = browse_cache_put(
+                &db,
+                kind.as_str(),
+                &region,
+                &language,
+                &crate::db::BrowseCacheRow {
+                    feed_json,
+                    fetched_at,
+                    fresh_until,
+                    stale_until,
+                },
+            )
+            .await;
+        });
+    }
+}
 struct ParsedPage {
     feed: ShelfFeed,
     unknown_renderers: Vec<String>,
@@ -969,11 +1516,11 @@ mod tests {
     }
 
     impl BrowseFetcher for SeqFetcher {
-        fn fetch<'a>(
+        fn fetch_page<'a>(
             &'a self,
-            kind: BrowseKind,
-            _continuation: Option<String>,
+            request: &BrowseRequest,
         ) -> BoxFuture<'a, Result<ShelfFeed, AppError>> {
+            let kind = request.kind;
             let call = self.calls.fetch_add(1, Ordering::SeqCst);
             let pages = self.pages;
             Box::pin(async move {
@@ -1004,6 +1551,8 @@ mod tests {
         });
         let browse = MusicBrowse {
             fetcher: fetcher.clone(),
+            region: "US".to_owned(),
+            language: "en".to_owned(),
         };
 
         let feed = browse.feed(BrowseKind::Home).await.expect("feed");
@@ -1022,6 +1571,8 @@ mod tests {
         });
         let browse = MusicBrowse {
             fetcher: fetcher.clone(),
+            region: "US".to_owned(),
+            language: "en".to_owned(),
         };
 
         let feed = browse.feed(BrowseKind::Home).await.expect("feed");
@@ -1029,5 +1580,404 @@ mod tests {
         assert_eq!(fetcher.calls.load(Ordering::SeqCst), 2);
         assert_eq!(feed.shelves.len(), 2);
         assert_eq!(feed.continuation, None);
+    }
+
+    #[test]
+    fn freshness_windows_match_the_decision() {
+        assert_eq!(cache_expiry(BrowseKind::Home, 1_000), (1_900, 605_800));
+        assert_eq!(cache_expiry(BrowseKind::Charts, 1_000), (4_600, 605_800));
+        assert_eq!(
+            cache_expiry(BrowseKind::MoodsGenres, 1_000),
+            (87_400, 2_593_000)
+        );
+    }
+
+    #[test]
+    fn locale_tags_parse_language_and_region() {
+        assert_eq!(
+            parse_locale_tag("en_US.UTF-8"),
+            Some(SystemLocale {
+                language: "en".to_owned(),
+                region: "US".to_owned(),
+            })
+        );
+        assert_eq!(
+            parse_locale_tag("fr-FR"),
+            Some(SystemLocale {
+                language: "fr".to_owned(),
+                region: "FR".to_owned(),
+            })
+        );
+        assert_eq!(parse_locale_tag("C"), None);
+        assert_eq!(parse_locale_tag(""), None);
+    }
+
+    #[test]
+    fn response_region_reads_gl_echoes() {
+        assert_eq!(
+            response_region(&json!({ "responseContext": { "gl": "IN" } })).as_deref(),
+            Some("IN")
+        );
+        assert_eq!(response_region(&json!({ "contents": {} })), None);
+    }
+
+    /// Scripted fetcher for the service tests: records every request, can
+    /// fail, return one canned feed, and optionally wait on a gate so the
+    /// stale-while-revalidate ordering is observable.
+    struct StubFetcher {
+        requests: Arc<Mutex<Vec<BrowseRequest>>>,
+        entered: Arc<AtomicUsize>,
+        gate: Option<Arc<tokio::sync::Notify>>,
+        feed: Option<ShelfFeed>,
+    }
+
+    impl StubFetcher {
+        fn new(feed: ShelfFeed) -> Arc<Self> {
+            Arc::new(Self {
+                requests: Arc::new(Mutex::new(Vec::new())),
+                entered: Arc::new(AtomicUsize::new(0)),
+                gate: None,
+                feed: Some(feed),
+            })
+        }
+
+        fn failing() -> Arc<Self> {
+            Arc::new(Self {
+                requests: Arc::new(Mutex::new(Vec::new())),
+                entered: Arc::new(AtomicUsize::new(0)),
+                gate: None,
+                feed: None,
+            })
+        }
+
+        fn gated(feed: ShelfFeed) -> (Arc<Self>, Arc<tokio::sync::Notify>) {
+            let gate = Arc::new(tokio::sync::Notify::new());
+            (
+                Arc::new(Self {
+                    requests: Arc::new(Mutex::new(Vec::new())),
+                    entered: Arc::new(AtomicUsize::new(0)),
+                    gate: Some(Arc::clone(&gate)),
+                    feed: Some(feed),
+                }),
+                gate,
+            )
+        }
+
+        fn requests(&self) -> Vec<BrowseRequest> {
+            self.requests
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .clone()
+        }
+    }
+
+    impl BrowseFetcher for StubFetcher {
+        fn fetch_page<'a>(
+            &'a self,
+            request: &BrowseRequest,
+        ) -> BoxFuture<'a, Result<ShelfFeed, AppError>> {
+            self.requests
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .push(request.clone());
+            self.entered.fetch_add(1, Ordering::SeqCst);
+            let gate = self.gate.clone();
+            let feed = self.feed.clone();
+            Box::pin(async move {
+                if let Some(gate) = gate {
+                    gate.notified().await;
+                }
+                match feed {
+                    Some(feed) => Ok(feed),
+                    None => Err(AppError::transient(
+                        crate::error::ErrorSource::Streaming,
+                        "network offline",
+                    )),
+                }
+            })
+        }
+    }
+
+    struct StubFactory {
+        fetcher: Arc<StubFetcher>,
+    }
+
+    impl BrowseFetcherFactory for StubFactory {
+        fn fetcher<'a>(
+            &'a self,
+            _region: &str,
+            _language: &str,
+        ) -> BoxFuture<'a, Result<Arc<dyn BrowseFetcher>, AppError>> {
+            let fetcher = Arc::clone(&self.fetcher);
+            Box::pin(async move { Ok(fetcher as Arc<dyn BrowseFetcher>) })
+        }
+    }
+
+    fn shelf_feed(kind: BrowseKind, shelf_id: &str) -> ShelfFeed {
+        ShelfFeed {
+            kind,
+            shelves: vec![Shelf {
+                id: shelf_id.to_owned(),
+                title: shelf_id.to_owned(),
+                kind: ShelfKind::Mixed,
+                items: Vec::new(),
+            }],
+            continuation: None,
+            unknown_shelves: 0,
+        }
+    }
+
+    fn service(
+        db: Database,
+        fetcher: Arc<StubFetcher>,
+        now: i64,
+        locale: SystemLocale,
+    ) -> BrowseService {
+        BrowseService::with_factory(
+            db,
+            None,
+            Arc::new(StubFactory { fetcher }),
+            Arc::new(move || now),
+            Arc::new(move || locale.clone()),
+        )
+    }
+
+    fn locale(region: &str, language: &str) -> SystemLocale {
+        SystemLocale {
+            language: language.to_owned(),
+            region: region.to_owned(),
+        }
+    }
+
+    async fn seed(
+        db: &Database,
+        kind: BrowseKind,
+        region: &str,
+        language: &str,
+        feed: &ShelfFeed,
+        fetched_at: i64,
+    ) {
+        let (fresh_until, stale_until) = cache_expiry(kind, fetched_at);
+        browse_cache_put(
+            db,
+            kind.as_str(),
+            region,
+            language,
+            &crate::db::BrowseCacheRow {
+                feed_json: serde_json::to_string(feed).expect("feed json"),
+                fetched_at,
+                fresh_until,
+                stale_until,
+            },
+        )
+        .await
+        .expect("seed cache");
+    }
+
+    #[tokio::test]
+    async fn fresh_cache_is_served_without_network() {
+        let db = crate::test_support::temp_database().await;
+        seed(
+            &db,
+            BrowseKind::Home,
+            "IN",
+            "en",
+            &shelf_feed(BrowseKind::Home, "cached"),
+            1_000,
+        )
+        .await;
+
+        let fetcher = StubFetcher::failing();
+        // Home fresh window is 900 s, so 1_500 is still fresh at fetched=1_000.
+        let service = service(db.clone(), fetcher.clone(), 1_500, locale("IN", "en"));
+        let result = service.feed(BrowseKind::Home).await.expect("feed");
+
+        assert!(result.from_cache && !result.stale && !result.offline);
+        assert_eq!(result.feed.shelves[0].id, "cached");
+        assert!(fetcher.requests().is_empty(), "fresh cache must not fetch");
+    }
+
+    #[tokio::test]
+    async fn stale_cache_returns_before_refresh_and_refresh_rewrites() {
+        let db = crate::test_support::temp_database().await;
+        seed(
+            &db,
+            BrowseKind::Home,
+            "IN",
+            "en",
+            &shelf_feed(BrowseKind::Home, "old"),
+            1_000,
+        )
+        .await;
+
+        let (fetcher, gate) = StubFetcher::gated(shelf_feed(BrowseKind::Home, "refreshed"));
+        // fetched=1_000, fresh_until=1_900: at 2_000 the entry is stale but usable.
+        let service = service(db.clone(), fetcher.clone(), 2_000, locale("IN", "en"));
+        let result = service.feed(BrowseKind::Home).await.expect("feed");
+
+        assert!(result.from_cache && result.stale && !result.offline);
+        assert_eq!(result.feed.shelves[0].id, "old");
+
+        // The background refresh has entered the fetcher but is still gated:
+        // the answer above demonstrably did not wait for it.
+        for _ in 0..100 {
+            if fetcher.entered.load(Ordering::SeqCst) > 0 {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(fetcher.entered.load(Ordering::SeqCst), 1);
+
+        gate.notify_one();
+        service.await_background().await;
+
+        let row = browse_cache_get(&db, "home", "IN", "en")
+            .await
+            .expect("read cache")
+            .expect("row");
+        let refreshed: ShelfFeed =
+            serde_json::from_str(&row.feed_json).expect("cached feed parses");
+        assert_eq!(refreshed.shelves[0].id, "refreshed");
+        assert_eq!(row.fetched_at, 2_000);
+    }
+
+    #[tokio::test]
+    async fn failed_and_empty_refreshes_keep_the_cached_feed() {
+        for fetcher in [
+            StubFetcher::failing(),
+            StubFetcher::new(ShelfFeed {
+                kind: BrowseKind::Home,
+                shelves: Vec::new(),
+                continuation: None,
+                unknown_shelves: 0,
+            }),
+        ] {
+            let db = crate::test_support::temp_database().await;
+            seed(
+                &db,
+                BrowseKind::Home,
+                "IN",
+                "en",
+                &shelf_feed(BrowseKind::Home, "old"),
+                1_000,
+            )
+            .await;
+
+            let service = service(db.clone(), fetcher, 2_000, locale("IN", "en"));
+            let result = service.feed(BrowseKind::Home).await.expect("feed");
+            assert!(result.stale && result.from_cache);
+            service.await_background().await;
+
+            let row = browse_cache_get(&db, "home", "IN", "en")
+                .await
+                .expect("read cache")
+                .expect("row kept");
+            let kept: ShelfFeed =
+                serde_json::from_str(&row.feed_json).expect("cached feed parses");
+            assert_eq!(kept.shelves[0].id, "old", "refresh must not overwrite");
+            assert_eq!(row.fetched_at, 1_000);
+        }
+    }
+
+    #[tokio::test]
+    async fn cache_miss_fetches_and_writes_in_background() {
+        let db = crate::test_support::temp_database().await;
+        let fetcher = StubFetcher::new(shelf_feed(BrowseKind::Charts, "fresh-chart"));
+        let service = service(db.clone(), fetcher.clone(), 5_000, locale("IN", "en"));
+
+        let result = service.feed(BrowseKind::Charts).await.expect("feed");
+        assert!(!result.from_cache && !result.stale && !result.offline);
+        assert_eq!(result.feed.shelves[0].id, "fresh-chart");
+
+        service.await_background().await;
+        let row = browse_cache_get(&db, "charts", "IN", "en")
+            .await
+            .expect("read cache")
+            .expect("background write landed");
+        assert_eq!(row.fetched_at, 5_000);
+        assert_eq!(row.fresh_until, 5_000 + CHARTS_FRESH_SECS);
+        assert_eq!(row.stale_until, 5_000 + CHARTS_USABLE_SECS);
+
+        // The request carried the injected locale and wrote nothing back.
+        let requests = fetcher.requests();
+        assert_eq!(requests.len(), 1);
+        assert_eq!(requests[0].region, "IN");
+        assert_eq!(requests[0].language, "en");
+        assert_eq!(
+            get_setting(&db, "region").await.expect("settings"),
+            None,
+            "derived region must never be persisted"
+        );
+    }
+
+    #[tokio::test]
+    async fn no_cache_and_no_network_is_empty_offline_not_an_error() {
+        let db = crate::test_support::temp_database().await;
+        let service = service(db, StubFetcher::failing(), 5_000, locale("IN", "en"));
+
+        let result = service.feed(BrowseKind::Home).await.expect("feed");
+
+        assert!(result.offline && !result.from_cache && !result.stale);
+        assert!(result.feed.shelves.is_empty());
+        assert_eq!(result.feed.kind, BrowseKind::Home);
+    }
+
+    #[tokio::test]
+    async fn expired_cache_and_network_failure_is_empty_offline() {
+        let db = crate::test_support::temp_database().await;
+        seed(
+            &db,
+            BrowseKind::Home,
+            "IN",
+            "en",
+            &shelf_feed(BrowseKind::Home, "expired"),
+            1_000,
+        )
+        .await;
+
+        // stale_until = 1_000 + 604_800; well past it the entry is unusable.
+        let service = service(
+            db,
+            StubFetcher::failing(),
+            1_000 + HOME_USABLE_SECS + 10,
+            locale("IN", "en"),
+        );
+        let result = service.feed(BrowseKind::Home).await.expect("feed");
+
+        assert!(result.offline && result.feed.shelves.is_empty());
+    }
+
+    #[tokio::test]
+    async fn stored_region_wins_and_settings_are_never_rewritten() {
+        let db = crate::test_support::temp_database().await;
+        sqlx::query("INSERT INTO settings (key, value) VALUES ('region', 'de')")
+            .execute(db.writer())
+            .await
+            .expect("seed setting");
+
+        let fetcher = StubFetcher::new(shelf_feed(BrowseKind::Home, "network"));
+        let service = service(
+            db.clone(),
+            fetcher.clone(),
+            5_000,
+            locale("IN", "en"),
+        );
+        let result = service.feed(BrowseKind::Home).await.expect("feed");
+        assert_eq!(result.feed.shelves[0].id, "network");
+
+        let requests = fetcher.requests();
+        assert_eq!(requests[0].region, "DE", "stored region, upper-cased");
+        assert_eq!(requests[0].language, "en", "locale language still applies");
+
+        let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM settings")
+            .fetch_one(db.reader())
+            .await
+            .expect("count settings");
+        assert_eq!(count, 1, "resolution must not add settings rows");
+        assert_eq!(
+            get_setting(&db, "region").await.expect("stored region"),
+            Some("de".to_owned())
+        );
+        assert_eq!(get_setting(&db, "gl").await.expect("gl"), None);
     }
 }

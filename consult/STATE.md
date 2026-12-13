@@ -1,6 +1,6 @@
 # INFI-G — State Snapshot for the Senior Consultant
 
-Snapshot: 2026-12-13, session 25 (#21 B3.2 browse shelves).
+Snapshot: 2026-12-13, session 26 (#21 B3.3 region + browse cache).
 Repo: `infi-G/infi-G` (**public**), branch `main`, MIT, no GPL/AGPL code.
 Trail: `docs/HANDOFF.md` (sessions, newest first), `docs/BUILD-PLAN.md`
 (milestones), `docs/ERRORS.md` (every real failure + fix), `docs/API_DECISIONS.md`
@@ -19,7 +19,7 @@ features (playlist import, scrobbling, private playlists).
 | M0 workspace + core skeleton | complete, verified |
 | M1 streaming resolve + Windows playback | **complete**: resolve, progressive spool, decode, seek, refresh and Opus on real streams verified (#4/#8/#9/#10/#12) |
 | M2 search | **backend half built**: suggestions, four-group parallel search (songs + videos, albums, artists, playlists; live `20/20/10/20`), continuation pagination for all groups, local FTS fallback for songs/albums/artists (playlists empty `local` until M4), offline prefix cache; the UI-side debounce/cancellation/play-from-dropdown moved to M7 |
-| M3 home feed | **browse backend B3.2 built**: `streaming::browse` returns the shared shelf model for home/charts/moods-genres with paging capped at 5 pages/call; region handling and stale-while-revalidate cache are B3.3, not started |
+| M3 home feed | **browse backend built (B3.2+B3.3)**: `streaming::browse` shared shelf model for home/charts/moods-genres, region resolution (never written back), `browse_cache` stale-while-revalidate; "Listen again" from play history still later |
 | M4 library/playlists/queue | queue state machine done (`playback::queue`, 12 tests); library and playlists not started |
 | M5 lyrics/metadata | not started |
 | M6 downloads/scrobble/settings | not started (FFmpeg CLI already installed for transcode) |
@@ -27,13 +27,13 @@ features (playlist import, scrobbling, private playlists).
 | M8 Android | not started — **no Android SDK on this machine** (`ANDROID_HOME` empty) |
 | Work order | **UI implementation starts after B7**; backend B1–B7 first (Roadmap v1, owner-approved 2026-12-07) |
 
-Open now: **#21 B3.2** (browse shelf model) is implemented on `main` and
-awaits its phase report/review; **#21 B3.1** is reported and awaits review;
-**#19** (B2.1 health check) and **#20** (CI) are implemented on `main` and
-await review; **#18** is closed out by its measurement comment (no code
-change) and **#23** asks one question about a loader-cancel spool leak seen
-once in 20 runs. The next backend item after the B3.2 report is **#21 B3.3**
-(region + browse cache).
+Open now: **#21 B3.3** (region + browse cache) is implemented on `main` and
+awaits its phase report/review; **#21 B3.1/B3.2** are reported and await
+review; **#19** (B2.1 health check) and **#20** (CI) are implemented on
+`main` and await review; **#18** is closed out by its measurement comment
+(no code change) and **#23** asks one question about a loader-cancel spool
+leak seen once in 20 runs. #21 closes only after review of the third phase
+report; after that the next backend phase is B4.
 
 ## What exists in code
 
@@ -50,7 +50,7 @@ once in 20 runs. The next backend item after the B3.2 report is **#21 B3.3**
 | `core/src/streaming/health.rs` | daily resolver health check (DECISION #19): one fixed track per source, the canary through the full chain with no cache, plain-data `HealthReport`, `health` log lines, schedule with backoff, panics caught per run |
 | `core/src/streaming/search.rs` | `MusicSearch`: music suggestions, four-group parallel search (one task per group), continuation pagination for songs/albums/artists/playlists, `SearchHit`/album/artist/playlist mapping, duration parsing |
 | `core/src/streaming/search_service.rs` | `SearchService`: network search with local FTS fallback for songs/albums/artists (playlists empty `local` until M4), network-only continuation pages, 0 ms local paint, bounded prefix/query cache |
-| `core/src/streaming/browse.rs` | `MusicBrowse`: home/charts/moods-genres raw per-request `WEB_REMIX` browse parsed into plain `ShelfFeed`/`Shelf`/`ShelfItem`; unknown shelves skipped/counted/logged; `feed` follows at most 5 pages/call (DECISION #21, B3.2) |
+| `core/src/streaming/browse.rs` | `MusicBrowse` + `BrowseService`: home/charts/moods-genres raw per-request `WEB_REMIX` browse parsed into plain `ShelfFeed`/`Shelf`/`ShelfItem`; unknown shelves skipped/counted/logged; `feed` follows at most 5 pages/call; region/language from settings else injected system locale (never written back); `browse_cache` stale-while-revalidate with background refresh/writes (DECISION #21, B3.2+B3.3) |
 | `core/src/db/search.rs` | `search_local` plus B3.1 `search_local_albums`/`search_local_artists`: FTS5 query with quoted tokens, prefix match, bm25 ranking for songs; albums/artists grouped from matched `tracks` rows — the offline half of the search chain |
 | `core/src/playback/queue.rs` | `Queue`: order, shuffle (seeded, reproducible), repeat off/all/one, next/previous with the 3 s rule |
 | `core/src/playback/decoder.rs` | spools a resolved URL to a temp file via sequential ranged requests and decodes while the rest arrives; a read at the written edge waits instead of reporting end of stream (M1.5) |
@@ -69,10 +69,10 @@ lines), `search` (live four-group search and B3.1 group-pagination probe),
 
 ## Verified — measured (numbers, not adjectives)
 
-- Gate (DECISION #17), measured 2026-12-13 at the #21 B3.2 tree:
+- Gate (DECISION #17), measured 2026-12-13 at the #21 B3.3 tree:
   `cargo clippy --all-targets -- -D warnings` and
   `cargo clippy --all-targets --features test-knob -- -D warnings` both clean,
-  and `INFI_REQUIRE_FFMPEG=1 cargo test` **185/185** (178 lib, 1 loader
+  and `INFI_REQUIRE_FFMPEG=1 cargo test` **198/198** (191 lib, 1 loader
   cancellation, 4 Opus conformance, 1 Opus throughput, 1 Opus mutation), in the
   working tree and in a fresh clone at the reported SHA. Tier 1 is clippy
   plus the changed modules and the path-triggered suites. Dev/test builds use
@@ -128,7 +128,14 @@ lines), `search` (live four-group search and B3.1 group-pagination probe),
   renderers=musicTastebuilderShelfRenderer`; charts 3 shelves / 50 items;
   moods/genres 2 shelves / 50 items. Titles verified clean (an early build
   harvested endpoint params into titles; text collection now takes only
-  `text`/`simpleText` runs, regression-tested).
+  `text`/`simpleText` runs, regression-tested). B3.3 cache, live 2026-12-13
+  with the same example: cold run fetched home 9/85, charts 3/50, moods 2/50
+  (`cache: false`); immediate warm run answered all three from
+  `browse_cache` (`cache: true`, same counts). Tests cover fresh/stale SWR
+  ordering (stale answer returns while a gated refresh is still blocked),
+  failed/empty refresh retention, miss+background-write, offline-empty,
+  expired+failure, stored-region-wins with settings row count unchanged,
+  windows, locale parsing and region-echo extraction.
 - Progressive spooling (M1.5): the loader hands the stream over once
   `FIRST_AUDIO_BYTES` (128 KiB) is on disk and keeps downloading; live
   `cargo run --example play -- dQw4w9WgXcQ` reports `loaded after 1.33 s` with

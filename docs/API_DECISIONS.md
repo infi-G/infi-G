@@ -220,6 +220,38 @@ Live probe (2026-12-13, `cargo run --example browse`): home 9 shelves
 (93 items, 1 unknown shelf — the tastebuilder prompt — logged as WARN),
 charts 3 shelves (50 items), moods/genres 2 shelves (50 items).
 
+## Browse region handling and cache (DECISION #21, B3.3, 2026-12-13)
+
+`BrowseService` resolves region and language per request: the stored
+`region` / `language` settings win; otherwise the system locale is used for
+that request only. Resolution is read-only — neither `gl` nor
+`formData.selectedValues` (nor any derived region/language) is ever written
+back to `settings` (test: a stored row stays the only row, and a derived
+locale creates none). Region/language ride in a dedicated guest session per
+`(region, language)` key (the shared app session is reused untouched when it
+already matches, and never mutated), selected per request as in B3.2. The
+system-locale source is injectable; production reads
+`LC_ALL`/`LANG`/`LANGUAGE` because no OS locale API is in the dependency set
+and B3.3 may not add one (debt 23, repayment at M7). If a browse response
+echoes a `gl`/`countryCode` that differs from the request region, the
+mismatch is logged under `browse`; live home/charts responses carry no such
+echo (probed 2026-12-13), so the log fires only when a response does echo.
+
+Cache (`0002_browse_cache.sql`, idempotent): `browse_cache(kind, region,
+language, feed_json, fetched_at, fresh_until, stale_until)`, expiry decided
+on read. Windows: home 15 min fresh / 7 days usable, charts 1 h / 7 days,
+moods/genres 24 h / 30 days. A usable entry returns immediately (`stale`
+past `fresh_until`) and refreshes in the background; a failed or empty
+refresh never replaces it. A miss fetches (≤5 pages) and writes in the
+background, so the write never blocks the returned answer (background work
+is joinable via `await_background` for tests/shutdown). No usable cache +
+network failure returns an empty feed flagged `offline`, never an error.
+
+Live probe (2026-12-13, `cargo run --example browse`): cold run fetched
+home 9 shelves/85 items, charts 3/50, moods 2/50 (all `cache: false`); the
+immediate warm run answered all three from `browse_cache`
+(`cache: true`, still fresh, same counts).
+
 ## Streaming health check tracks (DECISION #19, 2026-12-13)
 
 `streaming::health` asks every production source for one fixed track once a day

@@ -11,12 +11,12 @@ is next, and what is blocking.
 | Field | Value |
 | --- | --- |
 | Agent | **deepseek-opencode** |
-| Date and time | 2026-12-13 (session 25, #21 B3.2 browse shelves; session 24 added B3.1 search groups) |
-| Issue and decision | **#21 B3.2** is implemented on `main` and awaits its phase report/review; B3.1 is reported and awaits review; **#19** and **#20** await review. Next after the B3.2 report: **#21 B3.3** (region + browse cache) |
-| Last green commit and test count | the `#21:` B3.2 commit (tip of `main`); **185** tests (178 lib, 1 loader cancellation, 4 Opus conformance, 1 Opus throughput, 1 Opus mutation); clippy clean with and without `test-knob`, Tier 2 clean in the working tree and in a fresh clone at the pushed SHA |
+| Date and time | 2026-12-13 (session 26, #21 B3.3 region + browse cache; session 25 added B3.2 browse shelves) |
+| Issue and decision | **#21 B3.3** is implemented on `main` and awaits its (third) phase report/review; B3.1/B3.2 are reported and await review; **#19** and **#20** await review. #21 closes only after REVIEW of the B3.3 report; next backend phase after that is B4 |
+| Last green commit and test count | the `#21:` B3.3 commit (tip of `main`); **198** tests (191 lib, 1 loader cancellation, 4 Opus conformance, 1 Opus throughput, 1 Opus mutation); clippy clean with and without `test-knob`, Tier 2 clean in the working tree and in a fresh clone at the pushed SHA |
 | WIP branch | none — work is on `main`, pushed |
-| Acceptance items done | #8 M1.5, #11, #10, #4, #9, #12, #13, #14, #17, #16, #15, #20, #21 B3.1, #21 B3.2 |
-| Acceptance items remaining | (a) #21 B3.3 region + browse cache; (b) M2 UI-side 80 ms debounce + cancellation, play-from-dropdown now live in M7; (c) UI implementation starts after B7 |
+| Acceptance items done | #8 M1.5, #11, #10, #4, #9, #12, #13, #14, #17, #16, #15, #20, #21 B3.1, #21 B3.2, #21 B3.3 |
+| Acceptance items remaining | (a) senior REVIEW of the #21 B3.3 report, then B4; (b) M2 UI-side 80 ms debounce + cancellation, play-from-dropdown now live in M7; (c) UI implementation starts after B7 |
 | Commands to resume | `cd /c/Users/aryan/Documents/infi-G && git status && cargo clippy --all-targets -- -D warnings && INFI_REQUIRE_FFMPEG=1 cargo test` (Tier 2; see `consult/IMPLEMENTER.md`) |
 
 Related docs:
@@ -30,6 +30,34 @@ Related docs:
   `PLAYBOOK.md`, authoritative `PROJECT.md` / `ARCHITECTURE.md`, `STATE.md`,
   `DECISIONS-GIVEN.md`; live consultations are GitHub issues labelled
   `consultation-needed`.
+
+---
+
+## 2026-12-13 — Session 26: region handling and the browse cache (#21 B3.3)
+
+- `BrowseService` resolves region/language stored-setting-first, else the
+  injected system locale for that request only (production: locale env
+  vars, debt 23), and never writes settings — tested by row count. A
+  dedicated guest session per `(region, language)` carries `gl`/`hl`; the
+  shared session is reused untouched when it already matches. Responses
+  echoing a different `gl` are logged (live home/charts carry no echo,
+  probed).
+- `0002_browse_cache.sql` adds `browse_cache(kind, region, language,
+  feed_json, fetched_at, fresh_until, stale_until)`, idempotent and tested.
+  Windows: home 15m/7d, charts 1h/7d, moods 24h/30d, expiry on read.
+  Stale-while-revalidate: usable entries return immediately (`stale` past
+  fresh) with a spawned refresh; failed/empty refreshes keep the row;
+  misses fetch (≤5 pages) and write in the background (`await_background`
+  joins them); no cache + no network returns an empty `offline` feed,
+  never an error.
+- Live probe (`cargo run --example browse` via `BrowseService`): cold home
+  9/85, charts 3/50, moods 2/50 (`cache: false`); immediate warm run all
+  three from cache (`cache: true`).
+- Gate in the working tree: clippy clean with and without `test-knob`
+  (after a `too_many_arguments` refactor of `browse_cache_put` to take the
+  row struct). Full runs flaked only on the known #25 pair and one audio
+  device test under host load; all pass standalone. **198** tests (191 lib,
+  13 added). #21 now awaits review of the third phase report.
 
 ---
 

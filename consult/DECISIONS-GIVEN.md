@@ -887,6 +887,54 @@ Status: implemented, phase report to follow; B3.3 not started.
 
 ---
 
+## #21 B3.3 — Region handling and the browse cache (stale-while-revalidate)
+
+Ruling (2026-12-11, Two-Way Door): option 1, phase B3.3 — region from the
+stored setting, else the system locale for that request only, with neither
+`gl` nor `formData.selectedValues` written back and a differing response
+region logged; one new migration `0002_browse_cache.sql` keyed by
+`(kind, region, language)` with fetched/fresh/stale timestamps and expiry
+on read; home 15 min/7 d, charts 1 h/7 d, moods-genres 24 h/30 d;
+stale-while-revalidate returning cached entries immediately and never
+overwriting them with a failed/empty refresh; no cache + no network returns
+an empty model flagged `offline`.
+
+Implementation: `BrowseService` in `streaming::browse` over a new
+`db::browse` module. Region/language resolve stored-setting-first, then an
+injected system locale (production: `LC_ALL`/`LANG`/`LANGUAGE` env, there
+being no OS locale API in the dependency set — debt 23, M7), read-only:
+settings are never written during resolution (tested by row count).
+Region/language ride in a dedicated per-`(region, language)` guest session
+(the shared session is reused untouched when it already matches; the vendor
+per-request WEB_REMIX selection is unchanged). A response echoing a
+different `gl`/`countryCode` is logged under `browse` (probed live: home/
+charts responses carry no echo, so the log fires only when one is sent).
+The cache stores the serialised `ShelfFeed`; fresh hits skip the network,
+stale hits return at once with `stale: true` while a spawned refresh
+rewrites the row (failed/empty refreshes keep the old row), and misses
+fetch (≤5 pages) then write in the background via `await_background`-
+joinable tasks, so writes never block answers. Network failure with no
+usable cache returns an empty feed with `offline: true`, never an error.
+Migration is `IF NOT EXISTS`-idempotent and tested (re-migrate keeps rows).
+No new dependency, error class, or resolve-chain change.
+
+Live probe (2026-12-13, `cargo run --example browse` through
+`BrowseService`): cold run home 9 shelves/85 items, charts 3/50, moods
+2/50, all `cache: false`; immediate warm run answered all three from
+`browse_cache` (`cache: true`, same counts).
+
+Tests: 13 added (3 db cache/migration/settings; freshness windows, locale
+parsing, region echo, fresh-hit no-fetch, stale-before-refresh ordering
+with a gated fetcher, failed/empty refresh retention, miss+background
+write, offline-empty, expired+failure, stored-region/no-writeback). Total
+**198** (191 lib). `consult/ARCHITECTURE.md` (module map, §5, §7 browse row,
+§11 debt 23, §12), `consult/STATE.md`, `docs/API_DECISIONS.md`,
+`docs/BUILD-PLAN.md` and `docs/HANDOFF.md` are updated. Commit: the `#21:`
+B3.3 commit on `main`. Status: implemented, third phase report to follow;
+#21 closes only after the senior's REVIEW of that report.
+
+---
+
 ## #25 — The yt-dlp deadline-kill test flakes (consultation)
 
 Filed 2026-12-13 from the #19 gate. The test asserts the fake sidecar never

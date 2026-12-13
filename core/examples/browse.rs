@@ -1,18 +1,21 @@
 //! Live smoke test: fetch the home, charts and moods/genres browse feeds
-//! and print their shelf/item counts (DECISION #21, B3.2).
+//! through the cached `BrowseService` and print shelf/item counts plus
+//! cache flags (DECISION #21, B3.2/B3.3).
 //!
 //! ```bash
 //! INFI_G_LOG_DIR=target/tmp/browse cargo run --example browse
 //! ```
 //!
-//! Needs network. Prints one line per feed plus the first shelf title and
-//! item count per feed. Unknown-shelf skips are counted in the feed and
-//! logged under the `browse` category in the log directory.
+//! Needs network on a cold cache. A second run answers fresh entries from
+//! `browse_cache` in `infi-g-browse-smoke.db` with no requests. Point
+//! `INFI_G_LOG_DIR` at a scratch directory to keep the log out of the
+//! repository root.
 
 use std::sync::Arc;
 
+use infi_g_core::db::Database;
 use infi_g_core::logging::{LogLevel, LogWriter};
-use infi_g_core::streaming::{InnertubeSource, MusicBrowse};
+use infi_g_core::streaming::{BrowseService, InnertubeSource};
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -23,21 +26,34 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let writer = Arc::new(LogWriter::new(&log_dir, cfg!(target_os = "android"))?);
     writer.set_level(LogLevel::Info);
 
-    let browse = MusicBrowse::new(session, Some(writer));
+    let db = Database::connect("infi-g-browse-smoke.db").await?;
+    let browse = BrowseService::new(db, session, Some(writer));
 
-    for (label, feed) in [
-        ("home", browse.home().await),
-        ("charts", browse.charts().await),
-        ("moods", browse.moods_genres().await),
+    for (label, result) in [
+        ("home", browse.feed(infi_g_core::streaming::BrowseKind::Home).await),
+        (
+            "charts",
+            browse.feed(infi_g_core::streaming::BrowseKind::Charts).await,
+        ),
+        (
+            "moods",
+            browse
+                .feed(infi_g_core::streaming::BrowseKind::MoodsGenres)
+                .await,
+        ),
     ] {
-        match feed {
-            Ok(feed) => {
+        match result {
+            Ok(result) => {
+                let feed = &result.feed;
                 let items: usize = feed.shelves.iter().map(|s| s.items.len()).sum();
                 println!(
-                    "{label}: {} shelves, {items} items (continuation: {}, unknown: {})",
+                    "{label}: {} shelves, {items} items (continuation: {}, unknown: {}, stale: {}, offline: {}, cache: {})",
                     feed.shelves.len(),
                     feed.continuation.is_some(),
-                    feed.unknown_shelves
+                    feed.unknown_shelves,
+                    result.stale,
+                    result.offline,
+                    result.from_cache
                 );
                 if let Some(shelf) = feed.shelves.first() {
                     println!(
@@ -46,19 +62,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                         shelf.kind.as_str(),
                         shelf.items.len()
                     );
-                    if let Some(item) = shelf.items.first() {
-                        println!(
-                            "  first item:  {:?} [{}] {}",
-                            item.title,
-                            item.kind.as_str(),
-                            item.id
-                        );
-                    }
                 }
             }
             Err(error) => println!("{label}: error {error}"),
         }
     }
 
+    browse.await_background().await;
     Ok(())
 }
