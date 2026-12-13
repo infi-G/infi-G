@@ -11,12 +11,12 @@ is next, and what is blocking.
 | Field | Value |
 | --- | --- |
 | Agent | **deepseek-opencode** |
-| Date and time | 2026-12-13 (session 23, #19 health check; session 22 added #20 CI and the #18 measurement) |
-| Issue and decision | **#19** and **#20** are implemented on `main` and await review; #18 is closed out by its measurement comment. Next: **#21** (B3 discovery) |
-| Last green commit and test count | the `#19:` commit (tip of `main`); **171** tests (164 lib, 1 loader cancellation, 4 Opus conformance, 1 Opus throughput, 1 Opus mutation); clippy clean with and without `test-knob`, Tier 2 clean in the working tree and in a fresh clone at the pushed SHA |
+| Date and time | 2026-12-13 (session 24, #21 B3.1 search groups; session 23 added #19 health check) |
+| Issue and decision | **#21 B3.1** is implemented on `main` and awaits its phase report/review; **#19** and **#20** are implemented and await review. Next after the B3.1 report: **#21 B3.2** (shelf model) |
+| Last green commit and test count | the `#21:` B3.1 commit (tip of `main`); **180** tests (173 lib, 1 loader cancellation, 4 Opus conformance, 1 Opus throughput, 1 Opus mutation); clippy clean with and without `test-knob`, Tier 2 clean in the working tree and in a fresh clone at the pushed SHA |
 | WIP branch | none — work is on `main`, pushed |
-| Acceptance items done | #8 M1.5, #11, #10, #4, #9, #12, #13, #14, #17, #16, #15, #20 |
-| Acceptance items remaining | (a) #21 B3 discovery is next; (b) M2 UI-side 80 ms debounce + cancellation, play-from-dropdown now live in M7; (c) UI implementation starts after B7 |
+| Acceptance items done | #8 M1.5, #11, #10, #4, #9, #12, #13, #14, #17, #16, #15, #20, #21 B3.1 |
+| Acceptance items remaining | (a) #21 B3.2 shelf model, then B3.3 region/cache; (b) M2 UI-side 80 ms debounce + cancellation, play-from-dropdown now live in M7; (c) UI implementation starts after B7 |
 | Commands to resume | `cd /c/Users/aryan/Documents/infi-G && git status && cargo clippy --all-targets -- -D warnings && INFI_REQUIRE_FFMPEG=1 cargo test` (Tier 2; see `consult/IMPLEMENTER.md`) |
 
 Related docs:
@@ -30,6 +30,30 @@ Related docs:
   `PLAYBOOK.md`, authoritative `PROJECT.md` / `ARCHITECTURE.md`, `STATE.md`,
   `DECISIONS-GIVEN.md`; live consultations are GitHub issues labelled
   `consultation-needed`.
+
+---
+
+## 2026-12-13 — Session 24: search-group pagination and local fallback (#21 B3.1)
+
+- `MusicSearch` gained filter-specific continuation pagination for albums,
+  artists and playlists (`GroupPage<T>` / `AlbumPage` / `ArtistPage` /
+  `PlaylistPage`), using the vendored filtered search + continuation calls.
+  `SearchBackend` and `SearchService` gained the matching six group methods.
+- First-page semantics mirror songs: network wins; on failure albums/artists
+  derive from the local FTS index and existing `tracks` columns (grouped by
+  album/artist, synthetic `local:album:<title>` / `local:artist:<name>` ids,
+  debt 21), playlists fall back to an empty `local` group until M4, and an
+  empty local albums/artists library preserves the network error.
+  `SearchService::all` fallback now includes local albums/artists.
+  Continuation pages are network-only. No schema, dependency, error-class or
+  resolve-chain change.
+- Live probe (`cargo run --example search`, 2026-12-13): `arijit singh` —
+  albums p1/p2 20/20, playlists p1/p2 20/20, artists p1 10 with no token
+  (terminal for that query); `love` — all three groups p1/p2 20/20 including
+  artists, proving artist continuation works when more results exist.
+- Tests: 9 added (3 db derivation, 6 service). Gate in the working tree:
+  clippy clean with and without `test-knob`; **180/180** tests (173 lib).
+  B3.2 not started; it begins only after the B3.1 report is posted.
 
 ---
 

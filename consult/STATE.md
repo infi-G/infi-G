@@ -1,6 +1,6 @@
 # INFI-G — State Snapshot for the Senior Consultant
 
-Snapshot: 2026-12-13, session 23 (#19 resolver health check).
+Snapshot: 2026-12-13, session 24 (#21 B3.1 search groups).
 Repo: `infi-G/infi-G` (**public**), branch `main`, MIT, no GPL/AGPL code.
 Trail: `docs/HANDOFF.md` (sessions, newest first), `docs/BUILD-PLAN.md`
 (milestones), `docs/ERRORS.md` (every real failure + fix), `docs/API_DECISIONS.md`
@@ -18,7 +18,7 @@ features (playlist import, scrobbling, private playlists).
 | --- | --- |
 | M0 workspace + core skeleton | complete, verified |
 | M1 streaming resolve + Windows playback | **complete**: resolve, progressive spool, decode, seek, refresh and Opus on real streams verified (#4/#8/#9/#10/#12) |
-| M2 search | **backend half built**: suggestions, four-group parallel search (songs + videos, albums, artists, playlists; live `20/20/10/20`), song pagination, local FTS fallback, offline prefix cache; the local fallback covers songs only, and the UI-side debounce/cancellation/play-from-dropdown moved to M7 |
+| M2 search | **backend half built**: suggestions, four-group parallel search (songs + videos, albums, artists, playlists; live `20/20/10/20`), continuation pagination for all groups, local FTS fallback for songs/albums/artists (playlists empty `local` until M4), offline prefix cache; the UI-side debounce/cancellation/play-from-dropdown moved to M7 |
 | M3 home feed | not started |
 | M4 library/playlists/queue | queue state machine done (`playback::queue`, 12 tests); library and playlists not started |
 | M5 lyrics/metadata | not started |
@@ -27,10 +27,12 @@ features (playlist import, scrobbling, private playlists).
 | M8 Android | not started — **no Android SDK on this machine** (`ANDROID_HOME` empty) |
 | Work order | **UI implementation starts after B7**; backend B1–B7 first (Roadmap v1, owner-approved 2026-12-07) |
 
-Open now: **#19** (B2.1 health check) and **#20** (CI) are implemented on `main`
-and await review; **#18** is closed out by its measurement comment (no code
-change) and **#23** asks one question about a loader-cancel spool leak seen once
-in 20 runs. The next backend item is **#21** (B3 discovery).
+Open now: **#21 B3.1** (search-group pagination/local fallback) is implemented
+on `main` and awaits its phase report/review; **#19** (B2.1 health check) and
+**#20** (CI) are implemented on `main` and await review; **#18** is closed out
+by its measurement comment (no code change) and **#23** asks one question about
+a loader-cancel spool leak seen once in 20 runs. The next backend item after
+the B3.1 report is **#21 B3.2** (shelf model).
 
 ## What exists in code
 
@@ -45,9 +47,9 @@ in 20 runs. The next backend item is **#21** (B3 discovery).
 | `core/src/streaming/innertube.rs` | both InnerTube clients on one session, per-request client identity, AAC/MP4 pass then Opus/WebM pass |
 | `core/src/streaming/ytdlp.rs` | optional last-resort `YtDlpSource` (DECISION #15): discovery (`INFI_G_YTDLP` → `tools\yt-dlp.exe` → `PATH`), `--ignore-config`/`--no-playlist`, 15 s deadline with tree kill, 1 MiB stdout cap, URL host validation, fixed failure table; `default_sources()` appends it only when found |
 | `core/src/streaming/health.rs` | daily resolver health check (DECISION #19): one fixed track per source, the canary through the full chain with no cache, plain-data `HealthReport`, `health` log lines, schedule with backoff, panics caught per run |
-| `core/src/streaming/search.rs` | `MusicSearch`: music suggestions, four-group parallel search (one task per group), song pagination, `SearchHit`/album/artist/playlist mapping, duration parsing |
-| `core/src/streaming/search_service.rs` | `SearchService`: network search with local FTS fallback, 0 ms local paint, bounded prefix/query cache |
-| `core/src/db/search.rs` | `search_local`: FTS5 query with quoted tokens, prefix match, bm25 ranking — the offline half of the search chain |
+| `core/src/streaming/search.rs` | `MusicSearch`: music suggestions, four-group parallel search (one task per group), continuation pagination for songs/albums/artists/playlists, `SearchHit`/album/artist/playlist mapping, duration parsing |
+| `core/src/streaming/search_service.rs` | `SearchService`: network search with local FTS fallback for songs/albums/artists (playlists empty `local` until M4), network-only continuation pages, 0 ms local paint, bounded prefix/query cache |
+| `core/src/db/search.rs` | `search_local` plus B3.1 `search_local_albums`/`search_local_artists`: FTS5 query with quoted tokens, prefix match, bm25 ranking for songs; albums/artists grouped from matched `tracks` rows — the offline half of the search chain |
 | `core/src/playback/queue.rs` | `Queue`: order, shuffle (seeded, reproducible), repeat off/all/one, next/previous with the 3 s rule |
 | `core/src/playback/decoder.rs` | spools a resolved URL to a temp file via sequential ranged requests and decodes while the rest arrives; a read at the written edge waits instead of reporting end of stream (M1.5) |
 | `core/src/playback/loader.rs` | cancellable stream acquisition on its own thread: spool, refresh, probe, decoder construction, then keeps downloading for the growing spool (DECISION #8) |
@@ -60,14 +62,14 @@ in 20 runs. The next backend item is **#21** (B3 discovery).
 
 Examples: `resolve` (URL only), `play` (live playback + optional seek), `probe`
 (session error chain), `health` (one live health check, JSON + `health` log
-lines).
+lines), `search` (live four-group search and B3.1 group-pagination probe).
 
 ## Verified — measured (numbers, not adjectives)
 
-- Gate (DECISION #17), measured 2026-12-13 at the #19 tree:
+- Gate (DECISION #17), measured 2026-12-13 at the #21 B3.1 tree:
   `cargo clippy --all-targets -- -D warnings` and
   `cargo clippy --all-targets --features test-knob -- -D warnings` both clean,
-  and `INFI_REQUIRE_FFMPEG=1 cargo test` **171/171** (164 lib, 1 loader
+  and `INFI_REQUIRE_FFMPEG=1 cargo test` **180/180** (173 lib, 1 loader
   cancellation, 4 Opus conformance, 1 Opus throughput, 1 Opus mutation), in the
   working tree and in a fresh clone at the reported SHA. Tier 1 is clippy
   plus the changed modules and the path-triggered suites. Dev/test builds use
@@ -106,12 +108,17 @@ lines).
   canary drift and no-drift, absent/present/stale yt-dlp, backoff and daily cap,
   offline skip jitter, cache untouched, panic caught, log lines and WARNs) plus
   one chain test proving `classify_without_cache` writes no row.
-- Search chain (M2): `SearchService` answers from the local FTS index when the
-  network fails (`local: true`), keeps the network error when the library has
-  no match, serves a cached prefix while offline, and never calls the network
-  for an exact cached query. Eight tests; live `search` example prints
-  `local paint: 0`, 6 suggestions, and `20/20/10/20` groups with
-  `local: false`.
+- Search chain (M2/B3.1): `SearchService` answers from the local FTS index when
+  the network fails (`local: true`), keeps the network error when the library
+  has no match, serves a cached prefix while offline, and never calls the
+  network for an exact cached query. Albums/artists now paginate by
+  continuation and fall back to grouped local tracks; playlists fall back to
+  an empty `local` group until M4. Live `search` probe (2026-12-13): for
+  `arijit singh`, albums p1/p2 20/20 and playlists p1/p2 20/20, artists p1 10
+  with no token (terminal for that query); for `love`, all three groups gave
+  p1/p2 20/20. Service/db tests cover network-win, fallback, empty-library
+  error preservation, playlist empty-local, continuation delegation, grouping,
+  limits and hostile input.
 - Progressive spooling (M1.5): the loader hands the stream over once
   `FIRST_AUDIO_BYTES` (128 KiB) is on disk and keeps downloading; live
   `cargo run --example play -- dQw4w9WgXcQ` reports `loaded after 1.33 s` with

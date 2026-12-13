@@ -42,7 +42,8 @@ pub use resolve::{
 pub use resolve::force_opus_for_tests;
 pub use refresher::{ChainRefresher, REFRESH_TIMEOUT};
 pub use search::{
-    AlbumHit, ArtistHit, MusicSearch, PlaylistHit, SearchHit, SearchPage, SearchResults,
+    AlbumHit, AlbumPage, ArtistHit, ArtistPage, GroupPage, MusicSearch, PlaylistHit, PlaylistPage,
+    SearchHit, SearchPage, SearchResults,
 };
 pub use search_service::{SearchBackend, SearchService};
 pub use ytdlp::YtDlpSource;

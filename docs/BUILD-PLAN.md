@@ -67,9 +67,9 @@ region handling, shelf paging, and stale-while-revalidate.
 Exit criteria (from M2/M3):
 
 - Albums, artists and playlists already join songs and music videos in the
-  parallel four-group search (live `20/20/10/20`); B3.1 completes their
-  pagination and a local fallback, so a network failure keeps the same
-  semantics for all four groups.
+  parallel four-group search (live `20/20/10/20`); B3.1 completed their
+  continuation pagination and local fallback, so a network failure keeps the
+  same semantics for all four groups (playlists local-empty until M4).
 - The local FTS fallback, first paint and prefix cache from M2 keep their
   existing semantics (`local` marks a local answer; the network answer wins).
 - `browse("FEmusic_home")`, charts and moods/genres return a shelf model with
@@ -200,13 +200,15 @@ these exit criteria close the debt before M4 starts.
 
 - Suggestion endpoint + parallel search merge. ✅ endpoint
   (`MusicSearch::suggestions`); ✅ four tasks merged into `SearchResults`;
-  songs + music videos deduped; song pagination via continuation token. Live:
-  songs/albums/artists/playlists `20/20/10/20`. All four groups are live; their
-  pagination and a local fallback are **B3.1**.
+  songs + music videos deduped; continuation pagination for songs, albums,
+  artists and playlists (B3.1). Live: songs/albums/artists/playlists
+  `20/20/10/20` on first pages; group second pages verified live in B3.1
+  (`love`: albums/artists/playlists p1/p2 20/20).
 - **Local FTS fallback when offline; prefix cache.** ✅ query
   (`db::search_local`, quoted tokens, prefix on the final token, bm25 ranking);
-  ✅ wired through `SearchService` — `all`/`songs` fall back to the library when
-  the network fails and mark the answer `local`, `local()` is the 0 ms first
+  ✅ wired through `SearchService` — `all`/`songs`/`albums`/`artists` fall back
+  to the library when the network fails and mark the answer `local` (playlists
+  fall back to an empty `local` group until M4), `local()` is the 0 ms first
   paint; ✅ prefix cache with a TTL for suggestions and results
   (`cached_suggestions`/`cached_results` name the prefix they answered from).
 - The search UI items — 80 ms debounce, request cancellation and play

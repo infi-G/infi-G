@@ -812,6 +812,44 @@ implemented.
 
 ---
 
+## #21 B3.1 — Search-group pagination and local fallback
+
+Ruling (2026-12-11, Two-Way Door): option 1, phase B3.1 first — albums,
+artists and playlists in `SearchService` get continuation-based pagination and
+a local fallback with the same semantics as songs; local albums/artists derive
+from the existing FTS index and `tracks` columns, local playlists are empty
+with `local: true` until M4, and no schema change is made in this phase.
+
+Implementation: `MusicSearch` gained filter-specific first/continuation page
+methods for albums/artists/playlists (`GroupPage<T>` with `AlbumPage`,
+`ArtistPage`, `PlaylistPage` aliases), using the vendored
+`search_music`/`search_music_continuation` with the matching
+`MusicSearchFilter`. `SearchBackend` gained the same six operations.
+`SearchService` first pages prefer the network; on failure albums/artists fall
+back to new `db::search_local_albums` / `search_local_artists` derivations
+(grouped matched tracks, synthetic `local:album:<title>` /
+`local:artist:<name>` browse ids because `tracks` stores no YouTube browse
+ids), playlists fall back to an empty `local` page, and an empty local
+albums/artists library preserves the network error. `SearchService::all`
+fallback now includes local albums/artists too. Continuation pages are
+network-only. No new dependency, error class, schema change, or resolve-chain
+change.
+
+Live probe (2026-12-13, `cargo run --example search`): `arijit singh` —
+albums p1/p2 20/20, playlists p1/p2 20/20, artists p1 10 with no token
+(terminal for that query); `love` — all three groups p1/p2 20/20, including
+artists, so artist continuation works when more results exist.
+
+Tests: 9 added (3 db derivation tests; 6 service tests for network-win,
+continuation delegation, albums/artists fallback, empty-library error
+preservation, playlist empty-local, and full-search local groups). Total
+**180** (173 lib). `consult/ARCHITECTURE.md` (module map, §7, §11 debt 21,
+§12), `consult/STATE.md`, `docs/API_DECISIONS.md`, `docs/BUILD-PLAN.md` and
+`docs/HANDOFF.md` are updated. Commit: the `#21:` B3.1 commit on `main`.
+Status: implemented, phase report to follow; B3.2 not started.
+
+---
+
 ## #25 — The yt-dlp deadline-kill test flakes (consultation)
 
 Filed 2026-12-13 from the #19 gate. The test asserts the fake sidecar never

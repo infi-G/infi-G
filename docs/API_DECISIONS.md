@@ -152,6 +152,41 @@ Matching the tool's message text is fragile in the same way as the
 `innertube-rs` message match: it is recorded as debt 18, with debt 19 for the
 absent updater (both in `consult/ARCHITECTURE.md` §11).
 
+## Search group pagination and local fallback (DECISION #21, B3.1, 2026-12-13)
+
+`MusicSearch` now exposes first pages and continuation pages for albums,
+artists and playlists through the same filter-specific `innertube-rs` search
+calls songs use (`search_music` / `search_music_continuation` with the matching
+`MusicSearchFilter`). `SearchService` mirrors songs for first pages: the
+network answer wins; on failure it derives albums/artists from the local FTS
+index and `tracks` columns, marks the page `local`, and preserves the network
+error when the library has no matching album/artist. Continuation pages are
+network-only because the library answers one ranked page, not a continuation
+chain.
+
+Local derivations, with no schema change:
+
+- **Albums:** matching tracks grouped by album title (case-insensitive);
+  artist is the first artist alphabetically, year is the earliest
+  `release_year`, track count is the matched-row count, and artwork prefers
+  the largest available stored image by the existing column order.
+- **Artists:** matching tracks grouped by artist name (case-insensitive);
+  subscribers are unknown locally.
+- **Playlists:** empty page with `local: true` until the library/playlists
+  exist in M4.
+
+`tracks` has no YouTube album/artist browse-id columns, so local hits use
+synthetic namespaced ids (`local:album:<title>`,
+`local:artist:<name>`). They identify the local group for display/search
+results; they are not openable YouTube browse pages. Recorded as architecture
+debt 21 with repayment at M4.
+
+Live probe (2026-12-13, `cargo run --example search`): `arijit singh` gave
+albums 20 hits with page 2 (20), artists 10 hits with no continuation token
+(a terminal page for that query), and playlists 20 with page 2 (20). A broader
+`love` probe gave 20 hits and a second page of 20 for all three groups,
+including artists, proving artist continuation works when more results exist.
+
 ## Streaming health check tracks (DECISION #19, 2026-12-13)
 
 `streaming::health` asks every production source for one fixed track once a day

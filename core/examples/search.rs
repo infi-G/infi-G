@@ -5,8 +5,9 @@
 //! ```
 //!
 //! Needs network. Prints the local first paint, the suggestion count, the
-//! first ten hits with their namespaced ids, the reported durations, and
-//! whether a continuation token came back.
+//! first ten hits with their namespaced ids, the reported durations, whether a
+//! continuation token came back, and the first/second page counts for the
+//! albums, artists and playlists groups.
 
 use infi_g_core::db::Database;
 use infi_g_core::streaming::{InnertubeSource, SearchService};
@@ -112,6 +113,77 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 .unwrap_or_else(|| "?".to_owned()),
             playlist.browse_id
         );
+    }
+
+    // Group pagination probe (DECISION #21, B3.1): each group is reported
+    // independently so one unpageable group does not hide the others.
+    match search.albums(&query).await {
+        Ok(page) => {
+            println!(
+                "albums p1:   {} hits (continuation: {}, local: {})",
+                page.hits.len(),
+                page.continuation.is_some(),
+                page.local
+            );
+            if let Some(token) = page.continuation.as_deref() {
+                match search.more_albums(&query, token).await {
+                    Ok(next) => println!(
+                        "albums p2:   {} hits (continuation: {}, local: {})",
+                        next.hits.len(),
+                        next.continuation.is_some(),
+                        next.local
+                    ),
+                    Err(error) => println!("albums p2:   error {error}"),
+                }
+            }
+        }
+        Err(error) => println!("albums p1:   error {error}"),
+    }
+
+    match search.artists(&query).await {
+        Ok(page) => {
+            println!(
+                "artists p1:  {} hits (continuation: {}, local: {})",
+                page.hits.len(),
+                page.continuation.is_some(),
+                page.local
+            );
+            if let Some(token) = page.continuation.as_deref() {
+                match search.more_artists(&query, token).await {
+                    Ok(next) => println!(
+                        "artists p2:  {} hits (continuation: {}, local: {})",
+                        next.hits.len(),
+                        next.continuation.is_some(),
+                        next.local
+                    ),
+                    Err(error) => println!("artists p2:  error {error}"),
+                }
+            }
+        }
+        Err(error) => println!("artists p1:  error {error}"),
+    }
+
+    match search.playlists(&query).await {
+        Ok(page) => {
+            println!(
+                "playlists p1: {} hits (continuation: {}, local: {})",
+                page.hits.len(),
+                page.continuation.is_some(),
+                page.local
+            );
+            if let Some(token) = page.continuation.as_deref() {
+                match search.more_playlists(&query, token).await {
+                    Ok(next) => println!(
+                        "playlists p2: {} hits (continuation: {}, local: {})",
+                        next.hits.len(),
+                        next.continuation.is_some(),
+                        next.local
+                    ),
+                    Err(error) => println!("playlists p2: error {error}"),
+                }
+            }
+        }
+        Err(error) => println!("playlists p1: error {error}"),
     }
 
     Ok(())

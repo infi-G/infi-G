@@ -89,8 +89,8 @@ cannot run ahead of audible audio.
 | `streaming::cache` | `stream_cache` rows | 4 h trust, 6 h ceiling; expired or unknown client = miss |
 | `streaming::resolve` | `StreamSource`, `ResolveChain`, `refresh` | transient advances, permanent stops; an exhausted chain is transient unless every client lacked AAC and Opus (DECISION #7, #16); a failed resolve is never cached |
 | `streaming::innertube` | two InnerTube clients on one session | client identity is per **request**, never by mutating the session (E-006) |
-| `streaming::search` | music suggestions, four-group parallel search (songs, albums, artists, playlists), song pagination | hits carry the namespaced id, so a result is immediately queueable and resolvable; a missing secondary group degrades to empty instead of failing the screen |
-| `streaming::search_service` | network search + local FTS fallback + bounded prefix/query cache | the network answer wins; the library answers only after a failure, and an empty library keeps the network error instead of an empty screen |
+| `streaming::search` | music suggestions, four-group parallel search (songs, albums, artists, playlists), continuation pagination for every group | hits carry the namespaced id, so a result is immediately queueable and resolvable; a missing secondary group degrades to empty instead of failing the screen |
+| `streaming::search_service` | network search + local FTS fallback + bounded prefix/query cache | the network answer wins; the library answers only after a failure, and an empty library keeps the network error instead of an empty screen; local albums/artists are derived from matched tracks, playlists fall back to an empty `local` group until M4, and continuation pages are network-only (DECISION #21, B3.1) |
 | `playback::queue` | order, shuffle, repeat, next/previous | pure state: no I/O, no player, reproducible from a seed |
 | `playback::refresh` | `StreamRefresher`: fresh URL for a refused stream | trait only; playback imports nothing from `streaming` |
 | `streaming::refresher` | `ChainRefresher`: sync contract over the async chain | calls `ResolveChain::refresh`, never `resolve`; 20 s deadline |
@@ -224,7 +224,7 @@ This section is the reason this document exists. **Weakening any row requires a
 | Chain | Order | State |
 | --- | --- | --- |
 | Stream resolve | cache → `WEB_REMIX` → `ANDROID_VR` → `yt-dlp` | **all four implemented** (DECISION #15, 2026-12-11): the yt-dlp sidecar is optional and user-installed; when it is absent the chain is exactly `cache → WEB_REMIX → ANDROID_VR` |
-| Search (M2) | network answer → local FTS only after a failure | implemented: the network answer always wins; the local library answers only once the network search has failed, and an empty library keeps the network error instead of an empty screen (`SearchResults::local` / `SearchPage::local` mark a local answer) |
+| Search (M2/B3.1) | network answer → local FTS only after a failure | implemented for songs, albums and artists; playlists fall back to an empty `local` group until the library exists in M4. The network answer always wins; an empty local albums/artists/songs library keeps the network error (`local` flags mark a local answer). Continuation pages have no local fallback (DECISION #21, B3.1) |
 | Format (per stream) | AAC/MP4 → Opus/WebM | **implemented** (DECISION #16, 2026-12-11): every client is asked for AAC first; only when no client has AAC are the same clients asked for Opus/WebM, in client order. AAC from any client beats Opus from any client; one stream is returned |
 | Expired URL mid-playback | `ResolveChain::refresh` (invalidate + resolve) | **implemented and wired** (DECISION #6): a 403/410 in the spool refreshes and resumes at the next unwritten byte |
 | Decoder | symphonia → Opus wrapper → FFmpeg | symphonia for AAC/FLAC/MP3 and the demuxers; **Opus in WebM decoded by the pure-Rust `rusty-opus`** (DECISION #4, swapped in by #12, 2026-12-08); FFmpeg still not linked |
@@ -327,6 +327,7 @@ Degradation rules already honoured:
 | 18 | yt-dlp and InnerTube failure classification matches message text; the health check classifies the same way and its canary is the drift detector | the first `classification drift` warning, or a misclassified live failure | #15, #19 |
 | 19 | No app-managed yt-dlp updater: the tool is never bundled, downloaded or updated, so a stale copy is the user's responsibility (a discovery warning fires after 60 days) | a separate consultation when the owner wants one | #15 |
 | 20 | The health scheduler is not started by any runtime yet: `spawn_scheduler` exists and is tested, but nothing calls it, so the daily lines appear only from the `health` example | M7, when an application runtime exists | #19 |
+| 21 | Local album/artist fallback uses synthetic browse ids (`local:album:<title>`, `local:artist:<name>`) because `tracks` stores no YouTube album/artist browse ids; those hits are display results, not openable YouTube pages | M4, when the library schema stores real browse ids | #21 B3.1 |
 | 7 | Android untestable (no SDK on the build machine) | M8 | E-002 |
 
 Risk: the whole streaming path depends on `innertube-rs` internals and one
@@ -344,7 +345,7 @@ so a bump is a deliberate version change rather than a re-applied hand fix
 
 ```bash
 cargo check --all-targets
-cargo test                      # 171 tests; the 15 device-opening tests run locally only
+cargo test                      # 180 tests; the 15 device-opening tests run locally only
 INFI_REQUIRE_FFMPEG=1 cargo test -p infi-g-core --test opus_conformance
                                 # the Opus gate: a missing ffmpeg CLI fails here
 cargo test --release --test opus_conformance   # same gate with overflow checks
@@ -360,7 +361,7 @@ CI (`.github/workflows/ci.yml`, DECISION #20) runs the same gates on
 `windows-latest` for every push to `main` and every pull request: both clippy
 runs and `cargo test` with the 15 device-opening tests named in
 `.github/ci-skip-device-tests.txt` skipped, and the executed count printed and
-checked (156 of 171 at the time of writing). **Known gap:** the runner has no
+checked (165 of 180 at the time of writing). **Known gap:** the runner has no
 audio device, so those 15 tests, and any test added to the list's "local-only
 timing" section, are covered by local Tier 2 only.
 

@@ -19,7 +19,7 @@ use crate::error::{AppError, ErrorSource};
 
 pub mod search;
 
-pub use search::{search_local, to_match_query};
+pub use search::{search_local, search_local_albums, search_local_artists, to_match_query};
 
 /// Number of read connections when the device cannot be probed.
 const DEFAULT_READERS: u32 = 4;

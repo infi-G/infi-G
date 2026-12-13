@@ -80,6 +80,26 @@ pub struct PlaylistHit {
     pub owned: bool,
 }
 
+/// One page of one non-song group.
+///
+/// Albums, artists and playlists share this shape so pagination and the local
+/// fallback have exactly the semantics songs already have: `local` marks an
+/// answer from the library, and `continuation` is the token for the next page.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct GroupPage<T> {
+    pub hits: Vec<T>,
+    /// Token for the matching `more_*` method; `None` means the last page.
+    pub continuation: Option<String>,
+    /// True when the page came from the local library because the network
+    /// search failed ([`crate::streaming::SearchService`]).
+    #[serde(default)]
+    pub local: bool,
+}
+
+pub type AlbumPage = GroupPage<AlbumHit>;
+pub type ArtistPage = GroupPage<ArtistHit>;
+pub type PlaylistPage = GroupPage<PlaylistHit>;
+
 /// Every group the search screen shows at once.
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct SearchResults {
@@ -207,6 +227,120 @@ impl MusicSearch {
             .map_err(|error| classify_search(&query, error))?;
 
         Ok(page_of(result.songs, result.videos, result.continuation_token))
+    }
+
+    /// First page of albums, with a continuation token for the next one.
+    pub async fn albums(&self, query: &str) -> Result<AlbumPage, AppError> {
+        self.group(query, MusicSearchFilter::Albums, None)
+            .await
+            .map(album_page)
+    }
+
+    /// Next page of albums, using the token from [`Self::albums`].
+    pub async fn more_albums(
+        &self,
+        query: &str,
+        continuation: &str,
+    ) -> Result<AlbumPage, AppError> {
+        self.group(query, MusicSearchFilter::Albums, Some(continuation))
+            .await
+            .map(album_page)
+    }
+
+    /// First page of artists, with a continuation token for the next one.
+    pub async fn artists(&self, query: &str) -> Result<ArtistPage, AppError> {
+        self.group(query, MusicSearchFilter::Artists, None)
+            .await
+            .map(artist_page)
+    }
+
+    /// Next page of artists, using the token from [`Self::artists`].
+    pub async fn more_artists(
+        &self,
+        query: &str,
+        continuation: &str,
+    ) -> Result<ArtistPage, AppError> {
+        self.group(query, MusicSearchFilter::Artists, Some(continuation))
+            .await
+            .map(artist_page)
+    }
+
+    /// First page of playlists, with a continuation token for the next one.
+    pub async fn playlists(&self, query: &str) -> Result<PlaylistPage, AppError> {
+        self.group(query, MusicSearchFilter::Playlists, None)
+            .await
+            .map(playlist_page)
+    }
+
+    /// Next page of playlists, using the token from [`Self::playlists`].
+    pub async fn more_playlists(
+        &self,
+        query: &str,
+        continuation: &str,
+    ) -> Result<PlaylistPage, AppError> {
+        self.group(query, MusicSearchFilter::Playlists, Some(continuation))
+            .await
+            .map(playlist_page)
+    }
+
+    /// One group page, first or continuation, through the matching filter.
+    ///
+    /// The filter matters on the continuation request too: YouTube returns a
+    /// shelf shaped for the filter it was asked for, and the parser files each
+    /// renderer under the field that filter names.
+    async fn group(
+        &self,
+        query: &str,
+        filter: MusicSearchFilter,
+        continuation: Option<&str>,
+    ) -> Result<MusicSearchResults, AppError> {
+        let Some(query) = normalise_query(query) else {
+            return Ok(MusicSearchResults::default());
+        };
+        if continuation.is_some_and(str::is_empty) {
+            return Ok(MusicSearchResults::default());
+        }
+
+        let result = match continuation {
+            Some(token) => {
+                self.session
+                    .search_music_continuation(&query, Some(filter), token)
+                    .await
+            }
+            None => self.session.search_music(&query, Some(filter)).await,
+        };
+
+        result.map_err(|error| classify_search(&query, error))
+    }
+}
+
+fn album_page(result: MusicSearchResults) -> AlbumPage {
+    GroupPage {
+        hits: result.albums.into_iter().map(to_album).collect(),
+        continuation: result
+            .continuation_token
+            .filter(|token| !token.is_empty()),
+        local: false,
+    }
+}
+
+fn artist_page(result: MusicSearchResults) -> ArtistPage {
+    GroupPage {
+        hits: result.artists.into_iter().map(to_artist).collect(),
+        continuation: result
+            .continuation_token
+            .filter(|token| !token.is_empty()),
+        local: false,
+    }
+}
+
+fn playlist_page(result: MusicSearchResults) -> PlaylistPage {
+    GroupPage {
+        hits: result.playlists.into_iter().map(to_playlist).collect(),
+        continuation: result
+            .continuation_token
+            .filter(|token| !token.is_empty()),
+        local: false,
     }
 }
 
