@@ -118,6 +118,21 @@ own `CARGO_TARGET_DIR` (never the working tree's) and the same commands. Cite
 the SHA and the wall times in the report. A report measured only on a working
 tree does not count: the committed tree is what merges.
 
+**Disposable artifacts are deleted after use (owner rule, 2026-12-13).**
+Anything created only to produce evidence — fresh-clone directories and their
+`target/` trees (e.g. `Documents\opus-eval\tier2-*`), timing/eval clones,
+probe outputs, smoke-test databases, raw dumps (`.f32`, `.opus` captures),
+and ad-hoc logs — is junk once its numbers are reported. Delete it in the
+same session, after the report is posted; keep at most the clone a gate is
+actively running in. Before deleting a directory outside the repo, confirm
+nothing in the repo references it (`grep -R <name>` over the tree excluding
+`.git`/`target`) and that its contents are regenerable (clones re-clone from
+GitHub, targets rebuild, measurements are already recorded in the report and
+docs). Historical record-keeping never requires keeping build outputs. The
+`opus-eval` folder (45 GB of Tier 2 clones, timing targets and #12-era eval
+dumps) was deleted under this rule on 2026-12-13 after exactly that check:
+its only repo mentions were historical lines in `docs/ERRORS.md`.
+
 **CI (DECISION #20).** Every push to `main` and every pull request runs
 `.github/workflows/ci.yml` on `windows-latest`: clippy (default and `test-knob`)
 and `cargo test` with the device-opening tests in
