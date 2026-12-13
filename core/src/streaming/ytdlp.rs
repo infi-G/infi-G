@@ -819,10 +819,12 @@ mod tests {
 
     #[test]
     fn oversized_stdout_is_transient() {
-        let fake = Fake::new(
-            "big",
-            "powershell.exe -NoProfile -Command \"[Console]::Out.Write('x' * 1100000)\"",
-        );
+        // Batch-native generator (no PowerShell startup to flake against
+        // the deadline): `type` dumps exactly cap+1 bytes, so the reader
+        // sees the truncation and the fake exits immediately after.
+        let fake = Fake::new("big", "type \"%~dp0big.txt\"");
+        fs::write(fake.dir.join("big.txt"), vec![b'x'; MAX_STDOUT + 1])
+            .expect("write oversized fixture");
         let error = resolve(&fake, "dQw4w9WgXcQ").expect_err("too big");
         assert!(error.is_transient(), "{error:?}");
         assert!(error.to_string().contains("more than"), "{error}");
@@ -879,15 +881,15 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn a_deadline_kills_the_fake_and_leaves_no_completion_marker() {
-        // The fake spawns a grandchild (`ping`), writes its pid to a file,
-        // then sleeps. The 10 s fake deadline leaves the PowerShell fake
-        // time to start and record the pid even on a loaded host; total
-        // survivor polling below is bounded at 10 s (DECISION #25).
+        // The fake is batch-native (no PowerShell startup): `start /b`
+        // spawns the grandchild ping, a `tasklist` parse records its pid,
+        // then a foreground ping blocks until the deadline kills the tree.
+        // Capturing the pid must not depend on a slow shell starting.
         let fake = Fake::new(
             "timeout",
-            "powershell.exe -NoProfile -Command \"$p = Start-Process ping -ArgumentList '-n','61','127.0.0.1' -PassThru -WindowStyle Hidden; Set-Content -LiteralPath '%~dp0grandchild.pid' -Value $p.Id; Start-Sleep -Seconds 60\"\r\necho done > \"%~dp0done.txt\"",
+            "start \"ping\" /b ping -n 61 127.0.0.1 >nul 2>&1\r\nfor /f \"tokens=2\" %%a in ('tasklist /FI \"IMAGENAME eq ping.exe\" /NH') do echo %%a > \"%~dp0grandchild.pid\"\r\nping -n 61 127.0.0.1 >nul 2>&1\r\necho done > \"%~dp0done.txt\"",
         )
-        .with_deadline(Duration::from_secs(10));
+        .with_deadline(Duration::from_secs(3));
 
         let started = std::time::Instant::now();
         let error = resolve(&fake, "dQw4w9WgXcQ").expect_err("timeout");
@@ -897,7 +899,7 @@ mod tests {
         // small scheduling allowance). The direct child kill runs after the
         // helper regardless, and `resolve` only returns once it has run.
         assert!(
-            elapsed < Duration::from_secs(10) + KILL_TREE_LIMIT + Duration::from_secs(2),
+            elapsed < Duration::from_secs(3) + KILL_TREE_LIMIT + Duration::from_secs(2),
             "the deadline plus helper bound must bound the call (took {elapsed:?})"
         );
 
