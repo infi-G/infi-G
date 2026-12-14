@@ -414,3 +414,27 @@ Live samples (2026-12-14, one-off probes, not committed):
   metadata hits only (first hit ISRC `GBARL9300135`, `duration: 214.72`);
   lyrics require the follow-up `/s/{isrc}.lrc` request (see verdict above).
 
+## Metadata providers research (DECISION #29, B4.3, recorded before any adapter)
+
+Probed live 2026-12-14. Only keyless providers are built. Stage 1 asks
+Deezer, iTunes and MusicBrainz at the same time (one request per provider
+per track, 4 s each, 6 s stage deadline); stage 2 asks the Cover Art
+Archive only when a MusicBrainz release id exists (3 s). Per-provider
+request limiter: MusicBrainz ≥1.1 s between requests, iTunes ≥3 s,
+Deezer ≥0.1 s. A descriptive User-Agent naming the project and its
+repository is sent everywhere (MusicBrainz requires it). Privacy: each
+lookup sends the track title, artist and duration to these services;
+the settings model (B6) must offer a switch for online metadata/lyrics.
+
+| Provider | Endpoint / method | Response fields used | Rate limit / terms | Live sample (2026-12-14) |
+| --- | --- | --- | --- | --- |
+| Deezer | `GET /search/track?q=artist:"…" track:"…"&limit=5` | `title, artist.name, album.title, album.cover_medium/cover_big/cover_xl, duration (s), isrc, explicit_lyrics, track_position, release_date` when present | no key; documented quota ≈50 requests/5 s per IP (hence the 0.1 s limiter) | **search currently returns `total > 0` with `data: []`** for every query tried (plain, fielded, browser UA): the anonymous search rows appear withheld upstream, while `GET /track/{id}` still answers fully (isrc, release_date, covers). The adapter parses search responses and simply contributes no candidates today; recorded, not silently dropped |
+| iTunes | `GET /search?term=…&media=music&entity=song&limit=5` | `trackName, artistName, collectionName, trackTimeMillis, releaseDate, primaryGenreName, trackNumber, trackExplicitness, artworkUrl100` | no key; no published numeric limit (observed IP throttling around 20/min unauthenticated) — the 3 s limiter is our own conservative spacing | "Never Gonna Give You Up": duration 213573 ms, genre Pop, track 1, notExplicit, 100px artwork URL — all fields as expected |
+| MusicBrainz | `GET /ws/2/recording?query=recording:"…" AND artist:"…"&fmt=json&limit=5` | `id` (recording MBID), `title`, `artist-credit[{name, artist.id}]`, `length` (ms), `releases[0]{id,title,date}`, `isrcs`/`genres` when present | no key; identifying User-Agent required; at most 1 request/second (hence 1.1 s) | search hits carry recording id, artist id and a release id, but lengths were excerpt-like (91 s/176 s) and `isrcs`/`genres` came back empty in search (a lookup with `inc=isrcs+genres` also returned empty isrcs for that recording) — MB ids are the reliable contribution, matching the decision that MusicBrainz is their only source |
+| Cover Art Archive | `GET https://coverartarchive.org/release/{mbid}` | `images[{image, thumbnails{small,large}, types, front}]` | no key; same operator etiquette as MusicBrainz (one request per lookup) | release `281ee905-…` returned Front (250/500 thumbs + full image) and Back entries with per-size thumbnail URLs — exactly the size classes the merge keeps |
+
+**Built:** all four, with the Deezer caveat above. No image bytes are
+downloaded or cached in this issue; artwork is URLs only, one per size
+class (250/500/1200) when offered, with the quality policy's 250 px
+fallback applying to the URL choice.
+
