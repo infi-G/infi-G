@@ -462,3 +462,38 @@ capabilities and last-sync only (the `auth_json_encrypted` column holds
 to the settings phase (B6); adding a crate for it here would need its
 own consultation.
 
+## Downloads and scrobbling research (B6, #31, recorded before adapters)
+
+**Download pipeline (B6.1).** The FFmpeg CLI already installed on the
+machine (WinGet `ffmpeg-N-…-gpl`, also used by the Opus conformance
+tests) is invoked as a process, never linked: transcode to AAC/M4A
+(native `aac` encoder) or MP3 (`libmp3lame` in the GPL build) with
+`-metadata title/artist/album`, then verify the result decodes
+(`ffprobe` duration within tolerance of the track, else a null-decode
+fallback) before the job is marked done. Discovery mirrors yt-dlp:
+`INFI_G_FFMPEG` env, then `ffmpeg` on PATH; `INFI_G_FFPROBE` likewise.
+No new crate and no linked FFmpeg (LGPL/GPL build rules unchanged).
+
+**ListenBrainz (B6.2, primary).** `POST /1/submit-listens` with
+`Authorization: Token <user token>` and JSON
+`{"listen_type":"single","payload":[{"listened_at":<unix>,
+"track_metadata":{"track_name":…,"artist_name":…,"release_name":…,
+"additional_info":{"duration_ms":…,"listening_from":"infi-G"}}}]}`.
+The token is the user's own from their ListenBrainz profile — no app
+registration or OAuth flow is needed to submit. Live probing from
+this machine was bot-checked (browser-verification interstitial), so
+the payload shape is pinned by scripted-server tests; the token is
+passed per call, never stored or logged (B5 credential policy).
+
+**Last.fm (B6.2, secondary) — deferred, recorded.** Submitting needs
+a registered API key/secret pair and a session key per user; no such
+app credentials exist for infi-G and none can be invented. The B5
+`scrobble_events` outbox is provider-neutral, so Last.fm delivery can
+be added behind the same drain later without schema change.
+
+**Settings/log export/crash model (B6.3).** Typed keys over the
+existing `settings` table (unknown keys preserved); log export is a
+minimal stored-ZIP writer written in-tree (no zip crate); the
+crash-report dialog is a plain-data model + JSON file only (no UI
+before B7, per the work order).
+
