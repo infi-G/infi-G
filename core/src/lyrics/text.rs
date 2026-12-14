@@ -133,6 +133,31 @@ pub fn plain_text(lines: &[crate::lyrics::model::LyricsLine]) -> String {
     lines.iter().map(|line| line.text.as_str()).collect::<Vec<_>>().join("\n")
 }
 
+/// Mojibake digraphs left by UTF-8 decoded as Latin-1
+/// (é→Ã©, '→â€™, ©→Â© …). Two or more means the text was mangled.
+const MOJIBAKE_MARKERS: [&str; 7] = ["Ã©", "Ã¨", "Ã§", "â€™", "â€œ", "Â©", "Ã±"];
+
+/// True when lyric text looks encoding-broken: replacement chars,
+/// repeated mojibake digraphs, or stray control characters.
+/// Legitimate accented/non-Latin text does not trigger this.
+pub fn has_broken_lyric_text(text: &str) -> bool {
+    if text.contains('\u{fffd}') {
+        return true;
+    }
+    let mojibake_hits: usize = MOJIBAKE_MARKERS
+        .iter()
+        .map(|marker| text.matches(marker).count())
+        .sum();
+    if mojibake_hits >= 2 {
+        return true;
+    }
+    let controls = text
+        .chars()
+        .filter(|ch| ch.is_control() && !matches!(ch, '\n' | '\r' | '\t'))
+        .count();
+    controls >= 3
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -163,6 +188,18 @@ mod tests {
         assert_eq!(best_name_similarity("Justice, Connan Mockasin", &credited), 1.0);
         assert_eq!(best_name_similarity("Justice", &credited[1..]), 0.0);
         assert!(best_name_similarity("Rick Astley, Rick Astley", &["Rick Astley".to_owned()]) > 0.9);
+    }
+
+    #[test]
+    fn broken_text_detection_catches_mojibake_not_legit_accents() {
+        assert!(has_broken_lyric_text("cafÃ© fermÃ©"));
+        assert!(has_broken_lyric_text("bad \u{fffd} encoding"));
+        assert!(has_broken_lyric_text("a\u{1}b\u{2}c\u{3}d"));
+        assert!(!has_broken_lyric_text("Café fermé — São Paulo"));
+        assert!(!has_broken_lyric_text("歌曲歌词第一行"));
+        assert!(!has_broken_lyric_text("plain english lines\nsecond line"));
+        // A single digraph mention inside otherwise fine text is not enough.
+        assert!(!has_broken_lyric_text("one Ã© mention only"));
     }
 
     #[test]

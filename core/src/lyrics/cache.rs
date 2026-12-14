@@ -168,7 +168,16 @@ pub async fn lyrics_cache_get(
             .and_then(|text| serde_json::from_str::<Lyrics>(text).ok())
     };
 
-    let (winner, runner_up) = match serde_json::from_str::<Lyrics>(&winner_json) {
+    // Encoding-broken winner text counts as unreadable (runner stands in).
+    let winner_parsed = serde_json::from_str::<Lyrics>(&winner_json)
+        .ok()
+        .filter(|lyrics| {
+            !crate::lyrics::text::has_broken_lyric_text(
+                &crate::lyrics::text::plain_text(&lyrics.lines),
+            )
+        })
+        .ok_or_else(|| "winner payload unreadable or broken text".to_owned());
+    let (winner, runner_up) = match winner_parsed {
         Ok(winner) => {
             let runner = parse_runner(&runner_up_json).filter(|runner| runner != &winner);
             (winner, runner)

@@ -1165,3 +1165,25 @@ in-tree). Docs updated: `consult/ARCHITECTURE.md` (module map, §7,
 `docs/FACADE-INVENTORY.md`, `docs/HANDOFF.md`. Status: implemented,
 report to follow.
 
+---
+
+## #31 follow-up — pure additions from the Riff study (2026-12-14)
+
+Owner-directed run order converged with Agent 3 after the
+`docs/riff borrow list.md` study. Landed here:
+
+- Downloads: FLAC/Opus/OGG formats added to the ladder (Ogg at
+  192k — vorbis encoders reject 256k mono; Opus/Ogg ship without
+  embedded cover because the Ogg muxer rejects mjpeg pictures);
+  cover-art embed pass for MP3 (ID3v2.3) / M4A / FLAC (`attached_pic`)
+  from the track's artwork URL, best-effort.
+- Lyrics: encoding-broken text detection (`has_broken_lyric_text`)
+  enforced as gate G4 and as a cache-winner filter (runner-up stands
+  in); user-supplied `<artist> - <title>.lrc` override directory
+  (`INFI_G_CUSTOM_LYRICS_DIR` / `with_custom_lyrics_dir`) wins over
+  cache and fan-out.
+- Last.fm secret-location decision and SoundCloud/IOS-client
+  additions follow in the next commits (see #31 report addenda).
+
+Status: implemented with the #31 follow-up commits.
+

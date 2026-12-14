@@ -101,6 +101,7 @@ pub enum RejectReason {
     G3Artist,
     G4TooFewLines,
     G4Placeholder,
+    G4BrokenText,
     G5Timestamps,
 }
 
@@ -113,6 +114,7 @@ impl RejectReason {
             RejectReason::G3Artist => "G3 artist",
             RejectReason::G4TooFewLines => "G4 too few lines",
             RejectReason::G4Placeholder => "G4 placeholder",
+            RejectReason::G4BrokenText => "G4 broken text",
             RejectReason::G5Timestamps => "G5 timestamps",
         }
     }
@@ -175,6 +177,9 @@ pub fn check_gates(query: &LyricsQuery, candidate: &LyricsCandidate) -> Result<(
         let text = normalize_name(&candidate.plain_text());
         if PLACEHOLDERS.iter().any(|placeholder| text.contains(placeholder)) {
             return Err(RejectReason::G4Placeholder);
+        }
+        if crate::lyrics::text::has_broken_lyric_text(&candidate.plain_text()) {
+            return Err(RejectReason::G4BrokenText);
         }
     }
 

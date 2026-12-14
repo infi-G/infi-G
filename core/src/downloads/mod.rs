@@ -70,6 +70,9 @@ pub struct DownloadJob {
 pub enum DownloadFormat {
     M4a,
     Mp3,
+    Flac,
+    Opus,
+    Ogg,
 }
 
 impl DownloadFormat {
@@ -77,27 +80,47 @@ impl DownloadFormat {
         match self {
             DownloadFormat::M4a => "m4a",
             DownloadFormat::Mp3 => "mp3",
+            DownloadFormat::Flac => "flac",
+            DownloadFormat::Opus => "opus",
+            DownloadFormat::Ogg => "ogg",
         }
     }
 
     pub fn from_str_name(name: &str) -> Self {
-        if name.eq_ignore_ascii_case("mp3") {
-            DownloadFormat::Mp3
-        } else {
-            DownloadFormat::M4a
+        match name.to_ascii_lowercase().as_str() {
+            "mp3" => DownloadFormat::Mp3,
+            "flac" => DownloadFormat::Flac,
+            "opus" => DownloadFormat::Opus,
+            "ogg" | "oga" => DownloadFormat::Ogg,
+            _ => DownloadFormat::M4a,
         }
     }
 
-    /// FFmpeg audio codec arguments (256 kbit/s target).
-    fn codec_args(self) -> [&'static str; 4] {
+    /// FFmpeg audio codec arguments (256 kbit/s target where lossy).
+    fn codec_args(self) -> Vec<&'static str> {
         match self {
-            DownloadFormat::M4a => ["-c:a", "aac", "-b:a", "256k"],
-            DownloadFormat::Mp3 => ["-c:a", "libmp3lame", "-b:a", "256k"],
+            DownloadFormat::M4a => vec!["-c:a", "aac", "-b:a", "256k"],
+            DownloadFormat::Mp3 => vec!["-c:a", "libmp3lame", "-b:a", "256k"],
+            DownloadFormat::Flac => vec!["-c:a", "flac"],
+            DownloadFormat::Opus => vec!["-c:a", "libopus", "-b:a", "256k"],
+            // libvorbis at 192k (256k mono exceeds vorbis encoder limits).
+            DownloadFormat::Ogg => vec!["-c:a", "libvorbis", "-b:a", "192k"],
         }
     }
 
-    pub fn bitrate_kbps(self) -> i64 {
-        256
+    pub fn bitrate_kbps(self) -> Option<i64> {
+        match self {
+            DownloadFormat::Flac => None,
+            DownloadFormat::Ogg => Some(192),
+            _ => Some(256),
+        }
+    }
+
+    /// Whether this container can carry an attached cover picture
+    /// (the Ogg muxer rejects mjpeg picture streams, so Opus/Ogg
+    /// downloads ship without embedded art).
+    pub fn can_carry_cover(self) -> bool {
+        matches!(self, DownloadFormat::Mp3 | DownloadFormat::M4a | DownloadFormat::Flac)
     }
 }
 
@@ -244,7 +267,7 @@ impl DownloadService {
             file_path: dest.to_string_lossy().into_owned(),
             file_size: 0,
             format: format.as_str().to_owned(),
-            bitrate: Some(format.bitrate_kbps()),
+            bitrate: format.bitrate_kbps(),
             status: DownloadStatus::Queued,
             error_message: None,
             downloaded_at: 0,
@@ -346,6 +369,17 @@ impl DownloadService {
         dest: &Path,
     ) -> Result<u64, String> {
         let track = &request.track;
+        // Best-effort cover download (failure just ships without art).
+        let cover_path = match &track.artwork_250 {
+            Some(url) if request.format.can_carry_cover() => {
+                let cover = transcoded.with_extension("cover.jpg");
+                match self.download_url(url, &cover).await {
+                    Ok(()) => Some(cover),
+                    Err(_) => None,
+                }
+            }
+            _ => None,
+        };
         let mut command = Command::new(&self.ffmpeg);
         command
             .arg("-y")
@@ -353,8 +387,25 @@ impl DownloadService {
             .arg("-loglevel")
             .arg("error")
             .arg("-i")
-            .arg(staged)
-            .arg("-vn")
+            .arg(staged);
+        if let Some(cover) = &cover_path {
+            command
+                .arg("-i")
+                .arg(cover)
+                .args(["-map", "0:a:0", "-map", "1:v:0", "-c:v", "mjpeg"]);
+            if request.format == DownloadFormat::Mp3 {
+                command.args([
+                    "-id3v2_version", "3",
+                    "-metadata:s:v", "title=Album cover",
+                    "-metadata:s:v", "comment=Cover (front)",
+                ]);
+            } else {
+                command.args(["-disposition:v:0", "attached_pic"]);
+            }
+        } else {
+            command.arg("-vn");
+        }
+        command
             .arg("-metadata")
             .arg(format!("title={}", track.title))
             .arg("-metadata")
@@ -372,6 +423,9 @@ impl DownloadService {
         let output = command
             .output()
             .map_err(|error| format!("ffmpeg start failed: {error}"))?;
+        if let Some(cover) = &cover_path {
+            let _ = std::fs::remove_file(cover);
+        }
         if !output.status.success() {
             let stderr = String::from_utf8_lossy(&output.stderr);
             let tail: String = stderr.chars().rev().take(400).collect::<String>()
@@ -496,6 +550,59 @@ mod tests {
         assert_eq!(jobs.len(), 1);
         assert_eq!(jobs[0].status, DownloadStatus::Done);
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn downloads_cover_flac_opus_and_ogg_formats() {
+        let dir = std::env::temp_dir().join(format!("infi-g-dl-fmt-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let source = dir.join("source.wav");
+        std::fs::write(&source, wav_bytes(1.0, 48_000)).expect("wav");
+
+        // 1x1 PNG cover via ffmpeg lavfi, served by the scripted server.
+        let cover_png = dir.join("cover.png");
+        let made = Command::new("ffmpeg")
+            .args(["-y", "-f", "lavfi", "-i", "color=c=red:s=16x16", "-frames:v", "1"])
+            .arg(&cover_png)
+            .output()
+            .expect("ffmpeg cover");
+        assert!(made.status.success(), "cover generation");
+        let cover_bytes = std::fs::read(&cover_png).expect("cover bytes");
+        let server = crate::test_support::http::serve(cover_bytes, vec![crate::test_support::http::Step::Send { limit: None }]);
+        let cover_url = server.url.trim_end_matches("/audio").to_owned();
+
+        for format in [DownloadFormat::Flac, DownloadFormat::Opus, DownloadFormat::Ogg, DownloadFormat::Mp3] {
+            let db = temp_database().await;
+            let service = DownloadService::new(db);
+            let mut track = track();
+            track.artwork_250 = Some(cover_url.clone());
+            let job = service
+                .download(
+                    &DownloadRequest {
+                        track,
+                        source: DownloadSource::File(source.clone()),
+                        dest_dir: dir.clone(),
+                        format,
+                    },
+                    1_700_000_000,
+                )
+                .await
+                .expect("download");
+            assert_eq!(job.status, DownloadStatus::Done, "{format:?}: {:?}", job.error_message);
+            if !format.can_carry_cover() {
+                continue;
+            }
+            // Cover picture embedded (mjpeg stream present).
+            let mut probe = Command::new("ffprobe");
+            probe
+                .args(["-v", "error", "-show_entries", "stream=codec_name", "-of", "csv=p=0"])
+                .arg(&job.file_path);
+            no_window(&mut probe);
+            let shown = probe.output().expect("ffprobe");
+            let text = String::from_utf8_lossy(&shown.stdout);
+            assert!(text.contains("mjpeg"), "{format:?} streams: {text}");
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 

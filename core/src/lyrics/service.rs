@@ -80,6 +80,7 @@ pub struct LyricsService {
     provider_timeout: Duration,
     fanout_deadline: Duration,
     grace: Duration,
+    custom_lyrics_dir: Option<std::path::PathBuf>,
     background: Arc<Mutex<Vec<tokio::task::JoinHandle<()>>>>,
 }
 
@@ -93,6 +94,8 @@ impl LyricsService {
             provider_timeout: PROVIDER_TIMEOUT,
             fanout_deadline: FANOUT_DEADLINE,
             grace: EARLY_ACCEPT_GRACE,
+            custom_lyrics_dir: std::env::var_os("INFI_G_CUSTOM_LYRICS_DIR")
+                .map(std::path::PathBuf::from),
             background: Arc::new(Mutex::new(Vec::new())),
         }
     }
@@ -101,6 +104,42 @@ impl LyricsService {
     pub fn with_disabled_providers(mut self, disabled: HashSet<String>) -> Self {
         self.disabled = disabled;
         self
+    }
+
+    /// Directory of user-supplied `<artist> - <title>.lrc` overrides
+    /// (Riff pattern): a matching file wins over cache and fan-out.
+    pub fn with_custom_lyrics_dir(mut self, dir: std::path::PathBuf) -> Self {
+        self.custom_lyrics_dir = Some(dir);
+        self
+    }
+
+    fn custom_override(&self, query: &LyricsQuery) -> Option<crate::lyrics::model::Lyrics> {
+        let dir = self.custom_lyrics_dir.as_ref()?;
+        let artist = query.artists.first().map(String::as_str).unwrap_or("");
+        let stem = crate::downloads::sanitize_filename(&format!("{artist} - {}", query.title));
+        let text = std::fs::read_to_string(dir.join(format!("{stem}.lrc"))).ok()?;
+        if crate::lyrics::text::has_broken_lyric_text(&text) {
+            return None;
+        }
+        let lines = if text.lines().any(|line| line.trim_start().starts_with('[')) {
+            crate::lyrics::parsers::parse_lrc(&text)
+        } else {
+            crate::lyrics::parsers::parse_plain(&text)
+        };
+        if lines.is_empty() {
+            return None;
+        }
+        Some(crate::lyrics::model::Lyrics::new(
+            lines,
+            None,
+            false,
+            crate::lyrics::model::LyricsProvenance {
+                provider: "local".to_owned(),
+                provider_duration_ms: None,
+                retrieved_at: now_unix(),
+                attribution: "Local lyrics file (local)".to_owned(),
+            },
+        ))
     }
 
     /// Override the fan-out timing (tests pin small values; production
@@ -145,6 +184,15 @@ impl LyricsService {
         query: &LyricsQuery,
         cancelled: &AtomicBool,
     ) -> LyricsOutcome {
+        // A user-supplied local .lrc override wins over everything.
+        if let Some(custom) = self.custom_override(query) {
+            return LyricsOutcome::Won {
+                winner: custom,
+                runner_up: None,
+                from_cache: false,
+                stale: false,
+            };
+        }
         let now = now_unix();
         let audio_ms = query.effective_audio_ms();
         match lyrics_cache_get(&self.db, &query.track_id, audio_ms, now, false)
@@ -248,6 +296,7 @@ impl LyricsService {
             provider_timeout,
             fanout_deadline,
             grace,
+            custom_lyrics_dir: self.custom_lyrics_dir.clone(),
             background: Arc::new(Mutex::new(Vec::new())),
         });
         self.track_background(tokio::spawn(async move {
@@ -645,6 +694,31 @@ mod tests {
         let second = svc2.get(&query(), &AtomicBool::new(false)).await;
         assert!(matches!(second, LyricsOutcome::NoLyrics { from_cache: true }));
         assert_eq!(empty_calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn custom_lrc_override_wins_over_providers() {
+        let dir = std::env::temp_dir().join(format!("infi-g-custom-lyr-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        std::fs::write(
+            dir.join("Rick Astley - Never Gonna Give You Up.lrc"),
+            "[00:01.00]custom line one\n[00:02.00]custom line two\n[00:03.00]custom line three\n[00:04.00]custom line four\n",
+        )
+        .expect("custom lrc");
+        let db = temp_database().await;
+        let (provider, calls) = fake("lrclib", 0, vec![good_candidate("lrclib", "network")]);
+        let svc = service(db, vec![provider])
+            .with_custom_lyrics_dir(dir.clone());
+        let outcome = svc.get(&query(), &AtomicBool::new(false)).await;
+        match outcome {
+            LyricsOutcome::Won { winner, .. } => {
+                assert_eq!(winner.provenance.provider, "local");
+                assert_eq!(winner.lines[0].text, "custom line one");
+            }
+            other => panic!("expected custom win, got {other:?}"),
+        }
+        assert_eq!(calls.load(Ordering::SeqCst), 0, "providers must not be asked");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
