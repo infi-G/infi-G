@@ -382,3 +382,35 @@ score breakdown; the cache (`0003_lyrics_cache.sql`, replacing the unused
 provider URLs, no credentials. Provider endpoints, response fields and
 rate limits are recorded here in #27 before each adapter is written.
 
+## Lyrics providers research (DECISION #27, B4.1, recorded before any adapter)
+
+Probed live 2026-12-14. Only keyless, publicly reachable providers are
+built. One request per provider per track; a descriptive User-Agent
+naming the project and its repository is sent to every provider.
+
+| Provider (chain order) | Endpoint / method | Response fields used | Stated duration? | Timing offered | Rate limit / terms | Verdict |
+| --- | --- | --- | --- | --- | --- | --- |
+| YTM (`ytm`) | vendored innertube-rs `Innertube::get_music_lyrics(video_id)`: InnerTube `POST /next` then `POST /browse` on the existing session (same basis as the resolver) | `MusicLyrics { lyrics_text, footer, title, is_synced }` from the description shelf | no | plain text (`is_synced` is always false in the vendored parser) | no key; unofficial InnerTube API, already relied on for resolve/search | **build** (needs a `yt:` track id; live sample confirmed by the #27 probe) |
+| lrc.red (`lrcred`) | `GET https://lrc.red/search.json?q=...` then `GET /s/{isrc}.lrc` or `.ttml` | search hits: `isrc, title, artist, album, year, duration`; detail adds `sync`, `language`, `files` | yes (seconds, float) | word (TTML/LRC files) | keyless; terms require a descriptive User-Agent or `X-Client-ID` and credit/linkback where shown | **recorded unavailable, skipped**: search returns metadata only, so lyrics need a second request — over the one-request-per-provider-per-track rule as written |
+| Unison (`unison`) | `GET https://unison.betterlyrics.org/lyrics?v=<video_id>` | `data { song, artist, album, isrc, lyrics (TTML), format, syncType, submitter }` | no (TTML body carries `dur`) | word/syllable (richsync TTML) | keyless reads; use is for people, non-profits and open-source projects whose lyrics are free to every user (infi-G qualifies); attribution required: credit Unison and the submitter where lyrics are shown — carried in our provenance attribution | **build** (needs a `yt:` track id) |
+| LRCLIB (`lrclib`) | `GET /api/search` with `track_name`, `artist_name`, `album_name`, `duration` (seconds) | `trackName, artistName, albumName, duration, instrumental, plainLyrics, syncedLyrics` (LRC; enhanced `<mm:ss.xx>` word tags when `hasWordSync`), `id` | yes (seconds) | line, word when enhanced | no key for anonymous access; generous rate limiting, `429` + `Retry-After` when exceeded; descriptive User-Agent requested (higher limits for registered apps) | **build** |
+| lrcmux (`lrcmux`) | `GET https://api.lrcmux.dev/get` with `artist`, `title`, `album`, `duration` (seconds) | `track { title, artist, album, duration, isrc, cover }`, `meta { source, level }`, `lines [{ text, start, end, words [{ text, start, end }] }]` (ms) | yes (via `track.duration`) | word (its own fan-out picks a source; `meta.level` says which) | free public instance, no key (OpenAPI at `api.lrcmux.dev/openapi.json`); no published numeric limit | **build** |
+| plain (`plain`) | `GET https://api.lyrics.ovh/v1/{artist}/{title}` | `{ lyrics }` plain text only; 404 `{ error }` when absent | no | static text | keyless public API; no published numeric limit | **build** as the plain-text provider |
+
+Live samples (2026-12-14, one-off probes, not committed):
+
+- LRCLIB `/api/search` for "Never Gonna Give You Up" / Rick Astley returned
+  records with `duration: 212.0`, `plainLyrics` and word-sync-capable
+  `syncedLyrics`; `/api/get` with `duration=212` matched the same track.
+- lrcmux `/get?artist=Rick Astley&title=Never Gonna Give You Up&duration=213`
+  returned word-level JSON lines (`meta.level = word`, source KuGou) with
+  `track.duration = 213` and an ISRC.
+- Unison `/lyrics?v=Ugr4KKK_SqY` (Justice, "Explorer") returned richsync
+  TTML with per-word spans; `/lyrics?v=dQw4w9WgXcQ` returned a clean
+  `404 NOT_FOUND` (no entry), which the adapter treats as no candidates.
+- lyrics.ovh `/v1/Rick Astley/Never Gonna Give You Up` returned the plain
+  text of the song.
+- lrc.red `/search.json?q=Never Gonna Give You Up Rick Astley` returned
+  metadata hits only (first hit ISRC `GBARL9300135`, `duration: 214.72`);
+  lyrics require the follow-up `/s/{isrc}.lrc` request (see verdict above).
+
