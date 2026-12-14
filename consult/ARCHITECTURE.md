@@ -84,7 +84,7 @@ cannot run ahead of audible audio.
 | --- | --- | --- |
 | `error` | 4-way classification + `with_retry` | only `Transient` is retried; `Permanent`/`Auth`/`NotFound` return immediately |
 | `quality` | tiers, overrides, device detection | overrides beat tier; `Performance` never degrades further |
-| `logging` | rotating `infi-g.log`, `errors.log` mirror, crash dumps, panic hook | logging never panics and never takes the app down |
+| `logging` | rotating `infi-g.log`, `errors.log` mirror, crash dumps, panic hook, dependency-free `tracing` subscriber (`install_tracing`: bounded channel + writer thread into `LogWriter`, DECISION #26) | logging never panics and never takes the app down; tracing callers never block (non-blocking hand-off, drops counted) |
 | `db` | dual SQLite pools + embedded migrations | one writer; readers are read-only; WAL |
 | `streaming::cache` | `stream_cache` rows | 4 h trust, 6 h ceiling; expired or unknown client = miss |
 | `streaming::resolve` | `StreamSource`, `ResolveChain`, `refresh` | transient advances, permanent stops; an exhausted chain is transient unless every client lacked AAC and Opus (DECISION #7, #16); a failed resolve is never cached |
@@ -262,7 +262,13 @@ Degradation rules already honoured:
 7. Position is measured from frames the device consumed, never from wall clock.
 8. Spool files are deleted when the stream is dropped.
 9. The UI thread never blocks on I/O.
-10. Logging failures are swallowed; they never propagate.
+10. Logging failures are swallowed; they never propagate. `tracing` events
+    reach the log files through a bounded, non-blocking hand-off to one
+    writer thread (DECISION #26), so no logging call can block its caller —
+    in particular the audio thread. Audit: no `tracing` call exists in the
+    audio data callback (queue + atomics only); the one in the stream error
+    callback (`playback/output.rs`) is allowed because the hand-off cannot
+    block or do I/O on that thread.
 11. A 403/410 during stream acquisition triggers a refresh through the
     refresher; the player cannot be constructed without one.
 

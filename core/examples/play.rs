@@ -11,6 +11,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use infi_g_core::db::Database;
+use infi_g_core::logging::{flush_tracing, install_tracing, LogLevel, LogWriter};
 use infi_g_core::playback::{Player, PlayerEvent};
 use infi_g_core::streaming::{default_sources, ChainRefresher, ResolveChain, StreamCache};
 
@@ -28,6 +29,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Optional fourth argument: issue a mid-track seek after this many seconds
     // of playback (acceptance check for DECISION #14).
     let seek_after: Option<u64> = std::env::args().nth(4).and_then(|value| value.parse().ok());
+
+    // Connect `tracing` events to the log files (DECISION #26) so the
+    // engine's "loaded in ... ms" INFO line lands in infi-g.log.
+    let log_dir = std::env::var("INFI_G_LOG_DIR").unwrap_or_else(|_| ".".to_owned());
+    let log_writer = Arc::new(LogWriter::new(&log_dir, cfg!(target_os = "android"))?);
+    log_writer.set_level(LogLevel::Info);
+    install_tracing(Arc::clone(&log_writer), LogLevel::Info);
 
     // Test-only knob (DECISION #16): force the resolve chain's Opus pass so a
     // real WebM/Opus stream can be exercised. Compiled only with the
@@ -141,7 +149,16 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         player.position_ms() as f64 / 1000.0
     );
 
+    // Live-check probe (DECISION #26): with INFI_G_PLAY_PROBE_WARN set, load
+    // an unroutable URL so the engine emits its WARN ("playback failed"),
+    // which the subscriber mirrors into errors.log.
+    if std::env::var_os("INFI_G_PLAY_PROBE_WARN").is_some() {
+        player.load("yt:probe".to_owned(), "http://127.0.0.1:9/nope".to_owned());
+        tokio::time::sleep(Duration::from_secs(4)).await;
+    }
+
     player.stop();
+    flush_tracing(Duration::from_secs(2));
 
     Ok(())
 }

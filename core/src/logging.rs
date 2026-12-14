@@ -15,7 +15,9 @@ use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::panic;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
+use std::sync::mpsc::{sync_channel, Receiver, SyncSender, TrySendError};
+use std::sync::{Arc, Mutex};
 
 use serde::{Deserialize, Serialize};
 
@@ -278,6 +280,310 @@ pub fn install_panic_hook(log_dir: impl Into<PathBuf>) {
     }));
 }
 
+/// Capacity of the tracing hand-off channel (DECISION #26): bounded so a
+/// flooding caller drops events (counted) instead of blocking or growing
+/// memory without bound.
+pub const TRACING_CHANNEL_CAPACITY: usize = 1024;
+
+static TRACING_INSTALLED: AtomicBool = AtomicBool::new(false);
+static GLOBAL_INFLIGHT: std::sync::OnceLock<Arc<AtomicU64>> = std::sync::OnceLock::new();
+
+/// Install the global `tracing` subscriber that forwards events into
+/// `writer` through a bounded channel and one writer thread (DECISION
+/// #26). Returns `true` when this call installed it; a second call is a
+/// no-op returning `false`. Never panics.
+///
+/// The level parameter is the verbosity ceiling for this crate's own
+/// targets; foreign targets are capped at WARN. `writer`'s own level is
+/// set to match so admitted events are not filtered a second time.
+pub fn install_tracing(writer: Arc<LogWriter>, level: LogLevel) -> bool {
+    if TRACING_INSTALLED.swap(true, Ordering::SeqCst) {
+        return false;
+    }
+    writer.set_level(level);
+    let subscriber = TracingSubscriber::new(writer, level);
+    let _ = GLOBAL_INFLIGHT.set(Arc::clone(&subscriber.inflight));
+    match tracing::subscriber::set_global_default(subscriber) {
+        Ok(()) => true,
+        Err(_) => {
+            TRACING_INSTALLED.store(false, Ordering::SeqCst);
+            false
+        }
+    }
+}
+
+/// One rendered event waiting for the writer thread.
+/// Wait (boundedly) until the global tracing writer thread has written
+/// every queued event. For examples and shutdown paths: process exit does
+/// not wait for the writer thread, so a final flush keeps the last lines.
+/// A no-op when no global subscriber was installed.
+pub fn flush_tracing(timeout: std::time::Duration) {
+    let Some(inflight) = GLOBAL_INFLIGHT.get() else {
+        return;
+    };
+    let deadline = std::time::Instant::now() + timeout;
+    while inflight.load(Ordering::Relaxed) > 0 && std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+}
+
+struct QueuedEvent {
+    level: LogLevel,
+    category: String,
+    message: String,
+}
+
+/// Minimal event-only `tracing` subscriber (DECISION #26): no spans, no
+/// new dependency — only the `tracing` crate's public `Subscriber` trait.
+/// Events are rendered and handed to the writer thread over a bounded
+/// channel with a non-blocking send, so callers (including the audio
+/// error callback) never perform I/O or block on a full channel.
+pub struct TracingSubscriber {
+    sender: SyncSender<QueuedEvent>,
+    dropped: Arc<AtomicU64>,
+    inflight: Arc<AtomicU64>,
+    level: LogLevel,
+    /// Receiver parked here only when no writer thread was started
+    /// (`start_writer = false`, tests); the writer thread owns it otherwise.
+    #[allow(dead_code)]
+    receiver: Option<Mutex<Option<Receiver<QueuedEvent>>>>,
+}
+
+impl TracingSubscriber {
+    pub fn new(writer: Arc<LogWriter>, level: LogLevel) -> Self {
+        Self::with_channel(writer, level, TRACING_CHANNEL_CAPACITY, true)
+    }
+
+    fn with_channel(
+        writer: Arc<LogWriter>,
+        level: LogLevel,
+        capacity: usize,
+        start_writer: bool,
+    ) -> Self {
+        let (sender, receiver) = sync_channel(capacity);
+        let dropped = Arc::new(AtomicU64::new(0));
+        let inflight = Arc::new(AtomicU64::new(0));
+        let parked = if start_writer {
+            let counter = Arc::clone(&dropped);
+            let pending = Arc::clone(&inflight);
+            // If the OS refuses the thread, the receiver drops with the
+            // closure and later events count as dropped — logging never
+            // panics the caller.
+            let _ = std::thread::Builder::new()
+                .name("infi-g-log-writer".to_owned())
+                .spawn(move || writer_loop(&writer, receiver, &counter, &pending));
+            None
+        } else {
+            Some(Mutex::new(Some(receiver)))
+        };
+        Self {
+            sender,
+            dropped,
+            inflight,
+            level,
+            receiver: parked,
+        }
+    }
+
+    #[cfg(test)]
+    fn dropped_counter(&self) -> Arc<AtomicU64> {
+        Arc::clone(&self.dropped)
+    }
+}
+
+fn writer_loop(
+    writer: &LogWriter,
+    receiver: Receiver<QueuedEvent>,
+    dropped: &AtomicU64,
+    inflight: &AtomicU64,
+) {
+    for event in receiver {
+        report_dropped(writer, dropped);
+        write_queued(writer, &event);
+        inflight.fetch_sub(1, Ordering::Relaxed);
+    }
+    // Channel closed: flush the final drop report, if any.
+    report_dropped(writer, dropped);
+}
+
+fn report_dropped(writer: &LogWriter, dropped: &AtomicU64) {
+    let count = dropped.swap(0, Ordering::Relaxed);
+    if count > 0 {
+        writer.write(
+            LogLevel::Warn,
+            "logging",
+            &format!("dropped {count} tracing event(s): channel full"),
+        );
+    }
+}
+
+fn write_queued(writer: &LogWriter, event: &QueuedEvent) {
+    match event.level {
+        LogLevel::Error => writer.write_error(&event.category, &event.message, None),
+        LogLevel::Warn => {
+            writer.write(LogLevel::Warn, &event.category, &event.message);
+            let line = writer.format(LogLevel::Warn, &event.category, &event.message);
+            writer.append_to(&writer.log_dir.join(ERROR_LOG), &line);
+        }
+        level => writer.write(level, &event.category, &event.message),
+    }
+}
+
+/// A target is one of this project's when it lives under `infi_g_core::`
+/// or carries no path at all: explicit targets (`playback`, `health`) are
+/// project conventions, while foreign crates name module paths with `::`.
+fn own_target(target: &str) -> bool {
+    !target.contains("::") || target.starts_with("infi_g_core::")
+}
+
+/// `infi_g_core::playback::engine` → `playback`; an explicit target with
+/// no path separator (`playback`, `health`) is used as-is; a foreign
+/// target (`reqwest::async_impl::client`) maps to its crate name.
+fn tracing_category(target: &str) -> String {
+    if let Some(rest) = target.strip_prefix("infi_g_core::") {
+        rest.split("::").next().unwrap_or("infi_g_core").to_owned()
+    } else if target.contains("::") {
+        target.split("::").next().unwrap_or(target).to_owned()
+    } else {
+        target.to_owned()
+    }
+}
+
+fn tracing_level(level: tracing::Level) -> LogLevel {
+    match level {
+        tracing::Level::ERROR => LogLevel::Error,
+        tracing::Level::WARN => LogLevel::Warn,
+        tracing::Level::INFO => LogLevel::Info,
+        tracing::Level::DEBUG => LogLevel::Debug,
+        tracing::Level::TRACE => LogLevel::Trace,
+    }
+}
+
+/// Renders event fields: the `message` field becomes the line body, every
+/// other field appends as `key=value`. Never panics on any field type;
+/// unknown types use their debug form.
+#[derive(Default)]
+struct RenderVisitor {
+    message: Option<String>,
+    fields: Vec<(String, String)>,
+}
+
+impl RenderVisitor {
+    fn push(&mut self, field: &tracing::field::Field, value: String) {
+        if field.name() == "message" {
+            self.message = Some(value);
+        } else {
+            self.fields.push((field.name().to_owned(), value));
+        }
+    }
+
+    fn render(self, fallback_name: &str) -> String {
+        let mut line = self
+            .message
+            .filter(|text| !text.is_empty())
+            .unwrap_or_else(|| fallback_name.to_owned());
+        for (key, value) in &self.fields {
+            line.push_str(&format!(" {key}={value}"));
+        }
+        line
+    }
+}
+
+impl tracing::field::Visit for RenderVisitor {
+    fn record_i64(&mut self, field: &tracing::field::Field, value: i64) {
+        self.push(field, value.to_string());
+    }
+
+    fn record_u64(&mut self, field: &tracing::field::Field, value: u64) {
+        self.push(field, value.to_string());
+    }
+
+    fn record_i128(&mut self, field: &tracing::field::Field, value: i128) {
+        self.push(field, value.to_string());
+    }
+
+    fn record_u128(&mut self, field: &tracing::field::Field, value: u128) {
+        self.push(field, value.to_string());
+    }
+
+    fn record_f64(&mut self, field: &tracing::field::Field, value: f64) {
+        self.push(field, value.to_string());
+    }
+
+    fn record_bool(&mut self, field: &tracing::field::Field, value: bool) {
+        self.push(field, value.to_string());
+    }
+
+    fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
+        self.push(field, value.to_owned());
+    }
+
+    fn record_bytes(&mut self, field: &tracing::field::Field, value: &[u8]) {
+        self.push(field, String::from_utf8_lossy(value).into_owned());
+    }
+
+    fn record_error(
+        &mut self,
+        field: &tracing::field::Field,
+        value: &(dyn std::error::Error + 'static),
+    ) {
+        self.push(field, value.to_string());
+    }
+
+    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+        self.push(field, format!("{value:?}"));
+    }
+}
+
+impl tracing::Subscriber for TracingSubscriber {
+    fn enabled(&self, metadata: &tracing::Metadata<'_>) -> bool {
+        if metadata.is_span() {
+            return false;
+        }
+        let level = tracing_level(*metadata.level());
+        if own_target(metadata.target()) {
+            level.as_u8() <= self.level.as_u8()
+        } else {
+            level.as_u8() <= LogLevel::Warn.as_u8()
+        }
+    }
+
+    fn new_span(&self, _span: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+        // Spans are disabled by `enabled`; unreachable in normal use.
+        tracing::span::Id::from_u64(1)
+    }
+
+    fn record(&self, _span: &tracing::span::Id, _values: &tracing::span::Record<'_>) {}
+
+    fn record_follows_from(&self, _span: &tracing::span::Id, _follows: &tracing::span::Id) {}
+
+    fn event(&self, event: &tracing::Event<'_>) {
+        let metadata = event.metadata();
+        if !self.enabled(metadata) {
+            return;
+        }
+        let mut visitor = RenderVisitor::default();
+        event.record(&mut visitor);
+        let queued = QueuedEvent {
+            level: tracing_level(*metadata.level()),
+            category: tracing_category(metadata.target()),
+            message: visitor.render(metadata.name()),
+        };
+        self.inflight.fetch_add(1, Ordering::Relaxed);
+        match self.sender.try_send(queued) {
+            Ok(()) => {}
+            Err(TrySendError::Full(_)) | Err(TrySendError::Disconnected(_)) => {
+                self.inflight.fetch_sub(1, Ordering::Relaxed);
+                self.dropped.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+    }
+
+    fn enter(&self, _span: &tracing::span::Id) {}
+
+    fn exit(&self, _span: &tracing::span::Id) {}
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -345,5 +651,139 @@ mod tests {
         assert!(main.contains("should appear"));
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    fn wait_for_contents(path: &Path, needle: &str) -> bool {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        loop {
+            if fs::read_to_string(path).is_ok_and(|text| text.contains(needle)) {
+                return true;
+            }
+            if std::time::Instant::now() >= deadline {
+                return false;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+    }
+
+    fn scoped_writer(tag: &str) -> (Arc<LogWriter>, PathBuf) {
+        let dir = temp_dir(tag);
+        let writer = Arc::new(
+            LogWriter::with_limits(&dir, 1024 * 1024, 5, LogLevel::Trace).expect("writer"),
+        );
+        (writer, dir)
+    }
+
+    #[test]
+    fn tracing_levels_and_categories_map() {
+        let (writer, dir) = scoped_writer("tracing-map");
+        let subscriber = TracingSubscriber::new(writer, LogLevel::Info);
+
+        tracing::subscriber::with_default(subscriber, || {
+            tracing::info!(target: "infi_g_core::playback::engine", "loaded in {} ms", 42);
+            tracing::warn!(target: "playback", "explicit target warn");
+            tracing::info!(target: "playback", "explicit target info");
+            tracing::info!(target: "some_dep::thing", "foreign info");
+            tracing::warn!(target: "some_dep::thing", "foreign warn");
+            tracing::debug!(target: "infi_g_core::playback", "debug dropped");
+            tracing::error!(target: "health", "health error");
+        });
+
+        let main = dir.join(MAIN_LOG);
+        assert!(wait_for_contents(&main, "loaded in 42 ms"), "own INFO lands");
+        assert!(wait_for_contents(&main, "[playback] explicit target warn"));
+        assert!(wait_for_contents(&main, "[playback] explicit target info"));
+        assert!(wait_for_contents(&main, "[some_dep] foreign warn"));
+        assert!(wait_for_contents(&main, "[health] health error"));
+        let text = fs::read_to_string(&main).expect("main log");
+        assert!(!text.contains("foreign info"), "foreign INFO is below WARN cap");
+        assert!(!text.contains("debug dropped"), "DEBUG dropped at INFO level");
+
+        let errors = fs::read_to_string(dir.join(ERROR_LOG)).expect("error log");
+        assert!(errors.contains("[health] health error"), "ERROR mirrors");
+        assert!(errors.contains("[playback] explicit target warn"), "WARN mirrors per DECISION #26");
+        assert!(!errors.contains("loaded in"), "INFO stays out of errors.log");
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn tracing_fields_render_after_the_message() {
+        let (writer, dir) = scoped_writer("tracing-fields");
+        let subscriber = TracingSubscriber::new(writer, LogLevel::Info);
+
+        tracing::subscriber::with_default(subscriber, || {
+            tracing::info!(
+                target: "infi_g_core::streaming::ytdlp",
+                path = %"C:\\tools\\yt-dlp.exe",
+                version = "2026.08.19",
+                ids = ?vec![1, 2],
+                "yt-dlp found"
+            );
+        });
+
+        let main = dir.join(MAIN_LOG);
+        assert!(
+            wait_for_contents(&main, "yt-dlp found path=C:\\tools\\yt-dlp.exe version=2026.08.19 ids=[1, 2]"),
+            "fields append as key=value, unknown types debug-rendered"
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_full_channel_drops_without_blocking() {
+        let (writer, dir) = scoped_writer("tracing-full");
+        // Capacity 1 and no writer thread: deterministic fill.
+        let subscriber =
+            TracingSubscriber::with_channel(writer, LogLevel::Info, 1, false);
+        let dropped = subscriber.dropped_counter();
+
+        let started = std::time::Instant::now();
+        tracing::subscriber::with_default(subscriber, || {
+            for i in 0..4 {
+                tracing::warn!(target: "playback", "event {i}");
+            }
+        });
+        let elapsed = started.elapsed();
+
+        assert!(
+            elapsed < std::time::Duration::from_secs(1),
+            "producers must not block on a full channel (took {elapsed:?})"
+        );
+        assert_eq!(
+            dropped.load(Ordering::Relaxed),
+            3,
+            "one queued, three dropped and counted"
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_failing_writer_is_swallowed() {
+        let (writer, dir) = scoped_writer("tracing-failing");
+        let _ = fs::remove_dir_all(&dir);
+        let subscriber = TracingSubscriber::new(writer, LogLevel::Info);
+
+        // Must simply return: the writer thread swallows I/O failures.
+        tracing::subscriber::with_default(subscriber, || {
+            tracing::warn!(target: "playback", "nowhere to write");
+            tracing::error!(target: "playback", "also nowhere");
+        });
+        std::thread::sleep(std::time::Duration::from_millis(200));
+    }
+
+    #[test]
+    fn double_installation_is_a_noop() {
+        let (writer, dir) = scoped_writer("tracing-install");
+        let other = scoped_writer("tracing-install-other").0;
+
+        assert!(install_tracing(writer, LogLevel::Info));
+        assert!(
+            !install_tracing(other, LogLevel::Info),
+            "second installation reports the no-op"
+        );
+        // Deliberately leaked: the global subscriber (and its writer
+        // thread) lives for the rest of this test process by design.
+        let _ = &dir;
     }
 }

@@ -39,7 +39,7 @@ DECISION.
 | --- | --- |
 | `core/src/error.rs` | four-way classification (transient / permanent / auth / not-found), `with_retry` retries only transient |
 | `core/src/quality.rs` | four quality tiers, overrides, `detect_tier(ram_gb, cores, has_gpu)` |
-| `core/src/logging.rs` | rotating logs, `errors.log` mirror, crash dumps, panic hook |
+| `core/src/logging.rs` | rotating logs, `errors.log` mirror, crash dumps, panic hook, minimal dependency-free `tracing` subscriber (`install_tracing`/`flush_tracing`: bounded channel + writer thread into `LogWriter`, DECISION #26) |
 | `core/src/db/` + `migrations/0001_initial.sql` | dual SQLite pools (1 writer, N readers), full schema incl. FTS5 |
 | `core/src/streaming/cache.rs` | `stream_cache`, 4 h TTL, expired = miss, `invalidate`, `prune_expired` |
 | `core/src/streaming/resolve.rs` | `Client::CHAIN`, `StreamSource` trait, `ResolveChain` (cache → WEB_REMIX → ANDROID_VR → yt-dlp; AAC first across all clients, Opus only when no client has AAC), `refresh` for 403 |

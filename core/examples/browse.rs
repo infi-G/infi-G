@@ -14,7 +14,7 @@
 use std::sync::Arc;
 
 use infi_g_core::db::Database;
-use infi_g_core::logging::{LogLevel, LogWriter};
+use infi_g_core::logging::{flush_tracing, install_tracing, LogLevel, LogWriter};
 use infi_g_core::streaming::{BrowseService, InnertubeSource};
 
 #[tokio::main]
@@ -25,6 +25,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let log_dir = std::env::var("INFI_G_LOG_DIR").unwrap_or_else(|_| ".".to_owned());
     let writer = Arc::new(LogWriter::new(&log_dir, cfg!(target_os = "android"))?);
     writer.set_level(LogLevel::Info);
+    install_tracing(Arc::clone(&writer), LogLevel::Info);
 
     let db = Database::connect("infi-g-browse-smoke.db").await?;
     let browse = BrowseService::new(db, session, Some(writer));
@@ -69,5 +70,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     browse.await_background().await;
+    flush_tracing(std::time::Duration::from_secs(2));
     Ok(())
 }

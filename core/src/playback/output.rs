@@ -116,6 +116,11 @@ impl AudioOutput {
                     callback_frames
                         .fetch_add((filled / frame_samples) as u64, Ordering::Relaxed);
                 },
+                // Audit (DECISION #26): this error callback is the one
+                // allowed `tracing` site on the audio thread — the
+                // subscriber hands off through a bounded channel to the
+                // writer thread, so it never blocks or does I/O here. The
+                // data callback above must never log (queue + atomics only).
                 move |error| {
                     tracing::warn!(target: "playback", "audio output stream error: {error}");
                 },

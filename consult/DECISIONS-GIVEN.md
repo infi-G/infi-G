@@ -949,3 +949,42 @@ day: `oversized_stdout_is_transient` fails at the 15 s `DEADLINE` when
 `3f171be`, so not a #19 regression), so the question of a separate test-only
 deadline is open too. Not blocking #19; the gate reran 171/171 in the working
 tree and in a fresh clone. Status: waiting for a DECISION.
+
+---
+
+## #26 — Connect `tracing` events to the log files (minimal subscriber)
+
+Ruling (2026-12-14, Two-Way Door): a dependency-free variant of option 1 —
+a minimal event-only `tracing` subscriber in `core/src/logging.rs` using
+only the existing `tracing` crate (`Subscriber` trait +
+`set_global_default`), handing events to one writer thread through a
+bounded (1,024) non-blocking channel that feeds `LogWriter`; options 2–5
+rejected. No `tracing-subscriber`/`tracing-log` or any other crate.
+
+Implementation: `install_tracing(writer, level)` installs once per process
+(second call no-op returning `false`, never panics) and `flush_tracing`
+waits boundedly for the queue to drain at shutdown/examples exit. Mapping:
+ERROR→both files, WARN→both files, INFO→`infi-g.log`, DEBUG/TRACE dropped
+at the default INFO installation; category is the first segment after
+`infi_g_core::`, explicit targets (`playback`, `health`) used as-is,
+foreign targets use their crate name; fields append as `key=value` with
+debug rendering for non-scalar types. Filter: project targets at the
+installed level, foreign targets at WARN and above. Full channel drops and
+counts; the count is written as one `[logging]` WARN line when next
+possible. Direct `LogWriter` calls in health/browse are unchanged and do
+not duplicate (their tracing fallbacks only fire with no writer).
+
+Tests (scoped subscriber, temp dirs): level/category mapping incl.
+explicit-target INFO, field rendering incl. debug-typed fields, full
+channel non-blocking with drop count, failing writer swallowed, double
+installation no-op. Audit: no `tracing` call in the audio data callback;
+the output error-callback site is documented allowed (non-blocking
+hand-off). Live check (`play` example): `[INFO] [playback] loaded in
+766 ms` in `infi-g.log` once, provoked `[WARN] [playback] playback failed`
+in both files once each.
+
+`Cargo.toml`/`Cargo.lock` unchanged. `consult/ARCHITECTURE.md` (module map,
+invariant 10), `consult/STATE.md`, `docs/ONBOARDING.md` and
+`docs/HANDOFF.md` updated. Commit: the `#26:` commit on `main`. Status:
+implemented, report to follow.
+

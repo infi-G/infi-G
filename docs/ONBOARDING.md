@@ -78,6 +78,15 @@ Tier definitions, the path-trigger table and the heavy-job rule are in
 per target directory; a run taken while the host was busy is contaminated and is
 repeated.
 
+**Log locations.** Examples that build a `LogWriter` write `infi-g.log`
+(all admitted levels) and `errors.log` (ERROR entries, plus WARN mirrored
+from `tracing` events) under `INFI_G_LOG_DIR`. `tracing` events are routed
+into the same files by `logging::install_tracing` (DECISION #26): project
+targets at INFO and above reach `infi-g.log`, ERROR/WARN also reach
+`errors.log`, DEBUG/TRACE are dropped at the default INFO installation, and
+foreign targets are capped at WARN. The `play`, `health` and `browse`
+examples install it; the app shell installs it at M7.
+
 The Opus conformance tests need the `ffmpeg` CLI for the reference decode. With
 `INFI_REQUIRE_FFMPEG=1` a missing `ffmpeg` **fails** the test with
 `INFI_REQUIRE_FFMPEG=1 but the ffmpeg CLI is not on PATH: this run is not a
