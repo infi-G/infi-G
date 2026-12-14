@@ -16,7 +16,7 @@ is next, and what is blocking.
 | Last green commit and test count | the `#28:` commit (tip of `main`); **215** tests (208 lib, 1 loader cancellation, 4 Opus conformance, 1 Opus throughput, 1 Opus mutation); clippy clean with and without `test-knob`; Tier 2 in the working tree, clean status + CI url per report (REVIEW #26) |
 | WIP branch | none — work is on `main`, pushed |
 | Acceptance items done | #8 M1.5, #11, #10, #4, #9, #12, #13, #14, #17, #16, #15, #20, #21 B3.1-B3.3 + region fix, #23, #25, #18 measurement |
-| Acceptance items remaining | (a) #27 B4.1 lyrics fan-out/scoring; (b) #29 B4.3 metadata chain; (c) senior REVIEWs of #28/#27/#29 reports; (d) M2 UI-side debounce in M7; (e) UI after B7. No B5 until the next DECISION |
+| Acceptance items remaining | (a) #29 B4.3 metadata chain; (b) senior REVIEWs of #28/#27/#29 reports; (c) M2 UI-side debounce in M7; (d) UI after B7. No B5 until the next DECISION |
 | Commands to resume | `cd /c/Users/aryan/Documents/infi-G && git status && cargo clippy --all-targets -- -D warnings && INFI_REQUIRE_FFMPEG=1 cargo test` (Tier 2; see `consult/IMPLEMENTER.md`) |
 
 Related docs:
@@ -30,6 +30,16 @@ Related docs:
   `PLAYBOOK.md`, authoritative `PROJECT.md` / `ARCHITECTURE.md`, `STATE.md`,
   `DECISIONS-GIVEN.md`; live consultations are GitHub issues labelled
   `consultation-needed`.
+
+---
+
+## 2026-12-14 — Session 28 (continued): B4.1 lyrics fan-out (#27)
+
+- Provider research recorded first (`b1aafa8`): ytm/unison/lrclib/lrcmux/
+  plain built; lrc.red recorded unavailable (needs a second request).
+- Fan-out + scoring implementation in the `#27:` commit; live probe
+  (`--example lyrics`): 8 correct winners, 0 wrong, 2 correct G1
+  no-lyrics (incl. a live-version candidate rejected).
 
 ---
 

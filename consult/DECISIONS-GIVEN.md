@@ -1024,3 +1024,37 @@ No new crate; `Cargo.lock` unchanged. Docs updated:
 `docs/API_DECISIONS.md`, `docs/HANDOFF.md`, `consult/IMPLEMENTER.md`.
 Status: implemented, report to follow.
 
+---
+
+## #27 — Parallel lyrics fetch with multi-signal scoring (B4.1)
+
+Ruling (2026-12-14, Two-Way Door): option 1 with the fixed multi-signal
+model — every provider asked at once, hard gates G1–G5, then five signals
+(length 35, granularity 25, timing 15, metadata 15, consensus 10), best
+passing candidate at 60+ wins, chain order breaks ties within 2 points;
+done after #28. Provider research recorded in `docs/API_DECISIONS.md`
+before any adapter (commit `b1aafa8`).
+
+Implementation: `core/src/lyrics/text.rs` (shared normalisation/similarity,
+also for #29), `parsers.rs` (LRC incl. enhanced word tags, plain, TTML),
+`score.rs` (gates and weights as named constants pinned by tests),
+`providers.rs` (ytm via the vendored session, unison TTML by video id,
+lrclib `/api/search`, lrcmux `/get`, plain via lyrics.ovh; lrc.red
+recorded unavailable — metadata-only search needs a second request,
+over the one-request rule), and `service.rs` (cache-first `LyricsService`:
+5 s per provider, 6 s deadline, 90+ early-accept with 300 ms grace,
+cancellation discards without caching, rate-limit windows honoured in
+memory, disabled-in-settings providers skipped, stale entries returned
+immediately and revalidated in the background under the #28 5-point rule,
+one INFO log line per fan-out with no lyric text or URLs).
+
+Live probe (`cargo run --example lyrics`, 10 tracks): 8 winners, all
+first lines correct (lrcmux/word 95 ×4, lrclib/line 88 ×3, unison runner-up
+on Billie Jean); 2 no-lyrics where provider durations disagreed with the
+probe-supplied lengths beyond G1 — including a live-version Nirvana
+candidate from lrcmux correctly rejected. Zero wrong winners; the
+stop-and-consult threshold (>2 of 10 wrong) was not triggered.
+`Cargo.lock` unchanged. Docs updated: `consult/ARCHITECTURE.md` (module
+map, §7, §11), `consult/STATE.md`, `docs/API_DECISIONS.md`,
+`docs/HANDOFF.md`. Status: implemented, report to follow.
+

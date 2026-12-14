@@ -85,7 +85,7 @@ cannot run ahead of audible audio.
 | `error` | 4-way classification + `with_retry` | only `Transient` is retried; `Permanent`/`Auth`/`NotFound` return immediately |
 | `quality` | tiers, overrides, device detection | overrides beat tier; `Performance` never degrades further |
 | `logging` | rotating `infi-g.log`, `errors.log` mirror, crash dumps, panic hook, dependency-free `tracing` subscriber (`install_tracing`: bounded channel + writer thread into `LogWriter`, DECISION #26) | logging never panics and never takes the app down; tracing callers never block (non-blocking hand-off, drops counted) |
-| `lyrics` | lyrics model + cache (DECISION #28, B4.2): plain serde `Lyrics` at four timing levels (syllable/word/line/static) with provenance and score breakdown, and the `lyrics_cache` store (migration `0003`) deciding freshness on read | a corrupt or wrong-version row is a miss, never an error; freshness: positive fresh 30 d / usable 365 d, negative 24 h, duration drift over 3 s is a miss; background prune to 4,500 rows past a 5,000 cap, never on the read path |
+| `lyrics` | lyrics model + cache (DECISION #28, B4.2) and parallel fetch with scored selection (DECISION #27, B4.1): plain serde `Lyrics` at four timing levels with provenance and score breakdown, the `lyrics_cache` store (migration `0003`), shared name/text normalisation (`text`), LRC/TTML/plain parsers (`parsers`), gates + five-signal scoring (`score`), provider adapters (`providers`: ytm, unison, lrclib, lrcmux, plain), and the cache-first fan-out service (`service`, 5 s/provider, 6 s deadline, 90+ early-accept with 300 ms grace) | a corrupt or wrong-version row is a miss, never an error; nothing passing the gates (or scoring under 60) means no lyrics, never wrong lyrics; at most one request per provider per track, rate-limit windows honoured in memory; the fan-out never runs on the audio thread and logs one INFO line with no lyric text or URLs |
 | `db` | dual SQLite pools + embedded migrations | one writer; readers are read-only; WAL |
 | `streaming::cache` | `stream_cache` rows | 4 h trust, 6 h ceiling; expired or unknown client = miss |
 | `streaming::resolve` | `StreamSource`, `ResolveChain`, `refresh` | transient advances, permanent stops; an exhausted chain is transient unless every client lacked AAC and Opus (DECISION #7, #16); a failed resolve is never cached |
@@ -242,7 +242,7 @@ This section is the reason this document exists. **Weakening any row requires a
 | Format (per stream) | AAC/MP4 → Opus/WebM | **implemented** (DECISION #16, 2026-12-11): every client is asked for AAC first; only when no client has AAC are the same clients asked for Opus/WebM, in client order. AAC from any client beats Opus from any client; one stream is returned |
 | Expired URL mid-playback | `ResolveChain::refresh` (invalidate + resolve) | **implemented and wired** (DECISION #6): a 403/410 in the spool refreshes and resumes at the next unwritten byte |
 | Decoder | symphonia → Opus wrapper → FFmpeg | symphonia for AAC/FLAC/MP3 and the demuxers; **Opus in WebM decoded by the pure-Rust `rusty-opus`** (DECISION #4, swapped in by #12, 2026-12-08); FFmpeg still not linked |
-| Lyrics (M5) | cache first (DECISION #28); on a miss, parallel fetch of every provider, scored selection with audio-length match first, chain order as the tie-break (owner-approved 2026-12-07); weights and gates fixed by DECISION #27 | model + cache implemented (DECISION #28, B4.2); parallel fetch and scoring are #27 |
+| Lyrics (M5) | cache first (DECISION #28); on a miss, parallel fetch of every provider, scored selection with audio-length match first, chain order as the tie-break (owner-approved 2026-12-07); weights and gates fixed by DECISION #27 | **implemented** (DECISIONS #28/#27): every provider asked at once (5 s each, 6 s deadline, 90+ early-accept with 300 ms grace), hard gates G1–G5 then five-signal scoring, winner/runner-up at 60+ cached; lrc.red recorded unavailable (two requests needed, over the one-request rule) — see `docs/API_DECISIONS.md` |
 | Metadata (M5) | Deezer → iTunes → MusicBrainz → CAA | not implemented |
 | Artwork quality | tier default → explicit override → 250 px fallback | policy in `quality`, no renderer yet |
 | Playback path | progressive spool → decode → output | single path; the loader hands the stream over at 128 KiB and playback reads the growing spool (DECISION #3, #8; M1.5 complete) |
@@ -361,6 +361,8 @@ in the tree: the Opus side runs on unmodified `rusty-opus` 1.2.1, exact-pinned,
 so a bump is a deliberate version change rather than a re-applied hand fix
 (DECISION #12, debt 15).
 
+| 24 | Lyrics scoring weights are a first calibration without field data (DECISION #27); wrong-version risk is mitigated by gates + consensus, not eliminated | a measured wrong-lyrics rate on real tracks retunes the weights under a new DECISION | #27 |
+| 25 | lrc.red not built: its search returns metadata only, so lyrics need a second request, over the one-request-per-provider-per-track rule as written | a DECISION revisiting that rule for two-request providers | #27 |
 ---
 
 ## 12. How to verify the current state

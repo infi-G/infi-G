@@ -22,8 +22,9 @@ mod test_support;
 
 pub use error::{with_retry, AppError, AuthAction, ErrorSource};
 pub use lyrics::{
-    Lyrics, LyricsCacheEntry, LyricsCacheLookup, LyricsGranularity, LyricsLine,
-    LyricsProvenance, LyricsSyllable, LyricsWord, ScoreBreakdown,
+    Lyrics, LyricsCacheEntry, LyricsCacheLookup, LyricsCandidate, LyricsGranularity, LyricsLine,
+    LyricsOutcome, LyricsProvider, LyricsProvenance, LyricsQuery, LyricsService, LyricsSyllable,
+    LyricsWord, ScoreBreakdown,
 };
 pub use playback::{
     Advance, ChannelFormat, DecodedStream, PlaybackState, Player, PlayerEvent, Previous, Queue,
