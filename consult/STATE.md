@@ -21,7 +21,7 @@ features (playlist import, scrobbling, private playlists).
 | M2 search | **backend half built**: suggestions, four-group parallel search (songs + videos, albums, artists, playlists; live `20/20/10/20`), continuation pagination for all groups, local FTS fallback for songs/albums/artists (playlists empty `local` until M4), offline prefix cache; the UI-side debounce/cancellation/play-from-dropdown moved to M7 |
 | M3 home feed | **browse backend built (B3.2+B3.3)**: `streaming::browse` shared shelf model for home/charts/moods-genres, region resolution (never written back), `browse_cache` stale-while-revalidate; "Listen again" from play history still later |
 | M4 library/playlists/queue | queue state machine done (`playback::queue`, 12 tests); library and playlists not started |
-| M5 lyrics/metadata | not started |
+| M5 lyrics/metadata | **B4.2 done** (DECISION #28): lyrics model + `lyrics_cache`; B4.1 fetch/scoring (#27) and B4.3 metadata (#29) decided, in that order |
 | M6 downloads/scrobble/settings | not started (FFmpeg CLI already installed for transcode) |
 | M7 Compose desktop shell | not started |
 | M8 Android | not started — **no Android SDK on this machine** (`ANDROID_HOME` empty) |
@@ -41,6 +41,7 @@ DECISION.
 | `core/src/quality.rs` | four quality tiers, overrides, `detect_tier(ram_gb, cores, has_gpu)` |
 | `core/src/logging.rs` | rotating logs, `errors.log` mirror, crash dumps, panic hook, minimal dependency-free `tracing` subscriber (`install_tracing`/`flush_tracing`: bounded channel + writer thread into `LogWriter`, DECISION #26) |
 | `core/src/db/` + `migrations/0001_initial.sql` | dual SQLite pools (1 writer, N readers), full schema incl. FTS5 |
+| `core/src/lyrics/` + `migrations/0003_lyrics_cache.sql` | plain serde lyrics model at four timing levels (syllable/word/line/static) with provenance + score breakdown, and the `lyrics_cache` store: winner + runner-up per track, freshness on read (fresh 30 d / usable 365 d, negative 24 h, 3 s duration drift = miss), background prune past 5,000 rows (DECISION #28, B4.2) |
 | `core/src/streaming/cache.rs` | `stream_cache`, 4 h TTL, expired = miss, `invalidate`, `prune_expired` |
 | `core/src/streaming/resolve.rs` | `Client::CHAIN`, `StreamSource` trait, `ResolveChain` (cache → WEB_REMIX → ANDROID_VR → yt-dlp; AAC first across all clients, Opus only when no client has AAC), `refresh` for 403 |
 | `core/src/streaming/innertube.rs` | both InnerTube clients on one session, per-request client identity, AAC/MP4 pass then Opus/WebM pass |

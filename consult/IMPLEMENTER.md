@@ -60,8 +60,10 @@ When done, post ONE comment on the issue titled `## IMPLEMENTATION REPORT`:
 4. Deviations from the decision (none is the expected answer).
 5. Limitations, stated plainly: anything not verified live or not tested.
 6. Commands run at Tier 2 (see GATE TIERS): the working-tree clippy and full
-   test, then the clean-checkout clippy and full test, each with its wall time,
-   plus the clean-checkout SHA and the test count.
+   test with wall times, the SHA at which `git status --porcelain` was empty
+   (no untracked source files), the CI run URL for that SHA, and the test
+   count. (Process change, REVIEW #26: the local fresh-clone Tier 2 run is
+   replaced by the clean-status check plus the CI run for the exact SHA.)
 
 Do not close the issue. Close it only after the Consultant posts
 `## REVIEW: ACCEPTED`, using `state_reason` `completed`.
@@ -111,12 +113,18 @@ INFI_REQUIRE_FFMPEG=1 cargo test
 
 The second clippy line is required whenever the change touches code behind the
 off-by-default `test-knob` feature: the default run does not compile that code
-(REVIEW #16). Run it both here and in the fresh clone.
+(REVIEW #16).
 
-Run those in the working tree, then in a fresh clone at the pushed SHA with its
-own `CARGO_TARGET_DIR` (never the working tree's) and the same commands. Cite
-the SHA and the wall times in the report. A report measured only on a working
-tree does not count: the committed tree is what merges.
+Run those in the working tree before every report; the working-tree Tier 2
+(clippy, `test-knob`, the full test suite including the device tests) stays
+mandatory. Then push and cite two further checks in place of the old local
+fresh-clone run (process change, REVIEW #26): (1) `git status --porcelain` is
+empty at the pushed SHA, with no untracked source files, so the working tree
+is the committed tree; and (2) the CI run for that exact SHA is green (see the
+CI paragraph below). Cite the SHA, the wall times, the clean-status check and
+the CI run URL in the report. A full cold clean-checkout build with an empty
+target directory is Tier 3 only: at the end of each phase and whenever a
+dependency version changes.
 
 **Disposable artifacts are deleted after use (owner rule, 2026-12-13).**
 Anything created only to produce evidence — fresh-clone directories and their

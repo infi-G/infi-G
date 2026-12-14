@@ -371,3 +371,14 @@ bump is a reviewed change rather than a silent `cargo update`. The old
   spec `27d. The LGPL Compliance Notice`. Nothing links FFmpeg today.
 - `LICENSES/` holds the full MPL-2.0 text and `NOTICE`.
 - No dependency is added without an entry in this file.
+
+## Lyrics model and cache (DECISION #28, B4.2, 2026-12-14)
+
+No provider is contacted in B4.2 and no dependency is added. The model
+(`core/src/lyrics/model.rs`) is plain serde data at four timing levels
+(syllable, word, line, static) with provenance and an optional five-signal
+score breakdown; the cache (`0003_lyrics_cache.sql`, replacing the unused
+0001 placeholder) stores parsed winner/runner-up payloads — no full
+provider URLs, no credentials. Provider endpoints, response fields and
+rate limits are recorded here in #27 before each adapter is written.
+

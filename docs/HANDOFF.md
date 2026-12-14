@@ -11,12 +11,12 @@ is next, and what is blocking.
 | Field | Value |
 | --- | --- |
 | Agent | **deepseek-opencode** |
-| Date and time | 2026-12-13 (session 27, senior REVIEW follow-ups for #21/#23/#25 + #18 measurement + tracing consultation) |
-| Issue and decision | Senior REVIEWs ACCEPTED #18/#19/#20/#21 with follow-ups; DECISIONs on #23/#25 implemented. Follow-up reports posted per issue; #22/#20 closed completed, #19/#21/#18 closed after their follow-ups, #23/#25 await REVIEW. Next: wait for senior's next DECISION (no B4) |
-| Last green commit and test count | the `#21:` handoff commit (tip of `main`); **199** tests (192 lib, 1 loader cancellation, 4 Opus conformance, 1 Opus throughput, 1 Opus mutation); clippy clean with and without `test-knob`, Tier 2 clean in the working tree and in a fresh clone at the pushed SHA |
+| Date and time | 2026-12-14 (session 28, B4.2 lyrics model/cache #28; #26 closed after REVIEW ACCEPTED) |
+| Issue and decision | #26 closed completed after REVIEW ACCEPTED. DECISIONs implemented in order #28 (B4.2 model+cache), then #27 (B4.1 fan-out), then #29 (B4.3 metadata). Tier 2 process change from #26 REVIEW applied (clean status + CI per commit; cold Tier 3 at phase end) |
+| Last green commit and test count | the `#28:` commit (tip of `main`); **215** tests (208 lib, 1 loader cancellation, 4 Opus conformance, 1 Opus throughput, 1 Opus mutation); clippy clean with and without `test-knob`; Tier 2 in the working tree, clean status + CI url per report (REVIEW #26) |
 | WIP branch | none — work is on `main`, pushed |
 | Acceptance items done | #8 M1.5, #11, #10, #4, #9, #12, #13, #14, #17, #16, #15, #20, #21 B3.1-B3.3 + region fix, #23, #25, #18 measurement |
-| Acceptance items remaining | (a) senior REVIEWs of #23/#25 reports; (b) next DECISION before B4; (c) M2 UI-side 80 ms debounce + cancellation in M7; (d) UI implementation starts after B7 |
+| Acceptance items remaining | (a) #27 B4.1 lyrics fan-out/scoring; (b) #29 B4.3 metadata chain; (c) senior REVIEWs of #28/#27/#29 reports; (d) M2 UI-side debounce in M7; (e) UI after B7. No B5 until the next DECISION |
 | Commands to resume | `cd /c/Users/aryan/Documents/infi-G && git status && cargo clippy --all-targets -- -D warnings && INFI_REQUIRE_FFMPEG=1 cargo test` (Tier 2; see `consult/IMPLEMENTER.md`) |
 
 Related docs:
@@ -32,6 +32,15 @@ Related docs:
   `consultation-needed`.
 
 ---
+
+## 2026-12-14 — Session 28: B4.2 lyrics model and cache (#28), #26 closed
+
+- **#26 closed completed** after senior REVIEW ACCEPTED; the Tier 2
+  process change from that review is in this commit (clean-status + CI
+  per commit; cold Tier 3 at phase end only).
+- **#28** (`#28:` commit): `core/src/lyrics/` model (four timing levels,
+  provenance, score breakdown) + `lyrics_cache` cache over migration
+  `0003` (replaces the unused 0001 placeholder). Next: #27, then #29.
 
 ## 2026-12-13 — Session 27: senior review follow-ups (#21 region, #23, #25, #18 measurement)
 

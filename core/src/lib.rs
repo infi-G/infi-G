@@ -12,6 +12,7 @@
 pub mod db;
 pub mod error;
 pub mod logging;
+pub mod lyrics;
 pub mod playback;
 pub mod quality;
 pub mod streaming;
@@ -20,6 +21,10 @@ pub mod streaming;
 mod test_support;
 
 pub use error::{with_retry, AppError, AuthAction, ErrorSource};
+pub use lyrics::{
+    Lyrics, LyricsCacheEntry, LyricsCacheLookup, LyricsGranularity, LyricsLine,
+    LyricsProvenance, LyricsSyllable, LyricsWord, ScoreBreakdown,
+};
 pub use playback::{
     Advance, ChannelFormat, DecodedStream, PlaybackState, Player, PlayerEvent, Previous, Queue,
     QueueItem, RepeatMode, StreamRefresher,

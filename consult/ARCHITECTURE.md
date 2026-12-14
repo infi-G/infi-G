@@ -85,6 +85,7 @@ cannot run ahead of audible audio.
 | `error` | 4-way classification + `with_retry` | only `Transient` is retried; `Permanent`/`Auth`/`NotFound` return immediately |
 | `quality` | tiers, overrides, device detection | overrides beat tier; `Performance` never degrades further |
 | `logging` | rotating `infi-g.log`, `errors.log` mirror, crash dumps, panic hook, dependency-free `tracing` subscriber (`install_tracing`: bounded channel + writer thread into `LogWriter`, DECISION #26) | logging never panics and never takes the app down; tracing callers never block (non-blocking hand-off, drops counted) |
+| `lyrics` | lyrics model + cache (DECISION #28, B4.2): plain serde `Lyrics` at four timing levels (syllable/word/line/static) with provenance and score breakdown, and the `lyrics_cache` store (migration `0003`) deciding freshness on read | a corrupt or wrong-version row is a miss, never an error; freshness: positive fresh 30 d / usable 365 d, negative 24 h, duration drift over 3 s is a miss; background prune to 4,500 rows past a 5,000 cap, never on the read path |
 | `db` | dual SQLite pools + embedded migrations | one writer; readers are read-only; WAL |
 | `streaming::cache` | `stream_cache` rows | 4 h trust, 6 h ceiling; expired or unknown client = miss |
 | `streaming::resolve` | `StreamSource`, `ResolveChain`, `refresh` | transient advances, permanent stops; an exhausted chain is transient unless every client lacked AAC and Opus (DECISION #7, #16); a failed resolve is never cached |
@@ -199,7 +200,13 @@ fresh stream reports a different total length the spool restarts at byte 0.
   `(kind, region, language)` and stores `fetched_at` / `fresh_until` /
   `stale_until` plus the serialised `ShelfFeed`; a stale-but-usable entry is
   served immediately while a background refresh rewrites it (DECISION #21,
-  B3.3).
+  B3.3). `lyrics_cache` (replaced by `0003_lyrics_cache.sql`, DECISION #28)
+  is keyed by the namespaced track id and stores the parsed winner and
+  runner-up `Lyrics` as versioned JSON with `schema_version`, `audio_ms`,
+  `fetched_at` / `fresh_until` / `stale_until` / `negative_until` and
+  `last_used_at`; a positive entry is fresh 30 days and usable 365, a
+  negative entry is respected 24 h, and an audio-length drift over 3 s is
+  a miss. No full provider URL or credential is stored.
 
 Rule: **expiry is a read-side decision**. A background pruner only reclaims
 space; it never changes behaviour.
@@ -235,7 +242,7 @@ This section is the reason this document exists. **Weakening any row requires a
 | Format (per stream) | AAC/MP4 → Opus/WebM | **implemented** (DECISION #16, 2026-12-11): every client is asked for AAC first; only when no client has AAC are the same clients asked for Opus/WebM, in client order. AAC from any client beats Opus from any client; one stream is returned |
 | Expired URL mid-playback | `ResolveChain::refresh` (invalidate + resolve) | **implemented and wired** (DECISION #6): a 403/410 in the spool refreshes and resumes at the next unwritten byte |
 | Decoder | symphonia → Opus wrapper → FFmpeg | symphonia for AAC/FLAC/MP3 and the demuxers; **Opus in WebM decoded by the pure-Rust `rusty-opus`** (DECISION #4, swapped in by #12, 2026-12-08); FFmpeg still not linked |
-| Lyrics (M5) | parallel fetch of every provider, scored selection with audio-length match first, chain order as the tie-break (owner-approved 2026-12-07); numbers fixed by the M5 DECISION | not implemented |
+| Lyrics (M5) | cache first (DECISION #28); on a miss, parallel fetch of every provider, scored selection with audio-length match first, chain order as the tie-break (owner-approved 2026-12-07); weights and gates fixed by DECISION #27 | model + cache implemented (DECISION #28, B4.2); parallel fetch and scoring are #27 |
 | Metadata (M5) | Deezer → iTunes → MusicBrainz → CAA | not implemented |
 | Artwork quality | tier default → explicit override → 250 px fallback | policy in `quality`, no renderer yet |
 | Playback path | progressive spool → decode → output | single path; the loader hands the stream over at 128 KiB and playback reads the growing spool (DECISION #3, #8; M1.5 complete) |

@@ -988,3 +988,39 @@ invariant 10), `consult/STATE.md`, `docs/ONBOARDING.md` and
 `docs/HANDOFF.md` updated. Commit: the `#26:` commit on `main`. Status:
 implemented, report to follow.
 
+---
+
+## #28 — The lyrics model and the `lyrics_cache` (B4.2)
+
+Ruling (2026-12-14, Two-Way Door for the cache): option 1 — one typed,
+serde-able model carrying four timing levels (syllable, word, line,
+static) and one cache row per track holding the winner and runner-up
+with source, score breakdown and timing level. Done before #27; #27
+builds the fan-out on this model.
+
+Implementation: `core/src/lyrics/model.rs` (`Lyrics`, `LyricsLine`,
+`LyricsWord`, `LyricsSyllable`, `LyricsProvenance`, `ScoreBreakdown`,
+`LyricsGranularity` with the highest level present computed and stored;
+no lifetimes or generics) and `core/src/lyrics/cache.rs` over migration
+`0003_lyrics_cache.sql`, which replaces the placeholder `lyrics_cache`
+from `0001_initial.sql` (no code wrote to it). Freshness on read:
+positive fresh 30 days, usable 365; negative respected 24 h; offline any
+non-corrupt entry usable; audio-length drift over 3 s is a miss; corrupt
+or wrong-version rows are misses logged once at WARN; the runner-up
+stands in for an unreadable winner; row cap 5,000 with a background
+prune to 4,500 (never on the read path); `last_used_at` stamped in the
+background at most once a day. Revalidation replaces the winner only on
+a score gain of at least 5 points (`lyrics_cache_replace_if_better`).
+No provider, scoring or UI code in this issue.
+
+Also in this commit: the Tier 2 process change from the REVIEW of #26 —
+the local fresh-clone Tier 2 run is replaced by an empty
+`git status --porcelain` (no untracked source files) at the pushed SHA
+plus the green CI run for that SHA; the working-tree Tier 2 stays
+mandatory and the cold clean-checkout build stays at Tier 3.
+
+No new crate; `Cargo.lock` unchanged. Docs updated:
+`consult/ARCHITECTURE.md` (module map, §5, §7), `consult/STATE.md`,
+`docs/API_DECISIONS.md`, `docs/HANDOFF.md`, `consult/IMPLEMENTER.md`.
+Status: implemented, report to follow.
+
