@@ -47,7 +47,7 @@ pub trait LyricsProvider: Send + Sync {
     fn fetch<'a>(&'a self, query: &'a LyricsQuery) -> BoxFuture<'a, Result<Vec<LyricsCandidate>, ProviderError>>;
 }
 
-fn http_client() -> reqwest::Client {
+pub(crate) fn http_client() -> reqwest::Client {
     reqwest::Client::builder()
         .user_agent(user_agent())
         .build()
@@ -63,7 +63,7 @@ fn retry_after_secs(headers: &reqwest::header::HeaderMap) -> u64 {
 }
 
 /// GET `url`: body text on 2xx, empty-ok on 404, rate-limit on 429.
-async fn get_text(
+pub(crate) async fn get_text(
     client: &reqwest::Client,
     url: &str,
 ) -> Result<Option<String>, ProviderError> {

@@ -21,7 +21,7 @@ features (playlist import, scrobbling, private playlists).
 | M2 search | **backend half built**: suggestions, four-group parallel search (songs + videos, albums, artists, playlists; live `20/20/10/20`), continuation pagination for all groups, local FTS fallback for songs/albums/artists (playlists empty `local` until M4), offline prefix cache; the UI-side debounce/cancellation/play-from-dropdown moved to M7 |
 | M3 home feed | **browse backend built (B3.2+B3.3)**: `streaming::browse` shared shelf model for home/charts/moods-genres, region resolution (never written back), `browse_cache` stale-while-revalidate; "Listen again" from play history still later |
 | M4 library/playlists/queue | queue state machine done (`playback::queue`, 12 tests); library and playlists not started |
-| M5 lyrics/metadata | **B4.1+B4.2 done** (DECISIONS #28/#27): model, cache, parallel scored fan-out over ytm/unison/lrclib/lrcmux/plain; B4.3 metadata (#29) decided, next |
+| M5 lyrics/metadata | **B4 done** (DECISIONS #28/#27/#29): lyrics model+cache, parallel scored lyrics fan-out, and the metadata chain (Deezer/iTunes/MusicBrainz → CAA) with `metadata_cache`; next waits for the next DECISION (no B5) |
 | M6 downloads/scrobble/settings | not started (FFmpeg CLI already installed for transcode) |
 | M7 Compose desktop shell | not started |
 | M8 Android | not started — **no Android SDK on this machine** (`ANDROID_HOME` empty) |

@@ -1058,3 +1058,41 @@ stop-and-consult threshold (>2 of 10 wrong) was not triggered.
 map, §7, §11), `consult/STATE.md`, `docs/API_DECISIONS.md`,
 `docs/HANDOFF.md`. Status: implemented, report to follow.
 
+---
+
+## #29 — The metadata chain: matching, precedence, provenance, artwork (B4.3)
+
+Ruling (2026-12-14, Two-Way Door): option 1, two stages — Deezer/iTunes/
+MusicBrainz asked at the same time (4 s each, 6 s stage deadline,
+limiters Deezer 0.1 s / iTunes 3 s / MusicBrainz 1.1 s); the
+best-matching record anchors; fields merge from anchor-matching records
+by precedence Deezer → iTunes → MusicBrainz, each with provenance (and
+a recorded differing alternative); stage 2 asks the Cover Art Archive
+only with a MusicBrainz release id. Done after #27.
+
+Implementation: `core/src/metadata/record.rs` (plain-data record —
+`isrc`, `album`, `release_date`, `genres`, `track_number`, `explicit`,
+`label`, MusicBrainz ids, artwork URLs — with per-field provenance;
+title/artist/duration never written back), ISRC/fuzzy matching and the
+anchor/merge logic (sharing #27's text helpers), `providers.rs`
+(Deezer/iTunes/MusicBrainz search + CAA; research recorded first in
+`docs/API_DECISIONS.md`, commit `3ddcefe`), `service.rs` (limiters,
+stage timing, one INFO line with no URLs/values), and `cache.rs` over
+migration `0004_metadata_cache.sql` (fresh 30 d / usable 365 d,
+negative 24 h, offline usable, corrupt = miss, 20,000-row cap pruned
+to 18,000 in the background). Artwork: one URL per size class
+(250/500/1200) when offered; no image bytes downloaded or cached.
+
+Live probe (`cargo run --example metadata`, 10 tracks): 8 clean matches
+with correct album/genre/date/track and sources recorded (iTunes
+carrying most fields today); Wiz Khalifa partial (MusicBrainz only);
+Nirvana matched a bootleg-live MusicBrainz recording (1 questionable);
+Despacito no match because the probe-supplied duration (282 s) differed
+from every provider duration (~229 s) beyond the 3 s rule. 1 of 10
+looks wrong — under the >2 stop-and-consult threshold; no threshold was
+adjusted. Deezer search returned zero rows on every query (recorded in
+`docs/API_DECISIONS.md`); its parser is built and tested. `Cargo.lock`
+unchanged. Docs updated: `consult/ARCHITECTURE.md` (module map, §5, §7,
+§11), `consult/STATE.md`, `docs/API_DECISIONS.md`, `docs/HANDOFF.md`.
+Status: implemented, report to follow.
+

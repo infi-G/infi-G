@@ -86,6 +86,7 @@ cannot run ahead of audible audio.
 | `quality` | tiers, overrides, device detection | overrides beat tier; `Performance` never degrades further |
 | `logging` | rotating `infi-g.log`, `errors.log` mirror, crash dumps, panic hook, dependency-free `tracing` subscriber (`install_tracing`: bounded channel + writer thread into `LogWriter`, DECISION #26) | logging never panics and never takes the app down; tracing callers never block (non-blocking hand-off, drops counted) |
 | `lyrics` | lyrics model + cache (DECISION #28, B4.2) and parallel fetch with scored selection (DECISION #27, B4.1): plain serde `Lyrics` at four timing levels with provenance and score breakdown, the `lyrics_cache` store (migration `0003`), shared name/text normalisation (`text`), LRC/TTML/plain parsers (`parsers`), gates + five-signal scoring (`score`), provider adapters (`providers`: ytm, unison, lrclib, lrcmux, plain), and the cache-first fan-out service (`service`, 5 s/provider, 6 s deadline, 90+ early-accept with 300 ms grace) | a corrupt or wrong-version row is a miss, never an error; nothing passing the gates (or scoring under 60) means no lyrics, never wrong lyrics; at most one request per provider per track, rate-limit windows honoured in memory; the fan-out never runs on the audio thread and logs one INFO line with no lyric text or URLs |
+| `metadata` | metadata chain (DECISION #29, B4.3): stage-1 Deezer/iTunes/MusicBrainz search at once (limiters 0.1 s/3 s/1.1 s, 4 s each, 6 s stage deadline), ISRC-or-fuzzy matching (title ≥0.85, artist ≥0.70, duration ≤3 s), anchor + precedence merge (Deezer → iTunes → MusicBrainz) with per-field provenance, stage-2 Cover Art Archive artwork URLs only, and the `metadata_cache` store (migration `0004`) | title/artist/duration are never written back; a record that does not match supplies nothing and a missing field stays missing; MusicBrainz is the only source of MB ids; no image bytes downloaded or cached; metadata never blocks or fails a load/play |
 | `db` | dual SQLite pools + embedded migrations | one writer; readers are read-only; WAL |
 | `streaming::cache` | `stream_cache` rows | 4 h trust, 6 h ceiling; expired or unknown client = miss |
 | `streaming::resolve` | `StreamSource`, `ResolveChain`, `refresh` | transient advances, permanent stops; an exhausted chain is transient unless every client lacked AAC and Opus (DECISION #7, #16); a failed resolve is never cached |
@@ -206,7 +207,11 @@ fresh stream reports a different total length the spool restarts at byte 0.
   `fetched_at` / `fresh_until` / `stale_until` / `negative_until` and
   `last_used_at`; a positive entry is fresh 30 days and usable 365, a
   negative entry is respected 24 h, and an audio-length drift over 3 s is
-  a miss. No full provider URL or credential is stored.
+  a miss. No full provider URL or credential is stored. `metadata_cache`
+  (`0004_metadata_cache.sql`, DECISION #29) mirrors that shape for the
+  merged metadata record (fresh 30 d / usable 365 d, negative 24 h, row
+  cap 20,000 pruned to 18,000 in the background); it stores URLs only,
+  never artwork bytes.
 
 Rule: **expiry is a read-side decision**. A background pruner only reclaims
 space; it never changes behaviour.
@@ -243,7 +248,7 @@ This section is the reason this document exists. **Weakening any row requires a
 | Expired URL mid-playback | `ResolveChain::refresh` (invalidate + resolve) | **implemented and wired** (DECISION #6): a 403/410 in the spool refreshes and resumes at the next unwritten byte |
 | Decoder | symphonia → Opus wrapper → FFmpeg | symphonia for AAC/FLAC/MP3 and the demuxers; **Opus in WebM decoded by the pure-Rust `rusty-opus`** (DECISION #4, swapped in by #12, 2026-12-08); FFmpeg still not linked |
 | Lyrics (M5) | cache first (DECISION #28); on a miss, parallel fetch of every provider, scored selection with audio-length match first, chain order as the tie-break (owner-approved 2026-12-07); weights and gates fixed by DECISION #27 | **implemented** (DECISIONS #28/#27): every provider asked at once (5 s each, 6 s deadline, 90+ early-accept with 300 ms grace), hard gates G1–G5 then five-signal scoring, winner/runner-up at 60+ cached; lrc.red recorded unavailable (two requests needed, over the one-request rule) — see `docs/API_DECISIONS.md` |
-| Metadata (M5) | Deezer → iTunes → MusicBrainz → CAA | not implemented |
+| Metadata (M5) | Deezer → iTunes → MusicBrainz (stage 1, merged by precedence with provenance) → CAA artwork (stage 2) | **implemented** (DECISION #29, B4.3): ISRC/fuzzy matching, anchor merge, MB ids only from MusicBrainz, `metadata_cache` (fresh 30 d / usable 365 d, negative 24 h); Deezer search currently returns zero rows upstream (recorded in `docs/API_DECISIONS.md`), so iTunes/MusicBrainz carry the chain today |
 | Artwork quality | tier default → explicit override → 250 px fallback | policy in `quality`, no renderer yet |
 | Playback path | progressive spool → decode → output | single path; the loader hands the stream over at 128 KiB and playback reads the growing spool (DECISION #3, #8; M1.5 complete) |
 
@@ -363,6 +368,8 @@ so a bump is a deliberate version change rather than a re-applied hand fix
 
 | 24 | Lyrics scoring weights are a first calibration without field data (DECISION #27); wrong-version risk is mitigated by gates + consensus, not eliminated | a measured wrong-lyrics rate on real tracks retunes the weights under a new DECISION | #27 |
 | 25 | lrc.red not built: its search returns metadata only, so lyrics need a second request, over the one-request-per-provider-per-track rule as written | a DECISION revisiting that rule for two-request providers | #27 |
+| 26 | Deezer `/search/track` returned totals with zero rows for every query on 2026-12-14 (anonymous rows withheld upstream; `/track/{id}` still answers), so the Deezer stage contributes no candidates today | re-probe Deezer search when the chain is next touched; if rows return, no code change is needed (the parser is built) | #29 |
+| 27 | Metadata matching thresholds (title 0.85 / artist 0.70 / duration 3 s) are a first calibration; the live probe matched a bootleg-live Nirvana recording within them | a measured mismatch rate in field use retunes the thresholds under a new DECISION | #29 |
 ---
 
 ## 12. How to verify the current state

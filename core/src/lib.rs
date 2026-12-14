@@ -13,6 +13,7 @@ pub mod db;
 pub mod error;
 pub mod logging;
 pub mod lyrics;
+pub mod metadata;
 pub mod playback;
 pub mod quality;
 pub mod streaming;
@@ -25,6 +26,10 @@ pub use lyrics::{
     Lyrics, LyricsCacheEntry, LyricsCacheLookup, LyricsCandidate, LyricsGranularity, LyricsLine,
     LyricsOutcome, LyricsProvider, LyricsProvenance, LyricsQuery, LyricsService, LyricsSyllable,
     LyricsWord, ScoreBreakdown,
+};
+pub use metadata::{
+    ArtworkEntry, MetadataFields, MetadataProvider, MetadataQuery, MetadataRecord,
+    MetadataService, MusicBrainzIds,
 };
 pub use playback::{
     Advance, ChannelFormat, DecodedStream, PlaybackState, Player, PlayerEvent, Previous, Queue,

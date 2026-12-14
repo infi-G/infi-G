@@ -16,7 +16,7 @@ is next, and what is blocking.
 | Last green commit and test count | the `#28:` commit (tip of `main`); **215** tests (208 lib, 1 loader cancellation, 4 Opus conformance, 1 Opus throughput, 1 Opus mutation); clippy clean with and without `test-knob`; Tier 2 in the working tree, clean status + CI url per report (REVIEW #26) |
 | WIP branch | none — work is on `main`, pushed |
 | Acceptance items done | #8 M1.5, #11, #10, #4, #9, #12, #13, #14, #17, #16, #15, #20, #21 B3.1-B3.3 + region fix, #23, #25, #18 measurement |
-| Acceptance items remaining | (a) #29 B4.3 metadata chain; (b) senior REVIEWs of #28/#27/#29 reports; (c) M2 UI-side debounce in M7; (d) UI after B7. No B5 until the next DECISION |
+| Acceptance items remaining | (a) senior REVIEWs of #28/#27/#29 reports; (b) M2 UI-side debounce in M7; (c) UI after B7. No B5 until the next DECISION. B4 phase complete (#28/#27/#29) |
 | Commands to resume | `cd /c/Users/aryan/Documents/infi-G && git status && cargo clippy --all-targets -- -D warnings && INFI_REQUIRE_FFMPEG=1 cargo test` (Tier 2; see `consult/IMPLEMENTER.md`) |
 
 Related docs:
@@ -30,6 +30,15 @@ Related docs:
   `PLAYBOOK.md`, authoritative `PROJECT.md` / `ARCHITECTURE.md`, `STATE.md`,
   `DECISIONS-GIVEN.md`; live consultations are GitHub issues labelled
   `consultation-needed`.
+
+---
+
+## 2026-12-14 — Session 28 (continued): B4.3 metadata chain (#29)
+
+- Research recorded first (`3ddcefe`); chain in the `#29:` commit.
+  Live probe: 8 clean matches, 1 questionable (bootleg Nirvana), 1
+  no-match on a wrong probe duration; Deezer search returns zero rows
+  upstream today (parser built). Cold Tier 3 at this phase end.
 
 ---
 
