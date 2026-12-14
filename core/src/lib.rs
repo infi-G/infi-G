@@ -11,6 +11,7 @@
 
 pub mod db;
 pub mod error;
+pub mod library;
 pub mod logging;
 pub mod lyrics;
 pub mod metadata;
@@ -31,9 +32,13 @@ pub use metadata::{
     ArtworkEntry, MetadataFields, MetadataProvider, MetadataQuery, MetadataRecord,
     MetadataService, MusicBrainzIds,
 };
+pub use library::{
+    AccountKind, AccountStatus, ImportCredentials, ImportTarget, LibraryService, LibraryTrack,
+    Playlist,
+};
 pub use playback::{
     Advance, ChannelFormat, DecodedStream, PlaybackState, Player, PlayerEvent, Previous, Queue,
-    QueueItem, RepeatMode, StreamRefresher,
+    QueueItem, QueueSnapshot, RepeatMode, StreamRefresher,
 };
 pub use quality::{AnimationLevel, ImageQuality, QualityConfig, QualityTier};
 pub use streaming::{

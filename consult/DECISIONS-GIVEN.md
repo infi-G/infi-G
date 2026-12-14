@@ -1096,3 +1096,36 @@ unchanged. Docs updated: `consult/ARCHITECTURE.md` (module map, §5, §7,
 §11), `consult/STATE.md`, `docs/API_DECISIONS.md`, `docs/HANDOFF.md`.
 Status: implemented, report to follow.
 
+---
+
+## #30 — Library, playlists, queue persistence and imports (B5)
+
+Status note: implemented on the owner's direct instruction after the
+B5 plan review, **ahead of a senior DECISION on #30** (none had been
+posted). The policy choices the issue left open were taken as follows
+and are the review surface: whole-queue JSON snapshot saved by the
+caller on meaningful changes; per-source namespaced track ids with no
+cross-source merging; track-ended persists `play_history` plus a
+pending `scrobble_events` row that B6 drains; import credentials are
+per-call only and never stored (keyring decision belongs to B6).
+
+Implementation: `core/src/library/` (model/store/service) over the
+`0001` tables plus migration `0005_library.sql` (`queue_persistence`,
+`scrobble_events`); `Queue::snapshot`/`Queue::restore` in
+`playback::queue` (corrupt indices rebuild, never panic); account
+status per kind in `accounts` (secrets never persisted); adapters for
+Spotify (client-credentials when supplied, else `not_configured`),
+YTM (public playlist pages via the vendored session), Subsonic
+(md5 token auth implemented in-tree against RFC 1321 vectors) and
+Jellyfin (login + items); Apple Music and Tidal recorded unavailable
+(developer app / MusicKit key needed) behind the same trait. Research
+recorded first in `docs/API_DECISIONS.md` (commit `d88f589`); no live
+accounts existed to probe, so scripted-server tests pin the shapes.
+
+Guest mode: local playlists CRUD, liked songs and recently played
+work with no login and no network. A failed/unconfigured import
+writes only its account-status row. `Cargo.lock` unchanged. Docs
+updated: `consult/ARCHITECTURE.md` (module map, §7, §11),
+`consult/STATE.md`, `docs/API_DECISIONS.md`, `docs/HANDOFF.md`.
+Status: implemented, report to follow.
+

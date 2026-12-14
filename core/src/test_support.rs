@@ -151,6 +151,68 @@ pub mod http {
         }
     }
 
+    /// Serve a sequence of whole bodies (last repeats), for multi-step
+    /// flows (token then items, login then items). Each request is
+    /// counted in `ranges` like [`serve`].
+    pub fn serve_sequence(bodies: Vec<Vec<u8>>) -> Server {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind test server");
+        let port = listener.local_addr().expect("addr").port();
+        let ranges = Arc::new(Mutex::new(Vec::new()));
+        let seen = Arc::clone(&ranges);
+        let queue = Arc::new(Mutex::new(std::collections::VecDeque::from(bodies)));
+        let last = Arc::new(Mutex::new(Vec::<u8>::new()));
+
+        std::thread::spawn(move || {
+            for incoming in listener.incoming() {
+                let Ok(mut stream) = incoming else { break };
+                let request = read_request(&mut stream);
+                // Consume a POST body before answering, or the client
+                // fails writing it (token/login flows).
+                let content_length: usize = request
+                    .lines()
+                    .find_map(|line| {
+                        let lower = line.to_ascii_lowercase();
+                        lower
+                            .strip_prefix("content-length:")
+                            .and_then(|value| value.trim().parse().ok())
+                    })
+                    .unwrap_or(0);
+                if content_length > 0 {
+                    let mut body = vec![0u8; content_length];
+                    let _ = stream.read_exact(&mut body);
+                }
+                let range = request
+                    .lines()
+                    .find(|line| line.to_ascii_lowercase().starts_with("range:"))
+                    .unwrap_or("")
+                    .to_owned();
+                seen.lock().expect("ranges").push(range);
+
+                let body = {
+                    let mut queue = queue.lock().expect("queue");
+                    match queue.pop_front() {
+                        Some(body) => {
+                            *last.lock().expect("last") = body.clone();
+                            body
+                        }
+                        None => last.lock().expect("last").clone(),
+                    }
+                };
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                let _ = stream.write_all(&body);
+            }
+        });
+
+        Server {
+            url: format!("http://127.0.0.1:{port}/audio"),
+            ranges,
+        }
+    }
+
     fn read_request(stream: &mut TcpStream) -> String {
         let mut bytes = Vec::new();
         let mut byte = [0u8; 1];

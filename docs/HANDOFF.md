@@ -16,7 +16,7 @@ is next, and what is blocking.
 | Last green commit and test count | the `#28:` commit (tip of `main`); **215** tests (208 lib, 1 loader cancellation, 4 Opus conformance, 1 Opus throughput, 1 Opus mutation); clippy clean with and without `test-knob`; Tier 2 in the working tree, clean status + CI url per report (REVIEW #26) |
 | WIP branch | none — work is on `main`, pushed |
 | Acceptance items done | #8 M1.5, #11, #10, #4, #9, #12, #13, #14, #17, #16, #15, #20, #21 B3.1-B3.3 + region fix, #23, #25, #18 measurement |
-| Acceptance items remaining | (a) senior REVIEWs of #28/#27/#29 reports; (b) M2 UI-side debounce in M7; (c) UI after B7. No B5 until the next DECISION. B4 phase complete (#28/#27/#29) |
+| Acceptance items remaining | (a) senior REVIEWs of #28/#27/#29/#30 reports; (b) M2 UI-side debounce in M7; (c) UI after B7. B5 done on owner instruction ahead of a senior DECISION on #30; B6 waits for the next DECISION |
 | Commands to resume | `cd /c/Users/aryan/Documents/infi-G && git status && cargo clippy --all-targets -- -D warnings && INFI_REQUIRE_FFMPEG=1 cargo test` (Tier 2; see `consult/IMPLEMENTER.md`) |
 
 Related docs:
@@ -49,6 +49,15 @@ Related docs:
 - Fan-out + scoring implementation in the `#27:` commit; live probe
   (`--example lyrics`): 8 correct winners, 0 wrong, 2 correct G1
   no-lyrics (incl. a live-version candidate rejected).
+
+---
+
+## 2026-12-14 — Session 29: B5 library, playlists, queue persistence and imports (#30)
+
+- Owner-directed start ahead of a senior DECISION on #30 (none posted);
+  choices recorded in `consult/DECISIONS-GIVEN.md` #30 entry.
+- Research commit `d88f589`; library + imports in the `#30:` commit.
+  Cold Tier 3 at this phase end.
 
 ---
 

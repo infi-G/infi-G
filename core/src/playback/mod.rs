@@ -36,5 +36,5 @@ pub use decoder::{Decoded, DecodedStream, Seeked};
 pub use engine::{Player, PlayerEvent, PlaybackState};
 pub use loader::{Cancel, Loader};
 pub use output::AudioOutput;
-pub use queue::{Advance, Previous, Queue, QueueItem, RepeatMode, PREVIOUS_WINDOW_MS};
+pub use queue::{Advance, Previous, Queue, QueueItem, QueueSnapshot, RepeatMode, PREVIOUS_WINDOW_MS};
 pub use refresh::StreamRefresher;

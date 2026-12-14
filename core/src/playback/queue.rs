@@ -324,6 +324,84 @@ impl Queue {
         self.seed = x;
         x.wrapping_mul(0x2545_F491_4F6C_DD1D)
     }
+
+    /// Capture the whole queue state for persistence (DECISION #30, B5):
+    /// items, play order, cursor, history, shuffle/repeat and seed.
+    pub fn snapshot(&self) -> QueueSnapshot {
+        QueueSnapshot {
+            items: self.items.clone(),
+            order: self.order.clone(),
+            cursor: self.cursor,
+            history: self.history.clone(),
+            shuffle: self.shuffle,
+            repeat: self.repeat,
+            seed: self.seed,
+        }
+    }
+
+    /// Restore a snapshot. Corrupt indices (out of range, duplicates,
+    /// missing tracks) fall back to a rebuilt order so a damaged row
+    /// can never panic or wedge the queue.
+    pub fn restore(snapshot: QueueSnapshot) -> Queue {
+        let len = snapshot.items.len();
+        let original_order = snapshot.order.clone();
+        let mut order: Vec<usize> = snapshot
+            .order
+            .into_iter()
+            .filter(|index| *index < len)
+            .collect();
+        order.dedup();
+        let mut seen = std::collections::HashSet::new();
+        order.retain(|index| seen.insert(*index));
+        if order.len() != len {
+            // Rebuild a complete order; keep the snapshot's cursor track
+            // (when still valid) as the current one.
+            let keep = if snapshot.cursor < original_order.len() {
+                let kept = original_order[snapshot.cursor];
+                (kept < len).then_some(kept)
+            } else {
+                None
+            };
+            let mut queue = Queue {
+                items: snapshot.items,
+                order: Vec::new(),
+                cursor: 0,
+                history: Vec::new(),
+                shuffle: snapshot.shuffle,
+                repeat: snapshot.repeat,
+                seed: snapshot.seed.max(1),
+            };
+            queue.rebuild_order(keep);
+            return queue;
+        }
+        let history = snapshot
+            .history
+            .into_iter()
+            .filter(|cursor| *cursor < order.len())
+            .collect();
+        Queue {
+            items: snapshot.items,
+            cursor: snapshot.cursor.min(order.len().saturating_sub(1)),
+            order,
+            history,
+            shuffle: snapshot.shuffle,
+            repeat: snapshot.repeat,
+            seed: snapshot.seed.max(1),
+        }
+    }
+}
+
+/// A serialisable queue state (DECISION #30, B5): plain data, restored
+/// through [`Queue::restore`], which tolerates corrupt indices.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct QueueSnapshot {
+    pub items: Vec<QueueItem>,
+    pub order: Vec<usize>,
+    pub cursor: usize,
+    pub history: Vec<usize>,
+    pub shuffle: bool,
+    pub repeat: RepeatMode,
+    pub seed: u64,
 }
 
 #[cfg(test)]
@@ -480,6 +558,56 @@ mod tests {
 
         queue.replace(items(0), 0);
         assert!(queue.current().is_none());
+    }
+
+    #[test]
+    fn snapshot_round_trips_shuffle_repeat_and_cursor() {
+        let mut queue = Queue::with_seed(11);
+        queue.replace(items(6), 1);
+        queue.set_shuffle(true);
+        queue.set_repeat(RepeatMode::All);
+        let _ = queue.on_next();
+        let _ = queue.on_next();
+
+        let snapshot = queue.snapshot();
+        let json = serde_json::to_string(&snapshot).expect("serializes");
+        let restored: QueueSnapshot = serde_json::from_str(&json).expect("parses");
+        let restored = Queue::restore(restored);
+
+        assert_eq!(restored.items(), queue.items());
+        assert_eq!(restored.current(), queue.current());
+        assert_eq!(restored.shuffle(), queue.shuffle());
+        assert_eq!(restored.repeat(), queue.repeat());
+        // The restored queue advances exactly like the original
+        // (bounded: repeat-all wraps instead of stopping).
+        let mut original = queue;
+        let mut restored = restored;
+        for _ in 0..original.len() {
+            assert_eq!(restored.on_next(), original.on_next());
+        }
+    }
+
+    #[test]
+    fn restore_tolerates_corrupt_indices() {
+        let snapshot = QueueSnapshot {
+            items: items(3),
+            order: vec![0, 99, 0, 2],
+            cursor: 77,
+            history: vec![42],
+            shuffle: true,
+            repeat: RepeatMode::Off,
+            seed: 5,
+        };
+        let mut queue = Queue::restore(snapshot);
+        assert_eq!(queue.len(), 3);
+        assert!(queue.current().is_some());
+        // Advancing the rebuilt queue covers every track exactly once.
+        let mut seen = std::collections::HashSet::new();
+        seen.insert(id(queue.current().unwrap()).to_string());
+        while let Advance::Play(item) = queue.on_next() {
+            seen.insert(item.id);
+        }
+        assert_eq!(seen.len(), 3);
     }
 
     #[test]

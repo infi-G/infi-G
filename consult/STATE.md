@@ -20,7 +20,7 @@ features (playlist import, scrobbling, private playlists).
 | M1 streaming resolve + Windows playback | **complete**: resolve, progressive spool, decode, seek, refresh and Opus on real streams verified (#4/#8/#9/#10/#12) |
 | M2 search | **backend half built**: suggestions, four-group parallel search (songs + videos, albums, artists, playlists; live `20/20/10/20`), continuation pagination for all groups, local FTS fallback for songs/albums/artists (playlists empty `local` until M4), offline prefix cache; the UI-side debounce/cancellation/play-from-dropdown moved to M7 |
 | M3 home feed | **browse backend built (B3.2+B3.3)**: `streaming::browse` shared shelf model for home/charts/moods-genres, region resolution (never written back), `browse_cache` stale-while-revalidate; "Listen again" from play history still later |
-| M4 library/playlists/queue | queue state machine done (`playback::queue`, 12 tests); library and playlists not started |
+| M4 library/playlists/queue | **B5 done** (#30): library store (tracks/playlists/liked/recents), queue persistence across restarts, track-ended history + pending scrobble events for B6, account-status imports (Spotify/YTM/Subsonic/Jellyfin; Apple/Tidal not_configured) |
 | M5 lyrics/metadata | **B4 done** (DECISIONS #28/#27/#29): lyrics model+cache, parallel scored lyrics fan-out, and the metadata chain (Deezer/iTunes/MusicBrainz → CAA) with `metadata_cache`; next waits for the next DECISION (no B5) |
 | M6 downloads/scrobble/settings | not started (FFmpeg CLI already installed for transcode) |
 | M7 Compose desktop shell | not started |
@@ -41,6 +41,7 @@ DECISION.
 | `core/src/quality.rs` | four quality tiers, overrides, `detect_tier(ram_gb, cores, has_gpu)` |
 | `core/src/logging.rs` | rotating logs, `errors.log` mirror, crash dumps, panic hook, minimal dependency-free `tracing` subscriber (`install_tracing`/`flush_tracing`: bounded channel + writer thread into `LogWriter`, DECISION #26) |
 | `core/src/db/` + `migrations/0001_initial.sql` | dual SQLite pools (1 writer, N readers), full schema incl. FTS5 |
+| `core/src/library/` + `migrations/0005_library.sql` | library store + `LibraryService`: track upserts, playlist CRUD, liked songs, recents, queue snapshot persistence (`queue_persistence`), `play_history` + `scrobble_events` outbox written at track end, and imports behind account status — Spotify (client-credentials), YTM (public playlists), Subsonic (in-tree MD5 token), Jellyfin (login+items); Apple/Tidal `not_configured`; secrets never stored (DECISION #30) |
 | `core/src/lyrics/` + `migrations/0003_lyrics_cache.sql` | plain serde lyrics model at four timing levels (syllable/word/line/static) with provenance + score breakdown, and the `lyrics_cache` store: winner + runner-up per track, freshness on read (fresh 30 d / usable 365 d, negative 24 h, 3 s duration drift = miss), background prune past 5,000 rows (DECISION #28, B4.2) |
 | `core/src/streaming/cache.rs` | `stream_cache`, 4 h TTL, expired = miss, `invalidate`, `prune_expired` |
 | `core/src/streaming/resolve.rs` | `Client::CHAIN`, `StreamSource` trait, `ResolveChain` (cache → WEB_REMIX → ANDROID_VR → yt-dlp; AAC first across all clients, Opus only when no client has AAC), `refresh` for 403 |
