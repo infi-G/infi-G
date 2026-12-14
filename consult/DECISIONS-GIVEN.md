@@ -1129,3 +1129,39 @@ updated: `consult/ARCHITECTURE.md` (module map, §7, §11),
 `consult/STATE.md`, `docs/API_DECISIONS.md`, `docs/HANDOFF.md`.
 Status: implemented, report to follow.
 
+---
+
+## #31 — Downloads, scrobbling and settings (B6)
+
+Status note: implemented on the owner's direct instruction after the
+phase review (no senior DECISION on #31/#32 had been posted). Scope
+taken from the "can start cleanly" list: B6.1 downloads, B6.3
+settings/log-export/crash model, B6.2 ListenBrainz delivery, plus
+B7 preparation (facade inventory + headless harness). U0.x UI design
+explicitly excluded by the owner. **Last.fm is deferred**: it needs a
+registered API key/secret, which does not exist; the B5 outbox is
+provider-neutral so delivery can slot in later.
+
+Implementation: `core/src/downloads/` (FFmpeg CLI — `INFI_G_FFMPEG` →
+PATH, never linked — AAC/M4A or MP3 transcode with metadata embedded,
+ffprobe duration tolerance with decode fallback, migration `0006`
+job stamps), `core/src/settings/` (typed keys with defaults over the
+`settings` table, unknown keys preserved, in-tree stored-ZIP log
+export, plain-data `CrashReport` model + JSON), `core/src/scrobble/`
+(ListenBrainz `/1/submit-listens` drain with a per-call token;
+failures leave events pending). Research recorded first in
+`docs/API_DECISIONS.md` (commit `484cce7`); ListenBrainz live probing
+was bot-checked from this machine, so the payload is pinned by
+scripted-server tests (debt 30). B7 preparation:
+`docs/FACADE-INVENTORY.md` (audit found one generic public struct,
+`GroupPage<T>`, plus helper-visibility and serde tightenings for the
+freeze — the freeze itself waits for B7) and `core/examples/harness.rs`
+(whole-backend headless flow over the public surface only; also
+doubles as the future freeze smoke test).
+
+`Cargo.lock` unchanged; no new crate (ZIP writer and CRC32 are
+in-tree). Docs updated: `consult/ARCHITECTURE.md` (module map, §7,
+§11), `consult/STATE.md`, `docs/API_DECISIONS.md`,
+`docs/FACADE-INVENTORY.md`, `docs/HANDOFF.md`. Status: implemented,
+report to follow.
+

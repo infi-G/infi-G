@@ -11,10 +11,13 @@
 
 pub mod db;
 pub mod error;
+pub mod downloads;
 pub mod library;
 pub mod logging;
 pub mod lyrics;
 pub mod metadata;
+pub mod scrobble;
+pub mod settings;
 pub mod playback;
 pub mod quality;
 pub mod streaming;
@@ -36,6 +39,9 @@ pub use library::{
     AccountKind, AccountStatus, ImportCredentials, ImportTarget, LibraryService, LibraryTrack,
     Playlist,
 };
+pub use downloads::{DownloadFormat, DownloadJob, DownloadRequest, DownloadService, DownloadSource, DownloadStatus};
+pub use scrobble::{ListenBrainzClient, ScrobbleReport};
+pub use settings::{load_settings, save_settings, AudioQuality, CrashReport, Settings};
 pub use playback::{
     Advance, ChannelFormat, DecodedStream, PlaybackState, Player, PlayerEvent, Previous, Queue,
     QueueItem, QueueSnapshot, RepeatMode, StreamRefresher,

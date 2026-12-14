@@ -22,7 +22,7 @@ features (playlist import, scrobbling, private playlists).
 | M3 home feed | **browse backend built (B3.2+B3.3)**: `streaming::browse` shared shelf model for home/charts/moods-genres, region resolution (never written back), `browse_cache` stale-while-revalidate; "Listen again" from play history still later |
 | M4 library/playlists/queue | **B5 done** (#30): library store (tracks/playlists/liked/recents), queue persistence across restarts, track-ended history + pending scrobble events for B6, account-status imports (Spotify/YTM/Subsonic/Jellyfin; Apple/Tidal not_configured) |
 | M5 lyrics/metadata | **B4 done** (DECISIONS #28/#27/#29): lyrics model+cache, parallel scored lyrics fan-out, and the metadata chain (Deezer/iTunes/MusicBrainz → CAA) with `metadata_cache`; next waits for the next DECISION (no B5) |
-| M6 downloads/scrobble/settings | not started (FFmpeg CLI already installed for transcode) |
+| M6 downloads/scrobble/settings | **B6 done except Last.fm** (DECISION #31): download pipeline (FFmpeg CLI + verify), ListenBrainz drain of the B5 outbox, settings model + log export + crash-report data; Last.fm deferred (no registered API key) |
 | M7 Compose desktop shell | not started |
 | M8 Android | not started — **no Android SDK on this machine** (`ANDROID_HOME` empty) |
 | Work order | **UI implementation starts after B7**; backend B1–B7 first (Roadmap v1, owner-approved 2026-12-07) |
@@ -62,10 +62,14 @@ DECISION.
 | `.github/workflows/ci.yml` | CI on `windows-latest` (DECISION #20): both clippy runs and `cargo test` with the device list skipped and the executed count checked |
 | `.github/ci-skip-device-tests.txt` | the 15 measured device-opening tests (method and date in the header), the three watched tests, and the empty "local-only timing" section |
 
+| `core/src/downloads/` + `migrations/0006_downloads.sql` | download jobs: FFmpeg CLI transcode (AAC/MP3) with embedded metadata, ffprobe/decode verification, `downloads` rows with failure reasons (DECISION #31) |
+| `core/src/settings/` | typed settings over the `settings` table (defaults, unknown keys kept), stored-ZIP log export (in-tree writer), `CrashReport` data model + JSON (DECISION #31) |
+| `core/src/scrobble/` | ListenBrainz drain of pending `scrobble_events` with a per-call token; Last.fm deferred (DECISION #31) |
+
 Examples: `resolve` (URL only), `play` (live playback + optional seek), `probe`
 (session error chain), `health` (one live health check, JSON + `health` log
 lines), `search` (live four-group search and B3.1 group-pagination probe),
-`browse` (live B3.2 home/charts/moods shelf probe).
+`browse` (live B3.2 home/charts/moods shelf probe), `lyrics`/`metadata` (live B4 probes), `harness` (whole-backend headless flow, B7 preparation).
 
 ## Verified — measured (numbers, not adjectives)
 
