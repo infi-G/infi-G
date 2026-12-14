@@ -438,3 +438,27 @@ downloaded or cached in this issue; artwork is URLs only, one per size
 class (250/500/1200) when offered, with the quality policy's 250 px
 fallback applying to the URL choice.
 
+## Import providers research (B5, #30, recorded before any adapter)
+
+No live accounts were available to probe (no credentials exist on this
+machine and none may be invented); shapes below are from the official
+API documents, pinned by scripted-server tests instead of live samples.
+Every import sits behind its own account status (`accounts` table);
+a missing or failed account never writes to the library.
+
+| Provider | Endpoint / auth | Fields used | Verdict |
+| --- | --- | --- | --- |
+| Spotify | `POST https://accounts.spotify.com/api/token` (client-credentials, HTTP Basic) → `GET /v1/playlists/{id}/tracks`, `GET /v1/search?type=track` with Bearer token | track `id, name, artists[].name, album.name/images, duration_ms, external_ids.isrc, explicit` | **build** behind supplied client id/secret; without them the account status is `not_configured` (no infi-G developer app credentials exist) |
+| YTM | vendored innertube `get_music_playlist_page` on the existing session (public playlists need no login) | playlist items `video_id, title, artists, album, duration` | **build** (playlist target only) |
+| Apple Music | MusicKit developer token (JWT signed with a paid Apple developer key) is required for the catalogue API | — | **recorded unavailable**: no key exists and none can be invented; adapter exists behind the trait and reports `not_configured` |
+| Tidal | OAuth 2.0 device/user flow tied to a registered app | — | **recorded unavailable** in this slice for the same reason; reports `not_configured` |
+| Subsonic | `GET /rest/search3.view`, `/rest/getPlaylist.view` with `u/t/s/v/c/f=json` params; token auth `t=md5(password+salt)` | song `id, title, artist, album, duration, isrc, coverArt` | **build** (MD5 implemented in-tree, RFC 1321 vectors tested; no new crate) |
+| Jellyfin | `POST /Users/AuthenticateByName` → `GET /Users/{id}/Items?IncludeItemTypes=Audio` (+ `ParentId` for playlists) with `X-Emby-Authorization` | item `Id, Name, Artists, Album, RunTimeTicks` | **build** |
+
+Credential storage: this slice never persists secrets. Credentials are
+passed per import call; the `accounts` row records kind, status,
+capabilities and last-sync only (the `auth_json_encrypted` column holds
+`{}` — no secret material). A keyring/encrypted-store decision belongs
+to the settings phase (B6); adding a crate for it here would need its
+own consultation.
+
