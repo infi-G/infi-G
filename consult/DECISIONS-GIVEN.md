@@ -1349,3 +1349,27 @@ user's terminal only, never stored by us.
 Status: implemented behind gates; leave default-off until senior
 ruling on chain position.
 
+---
+
+## #32 follow-up — audio presets (post-freeze addition, owner-directed)
+
+The B7 freeze (ab92cb1) gains exactly one public-surface addition by
+owner instruction, recorded here as the freeze exception:
+
+- `Player::set_audio_preset(AudioPreset)` / `set_audio_settings` +
+  `Command::SetAudioPreset` (internal). Preset values mirror Riff's
+  `defaultPresets` exactly: Default, Speed up (orig pitch) 1.35×,
+  Speed up (pitch-coupled 1.30×), Slowed + reverb (0.82×, reverb 65,
+  echo 15), Nightcore (1.25×, reverb 20), Distortion (75, vol 1.25).
+- Implementation in `playback::presets`: pitch-coupled speed via
+  resampler ratio (position rescaled by the same factor), orig-pitch
+  speed via streaming OLA time-stretch, Schroeder reverb, feedback
+  echo, parallel waveshaper distortion. Neutral settings are
+  bit-exact passthrough (existing engine behaviour unchanged).
+- Known v1 limits: OLA stretch has no correlation search (transient
+  smear), no EQ bands (Riff's 3+10-band EQ is a separate follow-up),
+  presets apply from the next converted block with DSP state reset.
+
+Status: implemented additively; senior review requested on the
+freeze exception.
+

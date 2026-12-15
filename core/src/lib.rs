@@ -43,8 +43,8 @@ pub use downloads::{DownloadFormat, DownloadJob, DownloadRequest, DownloadServic
 pub use scrobble::{ListenBrainzClient, ScrobbleReport};
 pub use settings::{load_settings, save_settings, AudioQuality, CrashReport, Settings};
 pub use playback::{
-    Advance, ChannelFormat, DecodedStream, PlaybackState, Player, PlayerEvent, Previous, Queue,
-    QueueItem, QueueSnapshot, RepeatMode, StreamRefresher,
+    Advance, AudioPreset, AudioSettings, ChannelFormat, DecodedStream, PlaybackState, Player,
+    PlayerEvent, Previous, Queue, QueueItem, QueueSnapshot, RepeatMode, StreamRefresher,
 };
 pub use quality::{AnimationLevel, ImageQuality, QualityConfig, QualityTier};
 pub use streaming::{

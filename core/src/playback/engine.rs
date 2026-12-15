@@ -49,6 +49,8 @@ pub enum Command {
     Seek { position_ms: u64 },
     Stop,
     SetVolume { volume: f32 },
+    /// Apply audio preset settings (speed/pitch/reverb/distortion).
+    SetAudioPreset { settings: crate::playback::presets::AudioSettings },
 }
 
 /// What the UI learns from the engine.
@@ -153,6 +155,7 @@ impl Player {
                     generation: 0,
                     refresher,
                     volume: 1.0,
+                    audio_settings: crate::playback::presets::AudioSettings::default(),
                     last_progress: Instant::now(),
                     play_when_ready: false,
                     seek_when_ready: None,
@@ -212,6 +215,18 @@ impl Player {
 
     pub fn set_volume(&self, volume: f32) {
         self.send(Command::SetVolume { volume });
+    }
+
+    /// Apply audio preset settings (Riff-style presets; see
+    /// [`crate::playback::presets`]). Takes effect on the next
+    /// converted block; the resampler is rebuilt and DSP state reset.
+    pub fn set_audio_settings(&self, settings: crate::playback::presets::AudioSettings) {
+        self.send(Command::SetAudioPreset { settings });
+    }
+
+    /// Convenience: apply a named preset's settings.
+    pub fn set_preset(&self, preset: crate::playback::presets::AudioPreset) {
+        self.set_audio_settings(preset.settings());
     }
 
     pub fn state(&self) -> PlaybackState {
@@ -323,6 +338,10 @@ struct OpenStream {
     eof: bool,
     /// Frames before this stream's first sample (0, or the seek target).
     base_frames: u64,
+    /// DSP effect chain (None when settings are neutral).
+    fx: Option<crate::playback::presets::FxChain>,
+    /// Source-timeline frames per output frame (preset speed fix-up).
+    position_scale: f64,
     /// `AudioOutput::frames_played()` at the moment the current seek took
     /// effect. The output counter is cumulative and never reset, so the
     /// position is `base_frames + (frames_played - seek_base_played)`
@@ -345,6 +364,7 @@ struct Engine {
     generation: u64,
     refresher: Arc<dyn StreamRefresher>,
     volume: f32,
+    audio_settings: crate::playback::presets::AudioSettings,
     last_progress: Instant,
     /// A `Play` that arrived while a load was still running (issue #11).
     /// Applied when the loader hands the stream over, so `load(); play()`
@@ -408,7 +428,33 @@ impl Engine {
                 // While Loading no stream exists: `start_stream` applies the
                 // stored gain and publishes it once the output is open.
             }
+            Command::SetAudioPreset { settings } => {
+                self.audio_settings = settings;
+                if let Some(stream) = &mut self.stream {
+                    Self::rebuild_fx(stream, settings);
+                }
+            }
         }
+    }
+
+    /// Rebuild converter + FX for the current audio settings after a
+    /// preset change (pending converted audio is dropped, like a seek).
+    fn rebuild_fx(stream: &mut OpenStream, settings: crate::playback::presets::AudioSettings) {
+        let tied = settings.tied_factor();
+        let effective_rate = ((stream.decoded.sample_rate as f64 * tied).round() as u32).max(1);
+        if let Ok(converter) = crate::playback::convert::RateConverter::new(
+            effective_rate,
+            stream.output.sample_rate(),
+        ) {
+            stream.converter = converter;
+        }
+        stream.pending.clear();
+        stream.fx = if settings.is_neutral() {
+            None
+        } else {
+            Some(crate::playback::presets::FxChain::new(&settings, stream.output.sample_rate()))
+        };
+        stream.position_scale = settings.position_scale();
     }
 
     fn load(&mut self, track_id: &str, url: &str) {
@@ -489,7 +535,10 @@ impl Engine {
             }
         };
 
-        let converter = match RateConverter::new(decoded.sample_rate, output.sample_rate()) {
+        let settings = self.audio_settings;
+        let tied = settings.tied_factor();
+        let effective_rate = ((decoded.sample_rate as f64 * tied).round() as u32).max(1);
+        let converter = match RateConverter::new(effective_rate, output.sample_rate()) {
             Ok(converter) => converter,
             Err(error) => {
                 self.fail(error);
@@ -525,6 +574,7 @@ impl Engine {
             decoded.spooled_bytes
         );
 
+        let output_rate = output.sample_rate();
         let mut stream = OpenStream {
             decoded,
             output,
@@ -535,6 +585,12 @@ impl Engine {
             eof: false,
             base_frames: 0,
             seek_base_played: 0,
+            fx: if settings.is_neutral() {
+                None
+            } else {
+                Some(crate::playback::presets::FxChain::new(&settings, output_rate))
+            },
+            position_scale: settings.position_scale(),
         };
 
         // Issue #11 DECISION: position a `Seek` that arrived while the loader
@@ -673,6 +729,9 @@ impl Engine {
         stream.output.clear();
         stream.pending.clear();
         stream.converter.reset();
+        if let Some(fx) = &mut stream.fx {
+            fx.reset();
+        }
         stream.skip_source_frames = 0;
         stream.eof = false;
         stream.base_frames = base;
@@ -755,6 +814,9 @@ impl Engine {
                     stream.output.clear();
                     stream.pending.clear();
                     stream.converter.reset();
+                    if let Some(fx) = &mut stream.fx {
+                        fx.reset();
+                    }
                     stream.skip_source_frames = 0;
                     stream.eof = false;
                     stream.base_frames = base;
@@ -881,10 +943,20 @@ impl Engine {
                         let format = ChannelFormat::from_count(stream.decoded.channels);
                         let stereo = to_stereo(&samples, format);
                         let stereo = skip_frames(stereo, &mut stream.skip_source_frames);
-                        stream.pending = stream.converter.process(&stereo);
+                        let mut converted = stream.converter.process(&stereo);
+                        if let Some(fx) = &mut stream.fx {
+                            converted = fx.process(&converted);
+                        }
+                        stream.pending = converted;
                         packets += 1;
                     }
-                    Ok(Decoded::End) => stream.eof = true,
+                    Ok(Decoded::End) => {
+                        stream.eof = true;
+                        if let Some(fx) = &mut stream.fx {
+                            let tail = fx.flush();
+                            stream.pending.extend(tail);
+                        }
+                    }
                     Ok(Decoded::Wait) => break,
                     Err(error) => {
                         failure = Some(error);
@@ -910,11 +982,11 @@ impl Engine {
             // opened, so subtract the snapshot taken when the current seek
             // took effect. It is never reset or rebased.
             Some(stream) => {
-                stream.base_frames
-                    + stream
-                        .output
-                        .frames_played()
-                        .saturating_sub(stream.seek_base_played)
+                let delta = stream
+                    .output
+                    .frames_played()
+                    .saturating_sub(stream.seek_base_played);
+                stream.base_frames + (delta as f64 * stream.position_scale) as u64
             }
             None => 0,
         }

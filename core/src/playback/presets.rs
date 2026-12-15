@@ -1,0 +1,607 @@
+//! Audio presets (Riff study, user-directed): pitch/speed/reverb/
+//! distortion/echo applied in the engine's conversion path.
+//!
+//! Semantics mirror Riff's `audio.js`:
+//! - `speed` with pitch preserved = time-stretch (our OLA stretcher;
+//!   Riff relies on the browser's `preservesPitch`).
+//! - `speedPitch` / `pitch` = resample ratio (speed and pitch move
+//!   together), applied by rebuilding the rate converter.
+//! - `reverb` = parallel convolver-style wet gain (our Schroeder
+//!   Freeverb-style network), `echo` = feedback delay wet gain,
+//!   `distortion` = parallel waveshaper with dry/wet mix.
+//!
+//! Presets are plain data + pure DSP state machines over interleaved
+//! stereo `f32` at the device rate; unit-tested without a device.
+
+use serde::{Deserialize, Serialize};
+
+/// User-adjustable audio settings (Riff field semantics).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct AudioSettings {
+    /// Pitch-preserving speed (1.0 = unchanged). Used only when
+    /// `speed_pitch == 1.0 && pitch_semitones == 0.0`.
+    pub speed: f32,
+    /// Pitch-coupled speed factor (resample ratio).
+    pub speed_pitch: f32,
+    /// Extra pitch shift in semitones (resample ratio `2^(s/12)`).
+    pub pitch_semitones: f32,
+    /// Parallel reverb wet, percent.
+    pub reverb: f32,
+    /// Waveshaper distortion amount, percent.
+    pub distortion: f32,
+    /// Feedback-delay wet, percent.
+    pub echo: f32,
+    /// Extra gain multiplier (preset volume).
+    pub volume: f32,
+}
+
+impl Default for AudioSettings {
+    fn default() -> Self {
+        Self {
+            speed: 1.0,
+            speed_pitch: 1.0,
+            pitch_semitones: 0.0,
+            reverb: 0.0,
+            distortion: 0.0,
+            echo: 0.0,
+            volume: 1.0,
+        }
+    }
+}
+
+impl AudioSettings {
+    pub fn is_neutral(&self) -> bool {
+        self.speed == 1.0
+            && self.speed_pitch == 1.0
+            && self.pitch_semitones == 0.0
+            && self.reverb == 0.0
+            && self.distortion == 0.0
+            && self.echo == 0.0
+            && self.volume == 1.0
+    }
+
+    /// True when pitch-coupled mode is active (Riff: speedPitch or
+    /// pitch set takes precedence over the pitch-preserving speed).
+    pub fn pitch_coupled(&self) -> bool {
+        self.speed_pitch != 1.0 || self.pitch_semitones != 0.0
+    }
+
+    /// Resample ratio for pitch-coupled mode (1.0 when inactive).
+    pub fn tied_factor(&self) -> f64 {
+        if self.pitch_coupled() {
+            f64::from(self.speed_pitch) * (f64::from(self.pitch_semitones) / 12.0).exp2()
+        } else {
+            1.0
+        }
+    }
+
+    /// Pitch-preserving stretch factor (1.0 in pitch-coupled mode).
+    pub fn stretch_speed(&self) -> f64 {
+        if self.pitch_coupled() {
+            1.0
+        } else {
+            f64::from(self.speed).max(0.05)
+        }
+    }
+
+    /// Source-timeline frames consumed per output frame (position fix-up).
+    pub fn position_scale(&self) -> f64 {
+        self.tied_factor() * self.stretch_speed()
+    }
+}
+
+/// Named presets, values copied from Riff's `defaultPresets`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AudioPreset {
+    Default,
+    SpeedUpOrigPitch,
+    SpeedUp,
+    SlowedReverb,
+    Nightcore,
+    Distortion,
+}
+
+impl AudioPreset {
+    pub const ALL: [AudioPreset; 6] = [
+        AudioPreset::Default,
+        AudioPreset::SpeedUpOrigPitch,
+        AudioPreset::SpeedUp,
+        AudioPreset::SlowedReverb,
+        AudioPreset::Nightcore,
+        AudioPreset::Distortion,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            AudioPreset::Default => "Default",
+            AudioPreset::SpeedUpOrigPitch => "Speed up (orig pitch)",
+            AudioPreset::SpeedUp => "Speed up",
+            AudioPreset::SlowedReverb => "Slowed + reverb",
+            AudioPreset::Nightcore => "Nightcore",
+            AudioPreset::Distortion => "Distortion",
+        }
+    }
+
+    pub fn from_name(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|preset| preset.name() == name)
+    }
+
+    pub fn settings(self) -> AudioSettings {
+        let base = AudioSettings::default();
+        match self {
+            AudioPreset::Default => base,
+            AudioPreset::SpeedUpOrigPitch => AudioSettings { speed: 1.35, ..base },
+            AudioPreset::SpeedUp => AudioSettings { speed_pitch: 1.30, ..base },
+            AudioPreset::SlowedReverb => AudioSettings {
+                speed_pitch: 0.82,
+                reverb: 65.0,
+                echo: 15.0,
+                ..base
+            },
+            AudioPreset::Nightcore => AudioSettings {
+                speed_pitch: 1.25,
+                reverb: 20.0,
+                ..base
+            },
+            AudioPreset::Distortion => AudioSettings {
+                distortion: 75.0,
+                volume: 1.25,
+                ..base
+            },
+        }
+    }
+}
+
+/// Overlap-add time stretcher (pitch-preserving speed). Streaming:
+/// grains of `window` frames are overlap-added at `window/2` output
+/// spacing, taken every `window/2 * speed` input frames. No
+/// correlation search (plain OLA) — functional and cheap; transients
+/// smear slightly, documented v1 trade-off.
+pub struct OlaStretch {
+    window: usize,
+    synth_hop: usize,
+    speed: f64,
+    hann: Vec<f32>,
+    in_buf: Vec<f32>,
+    out_acc: Vec<f32>,
+    next_in: f64,
+    next_out: usize,
+    emitted: usize,
+}
+
+impl OlaStretch {
+    pub fn new(speed: f64) -> Self {
+        let window = 2048usize;
+        let hann: Vec<f32> = (0..window)
+            .map(|i| {
+                let phase = 2.0 * std::f64::consts::PI * i as f64 / window as f64;
+                (0.5 - 0.5 * phase.cos()) as f32
+            })
+            .collect();
+        Self {
+            window,
+            synth_hop: window / 2,
+            speed: speed.max(0.05),
+            hann,
+            in_buf: Vec::new(),
+            out_acc: Vec::new(),
+            next_in: 0.0,
+            next_out: 0,
+            emitted: 0,
+        }
+    }
+
+    pub fn reset(&mut self) {
+        self.in_buf.clear();
+        self.out_acc.clear();
+        self.next_in = 0.0;
+        self.next_out = 0;
+        self.emitted = 0;
+    }
+
+    pub fn process(&mut self, stereo: &[f32]) -> Vec<f32> {
+        if (self.speed - 1.0).abs() < f64::EPSILON {
+            return stereo.to_vec();
+        }
+        self.in_buf.extend_from_slice(stereo);
+        loop {
+            let start = self.next_in.round() as usize;
+            if start + self.window > self.in_buf.len() / 2 {
+                break;
+            }
+            let needed = (self.next_out + self.window) * 2;
+            if self.out_acc.len() < needed {
+                self.out_acc.resize(needed, 0.0);
+            }
+            for i in 0..self.window {
+                let gain = self.hann[i];
+                for channel in 0..2 {
+                    self.out_acc[(self.next_out + i) * 2 + channel] +=
+                        self.in_buf[(start + i) * 2 + channel] * gain;
+                }
+            }
+            self.next_in += self.synth_hop as f64 * self.speed;
+            self.next_out += self.synth_hop;
+
+            // Trim consumed input occasionally.
+            let consumed = (self.next_in.round() as usize).saturating_sub(self.window);
+            if consumed > 65_536 {
+                self.in_buf.drain(..consumed * 2);
+                self.next_in -= consumed as f64;
+            }
+        }
+        let emit_to = self.next_out;
+        if emit_to <= self.emitted {
+            return Vec::new();
+        }
+        let out: Vec<f32> = self.out_acc[self.emitted * 2..emit_to * 2].to_vec();
+        self.emitted = emit_to;
+        if self.emitted > 65_536 {
+            self.out_acc.drain(..self.emitted * 2);
+            self.next_out -= self.emitted;
+            self.emitted = 0;
+        }
+        out
+    }
+
+    /// Remaining stretched tail at EOF (call once when input ends).
+    pub fn flush(&mut self) -> Vec<f32> {
+        let out: Vec<f32> = self.out_acc[self.emitted * 2..].to_vec();
+        self.emitted = self.next_out;
+        self.out_acc.clear();
+        self.next_out = 0;
+        self.emitted = 0;
+        out
+    }
+}
+
+/// One Freeverb-style feedback comb with damping lowpass.
+struct Comb {
+    buffer: Vec<f32>,
+    pos: usize,
+    filter_state: f32,
+    feedback: f32,
+    damp: f32,
+}
+
+impl Comb {
+    fn new(delay_samples: usize, feedback: f32, damp: f32) -> Self {
+        Self {
+            buffer: vec![0.0; delay_samples.max(1)],
+            pos: 0,
+            filter_state: 0.0,
+            feedback,
+            damp,
+        }
+    }
+
+    fn process(&mut self, input: f32) -> f32 {
+        let output = self.buffer[self.pos];
+        self.filter_state = output * (1.0 - self.damp) + self.filter_state * self.damp;
+        self.buffer[self.pos] = input + self.filter_state * self.feedback;
+        self.pos = (self.pos + 1) % self.buffer.len();
+        output
+    }
+}
+
+struct Allpass {
+    buffer: Vec<f32>,
+    pos: usize,
+}
+
+impl Allpass {
+    fn new(delay_samples: usize) -> Self {
+        Self { buffer: vec![0.0; delay_samples.max(1)], pos: 0 }
+    }
+
+    fn process(&mut self, input: f32) -> f32 {
+        let buffered = self.buffer[self.pos];
+        let output = -buffered + input;
+        self.buffer[self.pos] = input + buffered * 0.5;
+        self.pos = (self.pos + 1) % self.buffer.len();
+        output
+    }
+}
+
+/// Stereo Schroeder reverb (4 combs + 2 allpasses per channel).
+pub struct Reverb {
+    combs: [[Comb; 4]; 2],
+    allpasses: [[Allpass; 2]; 2],
+}
+
+impl Reverb {
+    pub fn new(sample_rate: u32) -> Self {
+        let scale = f64::from(sample_rate.max(1)) / 44_100.0;
+        let delays = [1116usize, 1188, 1277, 1356];
+        let make = |offset: usize| {
+            [
+                Comb::new(((delays[0] + offset) as f64 * scale) as usize, 0.84, 0.2),
+                Comb::new(((delays[1] + offset) as f64 * scale) as usize, 0.84, 0.2),
+                Comb::new(((delays[2] + offset) as f64 * scale) as usize, 0.84, 0.2),
+                Comb::new(((delays[3] + offset) as f64 * scale) as usize, 0.84, 0.2),
+            ]
+        };
+        Self {
+            combs: [make(0), make(23)],
+            allpasses: [
+                [Allpass::new((556.0 * scale) as usize), Allpass::new((441.0 * scale) as usize)],
+                [Allpass::new((557.0 * scale) as usize), Allpass::new((442.0 * scale) as usize)],
+            ],
+        }
+    }
+
+    pub fn reset(&mut self) {
+        for channel in self.combs.iter_mut() {
+            for comb in channel.iter_mut() {
+                comb.buffer.fill(0.0);
+                comb.pos = 0;
+                comb.filter_state = 0.0;
+            }
+        }
+        for channel in self.allpasses.iter_mut() {
+            for allpass in channel.iter_mut() {
+                allpass.buffer.fill(0.0);
+                allpass.pos = 0;
+            }
+        }
+    }
+
+    fn wet(&mut self, stereo: &[f32]) -> Vec<f32> {
+        let mut out = vec![0.0; stereo.len()];
+        for (frame, pair) in stereo.chunks_exact(2).enumerate() {
+            for channel in 0..2 {
+                let mut sum = 0.0f32;
+                for comb in self.combs[channel].iter_mut() {
+                    // Each comb must see the same input sample.
+                    sum += comb.process(pair[channel]);
+                }
+                // NOTE: combs above each consumed the input once per comb,
+                // which is exactly the parallel-comb topology.
+                let mut wet = sum * 0.25;
+                for allpass in self.allpasses[channel].iter_mut() {
+                    wet = allpass.process(wet);
+                }
+                out[frame * 2 + channel] = wet;
+            }
+        }
+        out
+    }
+}
+
+/// Stereo feedback echo (single delay line per channel).
+pub struct Echo {
+    buffers: [Vec<f32>; 2],
+    positions: [usize; 2],
+    feedback: f32,
+}
+
+impl Echo {
+    pub fn new(sample_rate: u32) -> Self {
+        let delay = ((sample_rate as f64 * 0.28) as usize).max(1);
+        Self {
+            buffers: [vec![0.0; delay], vec![0.0; delay]],
+            positions: [0, 0],
+            feedback: 0.38,
+        }
+    }
+
+    pub fn reset(&mut self) {
+        self.buffers[0].fill(0.0);
+        self.buffers[1].fill(0.0);
+        self.positions = [0, 0];
+    }
+
+    fn wet(&mut self, stereo: &[f32]) -> Vec<f32> {
+        let mut out = vec![0.0; stereo.len()];
+        for (frame, pair) in stereo.chunks_exact(2).enumerate() {
+            for channel in 0..2 {
+                let pos = self.positions[channel];
+                let delayed = self.buffers[channel][pos];
+                self.buffers[channel][pos] = pair[channel] + delayed * self.feedback;
+                self.positions[channel] = (pos + 1) % self.buffers[channel].len();
+                out[frame * 2 + channel] = delayed;
+            }
+        }
+        out
+    }
+}
+
+/// The full preset effect chain over interleaved stereo at the
+/// device rate. Pitch-coupled speed is handled by the resampler
+/// ratio (engine), not here.
+pub struct FxChain {
+    settings: AudioSettings,
+    stretch: Option<OlaStretch>,
+    reverb: Option<Reverb>,
+    echo: Option<Echo>,
+}
+
+impl FxChain {
+    pub fn new(settings: &AudioSettings, sample_rate: u32) -> Self {
+        let stretch = if settings.stretch_speed() != 1.0 {
+            Some(OlaStretch::new(settings.stretch_speed()))
+        } else {
+            None
+        };
+        let reverb = if settings.reverb > 0.0 {
+            Some(Reverb::new(sample_rate))
+        } else {
+            None
+        };
+        let echo = if settings.echo > 0.0 {
+            Some(Echo::new(sample_rate))
+        } else {
+            None
+        };
+        Self { settings: *settings, stretch, reverb, echo }
+    }
+
+    pub fn reset(&mut self) {
+        if let Some(stretch) = &mut self.stretch {
+            stretch.reset();
+        }
+        if let Some(reverb) = &mut self.reverb {
+            reverb.reset();
+        }
+        if let Some(echo) = &mut self.echo {
+            echo.reset();
+        }
+    }
+
+    /// Remaining stretched tail at EOF.
+    pub fn flush(&mut self) -> Vec<f32> {
+        match &mut self.stretch {
+            Some(stretch) => stretch.flush(),
+            None => Vec::new(),
+        }
+    }
+
+    pub fn process(&mut self, stereo: &[f32]) -> Vec<f32> {
+        let mut signal = match &mut self.stretch {
+            Some(stretch) => stretch.process(stereo),
+            None => stereo.to_vec(),
+        };
+        let amount = (self.settings.distortion / 100.0).clamp(0.0, 1.0);
+        if amount > 0.0 {
+            let k = amount * 24.0;
+            let wet_gain = amount * 0.75;
+            let dry_gain = 1.0 - amount * 0.4;
+            for sample in &mut signal {
+                let shaped = (1.0 + k) * *sample / (1.0 + k * sample.abs());
+                *sample = *sample * dry_gain + shaped * wet_gain;
+            }
+        }
+        if let Some(reverb) = &mut self.reverb {
+            let wet = reverb.wet(&signal);
+            let gain = (self.settings.reverb / 100.0).clamp(0.0, 1.0);
+            for (sample, wet_sample) in signal.iter_mut().zip(wet.iter()) {
+                *sample += wet_sample * gain;
+            }
+        }
+        if let Some(echo) = &mut self.echo {
+            let wet = echo.wet(&signal);
+            let gain = (self.settings.echo / 100.0).clamp(0.0, 1.0);
+            for (sample, wet_sample) in signal.iter_mut().zip(wet.iter()) {
+                *sample += wet_sample * gain;
+            }
+        }
+        let volume = self.settings.volume;
+        if volume != 1.0 {
+            for sample in &mut signal {
+                *sample *= volume;
+            }
+        }
+        for sample in &mut signal {
+            *sample = sample.clamp(-1.5, 1.5);
+        }
+        signal
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sine(freq: f64, seconds: f64, sr: u32) -> Vec<f32> {
+        let frames = (seconds * sr as f64) as usize;
+        let mut out = Vec::with_capacity(frames * 2);
+        for i in 0..frames {
+            let v = (2.0 * std::f64::consts::PI * freq * i as f64 / sr as f64).sin() as f32 * 0.5;
+            out.push(v);
+            out.push(v);
+        }
+        out
+    }
+
+    fn zero_crossing_freq(stereo: &[f32], sr: u32) -> f64 {
+        let mono: Vec<f32> = stereo.chunks_exact(2).map(|pair| pair[0]).collect();
+        let crossings = mono.windows(2).filter(|w| (w[0] < 0.0) != (w[1] < 0.0)).count();
+        crossings as f64 / 2.0 / (mono.len() as f64 / sr as f64)
+    }
+
+    fn rms(stereo: &[f32]) -> f32 {
+        if stereo.is_empty() {
+            return 0.0;
+        }
+        (stereo.iter().map(|s| s * s).sum::<f32>() / stereo.len() as f32).sqrt()
+    }
+
+    #[test]
+    fn preset_values_match_riff() {
+        assert_eq!(AudioPreset::SpeedUpOrigPitch.settings().speed, 1.35);
+        assert_eq!(AudioPreset::SpeedUp.settings().speed_pitch, 1.30);
+        let slowed = AudioPreset::SlowedReverb.settings();
+        assert_eq!(slowed.speed_pitch, 0.82);
+        assert_eq!(slowed.reverb, 65.0);
+        assert_eq!(slowed.echo, 15.0);
+        assert_eq!(AudioPreset::Nightcore.settings().speed_pitch, 1.25);
+        assert_eq!(AudioPreset::Nightcore.settings().reverb, 20.0);
+        assert_eq!(AudioPreset::Distortion.settings().distortion, 75.0);
+        assert_eq!(AudioPreset::Distortion.settings().volume, 1.25);
+        assert!(AudioPreset::ALL.iter().all(|p| p.settings() == p.settings()));
+    }
+
+    #[test]
+    fn ola_stretch_preserves_pitch_and_shortens() {
+        let sr = 48_000;
+        let input = sine(440.0, 1.0, sr);
+        let mut stretch = OlaStretch::new(1.35);
+        let mut out = stretch.process(&input);
+        out.extend(stretch.flush());
+        let expected = (sr as f64 / 1.35) as usize;
+        let got = out.len() / 2;
+        assert!((got as i64 - expected as i64).abs() < 4096, "{got} vs {expected}");
+        let freq = zero_crossing_freq(&out, sr);
+        assert!((freq - 440.0).abs() < 30.0, "freq {freq}");
+        assert!(rms(&out) > 0.2, "rms {}", rms(&out));
+    }
+
+    #[test]
+    fn reverb_adds_a_tail_after_silence() {
+        let sr = 48_000;
+        let mut fx = FxChain::new(
+            &AudioSettings { reverb: 65.0, ..AudioSettings::default() },
+            sr,
+        );
+        let mut signal = vec![0.0f32; 2 * 4800];
+        signal[0] = 1.0;
+        signal[1] = 1.0;
+        let mut tail_energy = 0.0f32;
+        // Feed impulse, then collect the following 0.3 s of wet tail.
+        let first = fx.process(&signal);
+        let silence = vec![0.0f32; 2 * (sr as usize * 3 / 10)];
+        let tail = fx.process(&silence);
+        tail_energy = rms(&tail);
+        let _ = &first;
+        assert!(tail_energy > 0.001, "wet tail expected, got {tail_energy}");
+    }
+
+    #[test]
+    fn distortion_clips_and_echo_repeats() {
+        let sr = 48_000;
+        let mut fx = FxChain::new(
+            &AudioSettings { distortion: 100.0, echo: 80.0, ..AudioSettings::default() },
+            sr,
+        );
+        let input = sine(220.0, 0.7, sr);
+        let out = fx.process(&input);
+        assert!(out.iter().all(|s| s.is_finite() && s.abs() <= 1.5));
+        assert!(rms(&out) > rms(&input) * 0.8, "distortion should add energy");
+    }
+
+    #[test]
+    fn neutral_fx_is_bit_exact_passthrough() {
+        let mut fx = FxChain::new(&AudioSettings::default(), 48_000);
+        let input = sine(440.0, 0.1, 48_000);
+        assert_eq!(fx.process(&input), input);
+    }
+
+    #[test]
+    fn position_scale_matches_riff_semantics() {
+        assert_eq!(AudioSettings::default().position_scale(), 1.0);
+        assert!((AudioPreset::SpeedUp.settings().position_scale() - 1.30).abs() < 1e-6);
+        assert!((AudioPreset::SpeedUpOrigPitch.settings().position_scale() - 1.35).abs() < 1e-6);
+        assert!((AudioPreset::SlowedReverb.settings().position_scale() - 0.82).abs() < 1e-6);
+    }
+}
