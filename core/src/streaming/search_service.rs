@@ -304,7 +304,7 @@ impl SearchService {
                     && (candidate.artist.is_empty()
                         || crate::lyrics::text::best_name_similarity(
                             &hit.artist,
-                            &[candidate.artist.clone()],
+                            std::slice::from_ref(&candidate.artist),
                         ) >= 0.70)
                     && match candidate.duration_ms {
                         Some(expected) if hit.duration_ms > 0 => {
