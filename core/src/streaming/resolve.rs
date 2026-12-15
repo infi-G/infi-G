@@ -60,6 +60,8 @@ pub enum Client {
     SoundCloud,
     /// Direct IOS InnerTube client (additive, default-off; see `streaming::ios`).
     Ios,
+    /// JioSaavn source (additive, env-gated; see `streaming::saavn`).
+    Saavn,
 }
 
 impl Client {
@@ -75,6 +77,7 @@ impl Client {
             Client::YtDlp => "ytdlp",
             Client::SoundCloud => "soundcloud",
             Client::Ios => "ios",
+            Client::Saavn => "saavn",
         }
     }
 
@@ -86,6 +89,7 @@ impl Client {
             "ytdlp" => Some(Client::YtDlp),
             "soundcloud" => Some(Client::SoundCloud),
             "ios" => Some(Client::Ios),
+            "saavn" => Some(Client::Saavn),
             _ => None,
         }
     }

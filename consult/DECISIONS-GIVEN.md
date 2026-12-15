@@ -1296,3 +1296,56 @@ From this commit, public-surface changes need a new DECISION.
 Senior REVIEW acceptance gates U1/M7. Status: implemented, report
 on #32 to follow.
 
+---
+
+## #31 follow-up — Last.fm rejected; ListenBrainz default-off (2026-12-15)
+
+Senior decision (relayed by owner): **Last.fm is rejected** — its
+Pro-gated API keys (verified: support.last.fm topics 121030/121188,
+2026-11) make BYO-key product-dead and an embedded shared secret is
+unacceptable for a distributable build. The prepared `lastfm` module
+(commit `be86550`) is **removed**; ListenBrainz is the sole
+scrobbling backend, optional and **default-off** behind
+`INFI_G_LISTENBRAINZ=1` + user token (`ListenBrainzClient::from_env`),
+mirroring the additive-source env gates. The embedded-secret
+decision, rotation runbook and debt-32 risk entry from the
+preparation commit are superseded by this rejection.
+
+Status: implemented in the follow-up commits; live drain
+verification with the owner's token recorded in the #31 addendum.
+
+---
+
+## #31/#30 follow-up — Saavn-first measurement + Google OAuth loopback (2026-12-15)
+
+Owner-conditional rule (relayed): make JioSaavn primary **only if**
+its average audio beats the current primary. Measured 2026-12-15:
+
+- Melodify's exact lossless call re-verified against its source
+  (`POST {worker}/api/lossless/stream-url`, `{quality, song:{id,
+  title, subtitle, duration:Double, source}}`) and re-probed
+  faithfully: **404 route-not-found** on their worker (twice);
+  `api.saavn.dev` DNS unresolved. Lossless is unavailable today —
+  the app falls back to its 320 kbps ladder.
+- Same-song best-audio bitrates: YouTube (yt-dlp formats) Rick
+  Astley AAC 129.5k, Bohemian Rhapsody Opus 132.6k, Billie Jean
+  Opus 133.4k (avg ≈131.8k) vs Saavn worker ladder **320 kbps AAC**
+  on every matched song. Saavn wins the average-bitrate test where
+  it confidently matches.
+
+Implemented accordingly, additively: `SaavnSource` behind
+`INFI_G_JIOSAAVN=1` (appended last) / `INFI_G_JIOSAAVN_FIRST=1`
+(head of chain). Strict fuzzy match gates (title ≥0.85, artist
+≥0.70) because Saavn exposes no ISRC and search top-hits include
+covers (probed). Limitation recorded as debt: chain passes only a
+track id, so first-position only bites for query-style ids until
+resolve becomes metadata-aware.
+
+Also landed: Google OAuth loopback flow (`library::google` +
+`examples/youtube_login`) for the B5.3 token minting — Desktop-app
+client type is correct; credentials env-only, tokens printed to the
+user's terminal only, never stored by us.
+
+Status: implemented behind gates; leave default-off until senior
+ruling on chain position.
+

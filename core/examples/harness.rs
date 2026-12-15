@@ -253,15 +253,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // --- Scrobbling ------------------------------------------------------------
     step("scrobble", async {
-        match std::env::var("INFI_G_LISTENBRAINZ_TOKEN") {
-            Ok(token) if !token.trim().is_empty() => {
-                let client = infi_g_core::scrobble::ListenBrainzClient::new(token);
+        match infi_g_core::scrobble::ListenBrainzClient::from_env() {
+            Some(client) => {
                 let report = client.drain(&db, now).await?;
                 println!("  sent={} skipped={} remaining={}", report.sent, report.skipped_missing_track, report.remaining);
             }
             _ => {
                 let pending = infi_g_core::library::store::pending_scrobbles(&db).await?;
-                println!("  pending={} (set INFI_G_LISTENBRAINZ_TOKEN to drain)", pending.len());
+                println!("  pending={} (set INFI_G_LISTENBRAINZ=1 and INFI_G_LISTENBRAINZ_TOKEN to drain)", pending.len());
             }
         }
         Ok(())

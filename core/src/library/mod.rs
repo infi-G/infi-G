@@ -3,6 +3,7 @@
 //! guest mode; imports sit behind their own account status and never
 //! break the local library.
 
+pub mod google;
 pub mod imports;
 pub mod keyless;
 pub mod model;
@@ -16,6 +17,9 @@ pub use imports::{
 };
 pub use keyless::{
     AppleImportProvider, SpotifyEmbedProvider, YtmLibraryImport,
+};
+pub use google::{
+    authorization_url, GoogleOAuthClient, GoogleOAuthConfig, GoogleTokenResponse, LoopbackListener,
 };
 pub use model::{LibraryTrack, Playlist, PlaylistEntry, RecentPlay, ScrobbleEvent};
 pub use store::{

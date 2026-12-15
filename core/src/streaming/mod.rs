@@ -20,6 +20,7 @@ pub mod cache;
 pub mod health;
 pub mod innertube;
 pub mod ios;
+pub mod saavn;
 pub mod refresher;
 pub mod resolve;
 pub mod search;
@@ -44,6 +45,7 @@ pub use health::{
 };
 pub use innertube::InnertubeSource;
 pub use ios::IosSource;
+pub use saavn::SaavnSource;
 pub use soundcloud::SoundCloudSource;
 pub use resolve::{
     geo_blocked, is_missing_format, no_aac_format, now_unix, unavailable, BoxFuture, Client,
@@ -99,6 +101,21 @@ pub async fn default_sources_with_ytdlp(
     }
     if std::env::var_os("INFI_G_IOS_CLIENT").is_some_and(|value| value == "1") {
         sources.push(Arc::new(IosSource::new()));
+    }
+    // JioSaavn: appended by default when enabled; FIRST puts it at
+    // the head of the chain (owner-conditional rule measured
+    // 2026-12-15: Saavn 320kbps ladder vs ~132kbps average best
+    // audio on YouTube for the same songs; lossless route 404s).
+    let saavn_first = std::env::var_os("INFI_G_JIOSAAVN_FIRST").is_some_and(|value| value == "1");
+    let saavn_on = saavn_first
+        || std::env::var_os("INFI_G_JIOSAAVN").is_some_and(|value| value == "1");
+    if saavn_on {
+        let saavn = Arc::new(SaavnSource::new());
+        if saavn_first {
+            sources.insert(0, saavn);
+        } else {
+            sources.push(saavn);
+        }
     }
     Ok((sources, ytdlp))
 }

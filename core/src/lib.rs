@@ -40,7 +40,7 @@ pub use library::{
     Playlist,
 };
 pub use downloads::{DownloadFormat, DownloadJob, DownloadRequest, DownloadService, DownloadSource, DownloadStatus};
-pub use scrobble::{ListenBrainzClient, ScrobbleReport, LastFmClient, LastFmConfig};
+pub use scrobble::{ListenBrainzClient, ScrobbleReport};
 pub use settings::{load_settings, save_settings, AudioQuality, CrashReport, Settings};
 pub use playback::{
     Advance, ChannelFormat, DecodedStream, PlaybackState, Player, PlayerEvent, Previous, Queue,
