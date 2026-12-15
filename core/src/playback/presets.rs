@@ -567,12 +567,11 @@ mod tests {
         let mut signal = vec![0.0f32; 2 * 4800];
         signal[0] = 1.0;
         signal[1] = 1.0;
-        let tail_energy: f32;
         // Feed impulse, then collect the following 0.3 s of wet tail.
         let first = fx.process(&signal);
         let silence = vec![0.0f32; 2 * (sr as usize * 3 / 10)];
         let tail = fx.process(&silence);
-        tail_energy = rms(&tail);
+        let tail_energy = rms(&tail);
         let _ = &first;
         assert!(tail_energy > 0.001, "wet tail expected, got {tail_energy}");
     }
