@@ -1,9 +1,14 @@
 //! ListenBrainz scrobble delivery (DECISION #31, B6.2): drains the
-//! pending `scrobble_events` written by B5. Last.fm is deferred (it
-//! needs a registered API key — see `docs/API_DECISIONS.md`); the
-//! outbox is provider-neutral, so it can be added behind the same
-//! drain later. The user token is passed per call, never stored or
-//! logged.
+//! pending `scrobble_events` written by B5. The user token is passed
+//! per call, never stored or logged.
+//!
+//! Last.fm lives in [`lastfm`] (prepared, inert until our own app is
+//! registered — see its module docs for the method boundary and the
+//! embedded-secret decision).
+
+pub mod lastfm;
+
+pub use lastfm::{sign_params, LastFmClient, LastFmConfig, ALLOWED_METHODS};
 
 use serde_json::{json, Value};
 

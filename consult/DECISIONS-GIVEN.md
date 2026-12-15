@@ -1187,3 +1187,37 @@ Owner-directed run order converged with Agent 3 after the
 
 Status: implemented with the #31 follow-up commits.
 
+---
+
+## #31 follow-up — Last.fm preparation: secret-location decision (2026-12-14)
+
+Owner/Agent-3 converged run order item 2. Code prepared against a
+placeholder config (`INFI_G_LASTFM_API_KEY/SECRET` env; client inert
+until the owner registers our app). Decisions recorded here:
+
+- **Secret location: embedded, explicitly.** Our own registered
+  key+secret ship in the binary (desktop-auth norm; the secret is
+  app-scoped, not user-scoped). A signing proxy was **rejected**:
+  it contradicts the local-only invariant (ARCHITECTURE §1) and
+  would route every user's listening metadata through our server.
+- **Method boundary (in code, not convention):** only
+  `track.scrobble`, `track.updateNowPlaying`,
+  `track.removeNowPlaying`, `auth.getSession`, `auth.getToken`,
+  `auth.getMobileSession` may be called — verified against
+  Last.fm's 2026-11-26 announcement (support.last.fm topic 121188:
+  existing keys keep scrobbling; a key minted during a Pro month
+  keeps scrobbling after the subscription ends). No read methods.
+- **Rotation runbook:** maintainer mints a replacement key (one Pro
+  month per mint) on triggers: quota spike, revocation notice, or
+  accidental commit/exposure. Owner of the rotation: the maintainer.
+- **Risk register:** extraction of the embedded secret is
+  **documented and accepted**, not mitigated away (ARCHITECTURE §11
+  debt 32). Log export and crash reports must never contain the
+  key, secret, or session key (redaction test in `scrobble::lastfm`).
+- **Riff pair check:** the key/secret pair leaked in Riff's source
+  was searched in our full git history (`git log --all -S`) and
+  worktree on 2026-12-14: **absent from both**. It is never shipped.
+
+Status: code prepared and tested against scripted servers; live
+activation waits on the owner registering the app (one Pro month).
+
