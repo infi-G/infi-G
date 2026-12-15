@@ -1221,3 +1221,30 @@ until the owner registers our app). Decisions recorded here:
 Status: code prepared and tested against scripted servers; live
 activation waits on the owner registering the app (one Pro month).
 
+---
+
+## #31 follow-up — additive SoundCloud + IOS sources, default off (2026-12-14)
+
+Converged run order item 3 (flagged here as a proposal, per the
+additive-gate rule: default behaviour is unchanged).
+
+- `Client::SoundCloud` / `Client::Ios` variants added (not in
+  `Client::CHAIN`). `SoundCloudSource`: api-v2 search/resolve by
+  URL, numeric id, or free-text query (bare YouTube ids refused
+  instantly); web `client_id` scraped from soundcloud.com bundles
+  (30-min cache, one 401/403 refresh-retry, no shipped credential);
+  transcoding pick progressive → HLS-non-encrypted, preview/DRM
+  rejected. `IosSource`: direct `youtubei/v1/player` POST with an
+  IOS context, URL-only audio formats, MP4/AAC preferred (DECISION
+  #16 spirit), Opus pass keeps the trait default.
+- Both append in `default_sources_with_ytdlp` **only** behind
+  `INFI_G_SOUNDSCLOUD=1` / `INFI_G_IOS_CLIENT=1`. Default chain
+  (cache → WEB_REMIX → ANDROID_VR → yt-dlp) is byte-for-byte the
+  previous behaviour when neither is set.
+- Senior review surface: chain-position proposal (appended last),
+  scrape fragility (SoundCloud bundles), and whether the IOS
+  client's URL-only format availability holds live (health-check
+  evidence is the follow-up, not assumed here).
+
+Status: implemented additively; report addendum follows.
+

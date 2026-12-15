@@ -56,10 +56,16 @@ pub enum Client {
     AndroidVr,
     /// `yt-dlp` sidecar, the safety net.
     YtDlp,
+    /// SoundCloud source (additive, default-off; see `streaming::soundcloud`).
+    SoundCloud,
+    /// Direct IOS InnerTube client (additive, default-off; see `streaming::ios`).
+    Ios,
 }
 
 impl Client {
-    /// Fallback order from the spec.
+    /// Fallback order from the spec. The additive sources are NOT in
+    /// the default chain; they append only behind env gates in
+    /// `default_sources_with_ytdlp`.
     pub const CHAIN: [Client; 3] = [Client::WebRemix, Client::AndroidVr, Client::YtDlp];
 
     pub const fn as_str(self) -> &'static str {
@@ -67,6 +73,8 @@ impl Client {
             Client::WebRemix => "web_remix",
             Client::AndroidVr => "android_vr",
             Client::YtDlp => "ytdlp",
+            Client::SoundCloud => "soundcloud",
+            Client::Ios => "ios",
         }
     }
 
@@ -76,6 +84,8 @@ impl Client {
             "web_remix" => Some(Client::WebRemix),
             "android_vr" => Some(Client::AndroidVr),
             "ytdlp" => Some(Client::YtDlp),
+            "soundcloud" => Some(Client::SoundCloud),
+            "ios" => Some(Client::Ios),
             _ => None,
         }
     }

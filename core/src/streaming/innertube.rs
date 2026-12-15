@@ -83,7 +83,8 @@ impl InnertubeSource {
         match client {
             Client::WebRemix => Some("WEB_REMIX"),
             Client::AndroidVr => Some("ANDROID_VR"),
-            Client::YtDlp => None,
+            Client::YtDlp | Client::SoundCloud => None,
+            Client::Ios => Some("IOS"),
         }
     }
 
@@ -126,10 +127,10 @@ impl InnertubeSource {
                         })
                     })
             }
-            Client::YtDlp => {
+            Client::YtDlp | Client::SoundCloud | Client::Ios => {
                 return Err(AppError::permanent(
                     ErrorSource::Streaming,
-                    "yt-dlp is not an InnerTube client",
+                    "this client is not an InnerTube WEB_REMIX/ANDROID_VR source",
                     None,
                 ))
             }

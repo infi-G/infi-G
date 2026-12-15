@@ -19,10 +19,12 @@ pub mod browse;
 pub mod cache;
 pub mod health;
 pub mod innertube;
+pub mod ios;
 pub mod refresher;
 pub mod resolve;
 pub mod search;
 pub mod search_service;
+pub mod soundcloud;
 pub mod ytdlp;
 
 use std::sync::Arc;
@@ -41,6 +43,8 @@ pub use health::{
     YtdlpHealth, CANARY, HEALTH_TARGET, STALE_AFTER_DAYS, TRACKS,
 };
 pub use innertube::InnertubeSource;
+pub use ios::IosSource;
+pub use soundcloud::SoundCloudSource;
 pub use resolve::{
     geo_blocked, is_missing_format, no_aac_format, now_unix, unavailable, BoxFuture, Client,
     ResolveChain, StreamSource, StreamUrl, NO_FORMAT_MARKER,
@@ -85,6 +89,16 @@ pub async fn default_sources_with_ytdlp(
         let discovered = Arc::new(discovered);
         sources.push(discovered.clone());
         ytdlp = Some(discovered);
+    }
+
+    // Additive sources (DECISION #31 follow-up): appended after the
+    // default chain, **default off**, each behind its own env gate.
+    // Default behaviour is unchanged unless the user opts in.
+    if std::env::var_os("INFI_G_SOUNDSCLOUD").is_some_and(|value| value == "1") {
+        sources.push(Arc::new(SoundCloudSource::new()));
+    }
+    if std::env::var_os("INFI_G_IOS_CLIENT").is_some_and(|value| value == "1") {
+        sources.push(Arc::new(IosSource::new()));
     }
     Ok((sources, ytdlp))
 }
