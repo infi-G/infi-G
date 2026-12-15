@@ -1248,3 +1248,30 @@ additive-gate rule: default behaviour is unchanged).
 
 Status: implemented additively; report addendum follows.
 
+---
+
+## #30 follow-up — Listen-again shelf + keyless imports (2026-12-14)
+
+Owner-directed completion of the in-progress roadmap items that need
+no external registration (Riff patterns, see `docs/riff borrow list.md`):
+
+- B3.3 completion: the Home feed gains a local **Listen again** shelf
+  (newest play per track from `play_history`, injected at read time —
+  never stored in `browse_cache`, absent with empty history, Home
+  only). Charts/moods unchanged.
+- B5.3: `YtmLibraryImport` — YouTube Data API v3 liked + own
+  playlists with a per-call user access token (browser OAuth minting
+  belongs to the future UI shell; token passed per call, never
+  stored). Repeated-page-token guard, batched durations.
+- B5.4: `SpotifyEmbedProvider` — public playlist import via the
+  embed page `__NEXT_DATA__` + its session token for the full list;
+  no developer app needed. Client-credentials adapter from B5 stays.
+- B5.5: `AppleImportProvider` — albums via iTunes lookup, playlists
+  via serialized-server-data page walk; no MusicKit token. Tidal
+  remains `not_configured` (no keyless path; registration decision
+  still open). Subsonic/Jellyfin were already done in B5.
+
+Status: implemented additively behind existing account status;
+scrape fragility is the known cost (typed private/404/429 outcomes,
+library untouched on failure — inherited from `import_tracks`).
+

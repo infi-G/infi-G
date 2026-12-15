@@ -4,6 +4,7 @@
 //! break the local library.
 
 pub mod imports;
+pub mod keyless;
 pub mod model;
 pub mod store;
 
@@ -12,6 +13,9 @@ pub use imports::{
     AccountStatus, AppleProvider, ImportCredentials, ImportError, ImportReport, ImportSource,
     ImportTarget, ImportedCandidate, JellyfinProvider, SpotifyProvider, SubsonicProvider,
     TidalProvider, YtmImportProvider,
+};
+pub use keyless::{
+    AppleImportProvider, SpotifyEmbedProvider, YtmLibraryImport,
 };
 pub use model::{LibraryTrack, Playlist, PlaylistEntry, RecentPlay, ScrobbleEvent};
 pub use store::{

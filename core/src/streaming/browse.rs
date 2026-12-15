@@ -626,6 +626,50 @@ impl BrowseService {
         }
     }
 
+    /// Prepend the local "Listen again" shelf (B3.3 completion) built
+    /// from play history: newest play per track, at most 20. Injected
+    /// at read time (never stored in `browse_cache`) so it tracks
+    /// history immediately; absent when nothing was ever played.
+    async fn with_listen_again(&self, kind: BrowseKind, mut result: BrowseResult) -> BrowseResult {
+        if kind != BrowseKind::Home {
+            return result;
+        }
+        let Ok(recent) = crate::library::store::list_recent(&self.db, 50).await else {
+            return result;
+        };
+        let mut seen = std::collections::HashSet::new();
+        let mut items: Vec<ShelfItem> = Vec::new();
+        for play in recent {
+            if !seen.insert(play.track.id.clone()) {
+                continue;
+            }
+            items.push(ShelfItem {
+                id: play.track.id.clone(),
+                kind: ShelfItemKind::Track,
+                title: play.track.title.clone(),
+                subtitle: Some(play.track.artist.clone()),
+                thumbnail: play.track.artwork_250.clone(),
+                duration_ms: Some(play.track.duration_ms.max(0) as u64),
+            });
+            if items.len() >= 20 {
+                break;
+            }
+        }
+        if items.is_empty() {
+            return result;
+        }
+        result.feed.shelves.insert(
+            0,
+            Shelf {
+                id: "listen_again".to_owned(),
+                title: "Listen again".to_owned(),
+                kind: ShelfKind::Tracks,
+                items,
+            },
+        );
+        result
+    }
+
     /// The feed for `kind`, from cache or network per the freshness rules
     /// above. Stored region/language win; otherwise the system locale is
     /// used for this request only and nothing is written back to settings.
@@ -646,12 +690,12 @@ impl BrowseService {
                 if stale {
                     self.spawn_refresh(kind, region.clone(), language.clone());
                 }
-                return Ok(BrowseResult {
+                return Ok(self.with_listen_again(kind, BrowseResult {
                     feed: cached,
                     stale,
                     offline: false,
                     from_cache: true,
-                });
+                }).await);
             }
         }
 
@@ -664,19 +708,19 @@ impl BrowseService {
                     feed.clone(),
                     now,
                 );
-                Ok(BrowseResult {
+                Ok(self.with_listen_again(kind, BrowseResult {
                     feed,
                     stale: false,
                     offline: false,
                     from_cache: false,
-                })
+                }).await)
             }
-            Ok(feed) => Ok(BrowseResult {
+            Ok(feed) => Ok(self.with_listen_again(kind, BrowseResult {
                 feed,
                 stale: false,
                 offline: false,
                 from_cache: false,
-            }),
+            }).await),
             Err(error) => {
                 if let Some(writer) = &self.writer {
                     writer.write(
@@ -690,7 +734,7 @@ impl BrowseService {
                         ),
                     );
                 }
-                Ok(BrowseResult {
+                Ok(self.with_listen_again(kind, BrowseResult {
                     feed: ShelfFeed {
                         kind,
                         shelves: Vec::new(),
@@ -700,7 +744,7 @@ impl BrowseService {
                     stale: false,
                     offline: true,
                     from_cache: false,
-                })
+                }).await)
             }
         }
     }
@@ -1830,6 +1874,55 @@ mod tests {
         assert!(result.from_cache && !result.stale && !result.offline);
         assert_eq!(result.feed.shelves[0].id, "cached");
         assert!(fetcher.requests().is_empty(), "fresh cache must not fetch");
+    }
+
+    #[tokio::test]
+    async fn listen_again_shelf_comes_from_play_history_and_dedupes() {
+        let db = crate::test_support::temp_database().await;
+        seed(
+            &db,
+            BrowseKind::Home,
+            "IN",
+            "en",
+            &shelf_feed(BrowseKind::Home, "cached"),
+            1_000,
+        )
+        .await;
+        for id in ["yt:a", "yt:b"] {
+            crate::library::store::upsert_track(
+                &db,
+                &crate::library::model::LibraryTrack::new(id, format!("Title {id}"), "Artist", 100_000, "ytm"),
+                1_000,
+            )
+            .await
+            .expect("track");
+        }
+        // a played twice (newest first), b once: dedupe keeps one a.
+        crate::library::store::record_play(&db, "yt:b", 1_100, 100_000, Some(100_000), false)
+            .await
+            .expect("play b");
+        crate::library::store::record_play(&db, "yt:a", 1_200, 100_000, Some(100_000), false)
+            .await
+            .expect("play a");
+        crate::library::store::record_play(&db, "yt:a", 1_300, 100_000, Some(100_000), false)
+            .await
+            .expect("play a again");
+
+        let fetcher = StubFetcher::failing();
+        let service = service(db.clone(), fetcher.clone(), 1_500, locale("IN", "en"));
+        let result = service.feed(BrowseKind::Home).await.expect("feed");
+        assert_eq!(result.feed.shelves[0].id, "listen_again");
+        let ids: Vec<&str> = result.feed.shelves[0]
+            .items
+            .iter()
+            .map(|item| item.id.as_str())
+            .collect();
+        assert_eq!(ids, vec!["yt:a", "yt:b"]);
+        assert_eq!(result.feed.shelves[1].id, "cached");
+
+        // Charts never gain the shelf.
+        let charts = service.feed(BrowseKind::Charts).await.expect("charts");
+        assert!(charts.feed.shelves.iter().all(|shelf| shelf.id != "listen_again"));
     }
 
     #[tokio::test]
