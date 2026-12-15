@@ -174,6 +174,22 @@ impl MusicSearch {
         Ok(page_of(result.songs, result.videos, result.continuation_token))
     }
 
+    /// First page of general (unfiltered) YouTube search: songs and
+    /// videos together. Fallback stage when the music-filtered search
+    /// fails (`SearchService` chain, Riff pattern adapted — same
+    /// session, no yt-dlp spawn).
+    pub async fn general_songs(&self, query: &str) -> Result<SearchPage, AppError> {
+        let Some(query) = normalise_query(query) else {
+            return Ok(SearchPage::default());
+        };
+        let result = self
+            .session
+            .search_music(&query, None)
+            .await
+            .map_err(|error| classify_search(&query, error))?;
+        Ok(page_of(result.songs, result.videos, result.continuation_token))
+    }
+
     /// First page of every group: songs, albums, artists and playlists.
     ///
     /// Measured, not assumed: an unfiltered music search returns songs only

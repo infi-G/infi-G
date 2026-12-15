@@ -52,6 +52,84 @@ const SUGGESTIONS_TTL: Duration = Duration::from_secs(600);
 /// limit; the oldest entry is dropped first.
 const CACHE_CAPACITY: usize = 64;
 
+fn percent_encode(input: &str) -> String {
+    let mut out = String::with_capacity(input.len() * 3);
+    for byte in input.bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(byte as char)
+            }
+            _ => out.push_str(&format!("%{byte:02X}")),
+        }
+    }
+    out
+}
+
+/// One metadata-service candidate (iTunes fallback stage).
+#[derive(Debug, Clone, PartialEq)]
+pub struct MetadataCandidate {
+    pub title: String,
+    pub artist: String,
+    pub duration_ms: Option<u64>,
+}
+
+/// iTunes free-text search source for the metadata fallback stage.
+/// Keyless; failures are silent (empty) so the chain falls through
+/// to the local library.
+pub struct ItunesSearchSource {
+    client: reqwest::Client,
+    base_url: String,
+}
+
+impl ItunesSearchSource {
+    pub fn new() -> Self {
+        Self::with_base_url("https://itunes.apple.com".to_owned())
+    }
+
+    pub fn with_base_url(base_url: String) -> Self {
+        Self {
+            client: crate::lyrics::providers::http_client(),
+            base_url: base_url.trim_end_matches('/').to_owned(),
+        }
+    }
+
+    pub async fn candidates(&self, query: &str) -> Vec<MetadataCandidate> {
+        let encoded = percent_encode(query);
+        let url = format!(
+            "{}/search?term={encoded}&media=music&entity=song&limit=12",
+            self.base_url
+        );
+        let Ok(response) = self.client.get(&url).send().await else {
+            return Vec::new();
+        };
+        if !response.status().is_success() {
+            return Vec::new();
+        }
+        let Ok(body) = response.text().await else {
+            return Vec::new();
+        };
+        let Ok(records) = crate::metadata::providers::parse_itunes_search(&body) else {
+            return Vec::new();
+        };
+        records
+            .into_iter()
+            .filter_map(|record| {
+                Some(MetadataCandidate {
+                    title: record.title?,
+                    artist: record.artist.unwrap_or_default(),
+                    duration_ms: record.duration_ms.map(|ms| ms.max(0) as u64),
+                })
+            })
+            .collect()
+    }
+}
+
+impl Default for ItunesSearchSource {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 /// The network half of the search chain.
 pub trait SearchBackend: Send + Sync {
     fn suggestions<'a>(&'a self, query: &'a str) -> BoxFuture<'a, Result<Vec<String>, AppError>>;
@@ -80,6 +158,21 @@ pub trait SearchBackend: Send + Sync {
         query: &'a str,
         continuation: &'a str,
     ) -> BoxFuture<'a, Result<PlaylistPage, AppError>>;
+
+    /// General (unfiltered) YouTube search — fallback stage 2 when the
+    /// music-filtered search fails. Default: unsupported (inert), so
+    /// existing backends keep their previous behaviour.
+    fn general_songs<'a>(
+        &'a self,
+        _query: &'a str,
+    ) -> BoxFuture<'a, Result<SearchPage, AppError>> {
+        Box::pin(async move {
+            Err(crate::error::AppError::transient(
+                crate::error::ErrorSource::Search,
+                "general search unsupported by this backend",
+            ))
+        })
+    }
 }
 
 impl SearchBackend for MusicSearch {
@@ -138,12 +231,20 @@ impl SearchBackend for MusicSearch {
     ) -> BoxFuture<'a, Result<PlaylistPage, AppError>> {
         Box::pin(async move { MusicSearch::more_playlists(self, query, continuation).await })
     }
+
+    fn general_songs<'a>(
+        &'a self,
+        query: &'a str,
+    ) -> BoxFuture<'a, Result<SearchPage, AppError>> {
+        Box::pin(async move { MusicSearch::general_songs(self, query).await })
+    }
 }
 
 /// Network search with the local library as its fallback.
 pub struct SearchService {
     online: Arc<dyn SearchBackend>,
     library: Database,
+    itunes: Option<Arc<ItunesSearchSource>>,
     suggestions: Cache<Vec<String>>,
     results: Cache<SearchResults>,
 }
@@ -153,14 +254,72 @@ impl SearchService {
         Self {
             online,
             library,
+            itunes: None,
             suggestions: Cache::new(CACHE_CAPACITY, SUGGESTIONS_TTL),
             results: Cache::new(CACHE_CAPACITY, RESULTS_TTL),
         }
     }
 
-    /// [`Self::new`] with the YouTube Music backend.
+    /// [`Self::new`] with the YouTube Music backend (+ iTunes fallback).
     pub fn from_session(session: Arc<Innertube>, library: Database) -> Self {
-        Self::new(Arc::new(MusicSearch::new(session)), library)
+        let mut service = Self::new(Arc::new(MusicSearch::new(session)), library);
+        service.itunes = Some(Arc::new(ItunesSearchSource::new()));
+        service
+    }
+
+    /// Attach an iTunes metadata-fallback source (tests/scripted).
+    pub fn with_itunes_source(mut self, source: Arc<ItunesSearchSource>) -> Self {
+        self.itunes = Some(source);
+        self
+    }
+
+    /// Fallback stage 2: general YouTube search page, when it answers
+    /// with hits. `None` falls through to the next stage.
+    async fn fallback_general(&self, query: &str) -> Option<SearchPage> {
+        match self.online.general_songs(query).await {
+            Ok(page) if !page.hits.is_empty() => Some(page),
+            _ => None,
+        }
+    }
+
+    /// Fallback stage 3: iTunes candidates hydrated to playable
+    /// YouTube hits through general search + strict fuzzy gates.
+    async fn fallback_itunes_hits(&self, query: &str) -> Vec<SearchHit> {
+        let Some(itunes) = &self.itunes else {
+            return Vec::new();
+        };
+        let candidates = itunes.candidates(query).await;
+        let mut hits: Vec<SearchHit> = Vec::new();
+        for candidate in candidates.iter().take(5) {
+            let search_query = if candidate.artist.is_empty() {
+                candidate.title.clone()
+            } else {
+                format!("{} - {}", candidate.artist, candidate.title)
+            };
+            let Ok(page) = self.online.general_songs(&search_query).await else {
+                continue;
+            };
+            let Some(hit) = page.hits.into_iter().find(|hit| {
+                crate::lyrics::text::similarity(&hit.title, &candidate.title) >= 0.85
+                    && (candidate.artist.is_empty()
+                        || crate::lyrics::text::best_name_similarity(
+                            &hit.artist,
+                            &[candidate.artist.clone()],
+                        ) >= 0.70)
+                    && match candidate.duration_ms {
+                        Some(expected) if hit.duration_ms > 0 => {
+                            hit.duration_ms.abs_diff(expected) <= 3_000
+                        }
+                        _ => true,
+                    }
+            }) else {
+                continue;
+            };
+            if !hits.iter().any(|existing| existing.id == hit.id) {
+                hits.push(hit);
+            }
+        }
+        hits
     }
 
     /// Local-only search: the 0–2 ms first paint.
@@ -224,6 +383,36 @@ impl SearchService {
                 Ok(results)
             }
             Err(error) => {
+                // Stage 2 (general YouTube) and stage 3 (iTunes
+                // hydrated) run before the local library: they only
+                // help while the internet works but the music search
+                // endpoint does not. All-online-failures still end at
+                // the library / preserved network error below.
+                if let Some(page) = self.fallback_general(query).await {
+                    let results = SearchResults {
+                        local: false,
+                        songs: page.hits,
+                        albums: Vec::new(),
+                        artists: Vec::new(),
+                        playlists: Vec::new(),
+                        continuation: page.continuation,
+                    };
+                    self.results.store(key.clone(), results.clone());
+                    return Ok(results);
+                }
+                let hits = self.fallback_itunes_hits(query).await;
+                if !hits.is_empty() {
+                    let results = SearchResults {
+                        local: false,
+                        songs: hits,
+                        albums: Vec::new(),
+                        artists: Vec::new(),
+                        playlists: Vec::new(),
+                        continuation: None,
+                    };
+                    self.results.store(key.clone(), results.clone());
+                    return Ok(results);
+                }
                 let hits = match search_local(&self.library, query, DEFAULT_LIMIT).await {
                     Ok(hits) => hits,
                     // The fallback is best effort: a storage failure must not
@@ -285,6 +474,17 @@ impl SearchService {
         match self.online.songs(query).await {
             Ok(page) => Ok(page),
             Err(error) => {
+                if let Some(page) = self.fallback_general(query).await {
+                    return Ok(page);
+                }
+                let hits = self.fallback_itunes_hits(query).await;
+                if !hits.is_empty() {
+                    return Ok(SearchPage {
+                        hits,
+                        continuation: None,
+                        local: false,
+                    });
+                }
                 let hits = match search_local(&self.library, query, DEFAULT_LIMIT).await {
                     Ok(hits) => hits,
                     Err(_) => return Err(error),
@@ -524,6 +724,128 @@ mod tests {
                 .unwrap_or_else(|poisoned| poisoned.into_inner())
                 .clone()
         }
+    }
+
+    /// Backend whose music search is down but general search answers.
+    struct GeneralFallbackStub {
+        hit: SearchHit,
+    }
+
+    impl SearchBackend for GeneralFallbackStub {
+        fn suggestions<'a>(&'a self, _query: &'a str) -> BoxFuture<'a, Result<Vec<String>, AppError>> {
+            Box::pin(async { Err(offline_error()) })
+        }
+        fn all<'a>(&'a self, _query: &'a str) -> BoxFuture<'a, Result<SearchResults, AppError>> {
+            Box::pin(async { Err(offline_error()) })
+        }
+        fn songs<'a>(&'a self, _query: &'a str) -> BoxFuture<'a, Result<SearchPage, AppError>> {
+            Box::pin(async { Err(offline_error()) })
+        }
+        fn more<'a>(&'a self, _query: &'a str, _cont: &'a str) -> BoxFuture<'a, Result<SearchPage, AppError>> {
+            Box::pin(async { Err(offline_error()) })
+        }
+        fn albums<'a>(&'a self, _query: &'a str) -> BoxFuture<'a, Result<AlbumPage, AppError>> {
+            Box::pin(async { Err(offline_error()) })
+        }
+        fn more_albums<'a>(&'a self, _query: &'a str, _cont: &'a str) -> BoxFuture<'a, Result<AlbumPage, AppError>> {
+            Box::pin(async { Err(offline_error()) })
+        }
+        fn artists<'a>(&'a self, _query: &'a str) -> BoxFuture<'a, Result<ArtistPage, AppError>> {
+            Box::pin(async { Err(offline_error()) })
+        }
+        fn more_artists<'a>(&'a self, _query: &'a str, _cont: &'a str) -> BoxFuture<'a, Result<ArtistPage, AppError>> {
+            Box::pin(async { Err(offline_error()) })
+        }
+        fn playlists<'a>(&'a self, _query: &'a str) -> BoxFuture<'a, Result<PlaylistPage, AppError>> {
+            Box::pin(async { Err(offline_error()) })
+        }
+        fn more_playlists<'a>(&'a self, _query: &'a str, _cont: &'a str) -> BoxFuture<'a, Result<PlaylistPage, AppError>> {
+            Box::pin(async { Err(offline_error()) })
+        }
+        fn general_songs<'a>(&'a self, query: &'a str) -> BoxFuture<'a, Result<SearchPage, AppError>> {
+            let hit = if query.contains("Rick Astley") {
+                self.hit.clone()
+            } else {
+                SearchHit {
+                    id: "yt:aaaa0000001".to_owned(),
+                    video_id: "aaaa0000001".to_owned(),
+                    title: "Wrong Song".to_owned(),
+                    artist: "Wrong Artist".to_owned(),
+                    album: None,
+                    duration_ms: 100_000,
+                    thumbnail: None,
+                    explicit: false,
+                }
+            };
+            Box::pin(async move { Ok(SearchPage { hits: vec![hit], continuation: None, local: false }) })
+        }
+    }
+
+    fn general_hit() -> SearchHit {
+        SearchHit {
+            id: "yt:dQw4w9WgXcQ".to_owned(),
+            video_id: "dQw4w9WgXcQ".to_owned(),
+            title: "Never Gonna Give You Up".to_owned(),
+            artist: "Rick Astley".to_owned(),
+            album: None,
+            duration_ms: 213_000,
+            thumbnail: None,
+            explicit: false,
+        }
+    }
+
+    #[tokio::test]
+    async fn general_search_stage_answers_when_music_search_fails() {
+        let db = temp_database().await;
+        let backend = Arc::new(GeneralFallbackStub { hit: general_hit() });
+        let service = SearchService::new(backend, db.clone());
+        let page = service.songs("Never Gonna Give You Up Rick Astley").await.expect("general fallback");
+        assert_eq!(page.hits.len(), 1);
+        assert!(!page.local);
+        let all = service.all("Never Gonna Give You Up Rick Astley").await.expect("all fallback");
+        assert_eq!(all.songs.len(), 1);
+        assert!(all.albums.is_empty() && all.artists.is_empty() && all.playlists.is_empty());
+    }
+
+    #[tokio::test]
+    async fn itunes_hydration_gates_out_covers() {
+        use crate::test_support::http::{serve, Step};
+        let body = serde_json::to_string(&serde_json::json!({
+            "results": [
+                { "trackId": 1, "trackName": "Never Gonna Give You Up", "artistName": "The Piano Guys", "collectionName": "Covers", "trackTimeMillis": 213000 },
+                { "trackId": 2, "trackName": "Never Gonna Give You Up", "artistName": "Rick Astley", "collectionName": "Whenever You Need Somebody", "trackTimeMillis": 213500 }
+            ]
+        })).expect("itunes body");
+        let server = serve(body.into_bytes(), vec![Step::Send { limit: None }]);
+        let base = server.url.trim_end_matches("/audio").to_owned();
+        let db = temp_database().await;
+        // General search fails for the raw query but answers the
+        // hydrated "Rick Astley - Never Gonna Give You Up" query.
+        struct HydrationStub;
+        impl SearchBackend for HydrationStub {
+            fn suggestions<'a>(&'a self, _q: &'a str) -> BoxFuture<'a, Result<Vec<String>, AppError>> { Box::pin(async { Err(offline_error()) }) }
+            fn all<'a>(&'a self, _q: &'a str) -> BoxFuture<'a, Result<SearchResults, AppError>> { Box::pin(async { Err(offline_error()) }) }
+            fn songs<'a>(&'a self, _q: &'a str) -> BoxFuture<'a, Result<SearchPage, AppError>> { Box::pin(async { Err(offline_error()) }) }
+            fn more<'a>(&'a self, _q: &'a str, _c: &'a str) -> BoxFuture<'a, Result<SearchPage, AppError>> { Box::pin(async { Err(offline_error()) }) }
+            fn albums<'a>(&'a self, _q: &'a str) -> BoxFuture<'a, Result<AlbumPage, AppError>> { Box::pin(async { Err(offline_error()) }) }
+            fn more_albums<'a>(&'a self, _q: &'a str, _c: &'a str) -> BoxFuture<'a, Result<AlbumPage, AppError>> { Box::pin(async { Err(offline_error()) }) }
+            fn artists<'a>(&'a self, _q: &'a str) -> BoxFuture<'a, Result<ArtistPage, AppError>> { Box::pin(async { Err(offline_error()) }) }
+            fn more_artists<'a>(&'a self, _q: &'a str, _c: &'a str) -> BoxFuture<'a, Result<ArtistPage, AppError>> { Box::pin(async { Err(offline_error()) }) }
+            fn playlists<'a>(&'a self, _q: &'a str) -> BoxFuture<'a, Result<PlaylistPage, AppError>> { Box::pin(async { Err(offline_error()) }) }
+            fn more_playlists<'a>(&'a self, _q: &'a str, _c: &'a str) -> BoxFuture<'a, Result<PlaylistPage, AppError>> { Box::pin(async { Err(offline_error()) }) }
+            fn general_songs<'a>(&'a self, query: &'a str) -> BoxFuture<'a, Result<SearchPage, AppError>> {
+                if query.contains("Rick Astley") {
+                    Box::pin(async { Ok(SearchPage { hits: vec![general_hit()], continuation: None, local: false }) })
+                } else {
+                    Box::pin(async { Err(offline_error()) })
+                }
+            }
+        }
+        let service = SearchService::new(Arc::new(HydrationStub), db)
+            .with_itunes_source(Arc::new(ItunesSearchSource::with_base_url(base)));
+        let page = service.songs("Never Gonna Give You Up").await.expect("hydrated");
+        assert_eq!(page.hits.len(), 1, "cover candidate must be gated out");
+        assert_eq!(page.hits[0].id, "yt:dQw4w9WgXcQ");
     }
 
     fn offline_error() -> AppError {

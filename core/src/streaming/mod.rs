@@ -58,7 +58,7 @@ pub use search::{
     AlbumHit, AlbumPage, ArtistHit, ArtistPage, MusicSearch, PlaylistHit, PlaylistPage,
     SearchHit, SearchPage, SearchResults,
 };
-pub use search_service::{SearchBackend, SearchService};
+pub use search_service::{ItunesSearchSource, MetadataCandidate, SearchBackend, SearchService};
 pub use ytdlp::YtDlpSource;
 
 /// The production chain: InnerTube clients first, the optional yt-dlp sidecar

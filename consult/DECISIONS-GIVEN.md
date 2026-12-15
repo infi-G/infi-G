@@ -1373,3 +1373,23 @@ owner instruction, recorded here as the freeze exception:
 Status: implemented additively; senior review requested on the
 freeze exception.
 
+---
+
+## Search fallback chain extension (Riff-adapted, owner-directed 2026-12-15)
+
+Adopted in adapted form (not wholesale): `SearchService` first-page
+paths (`all`, `songs`) gain two stages between the music-filtered
+network search and the local FTS fallback:
+
+1. General YouTube search (unfiltered InnerTube search on the same
+   session — no yt-dlp spawn as in Riff).
+2. iTunes metadata candidates hydrated through general search with
+   strict fuzzy gates (title ≥0.85, artist ≥0.70, duration ≤3 s);
+   Deezer skipped (its search returns zero rows upstream since at
+   least 2026-12-14, verified in B4.3 research).
+
+Local FTS stays last with its preserved-error semantics untouched;
+continuation pages remain network-only. Default (healthy-network)
+behaviour is identical. Flagged for senior review as a §7 chain
+change.
+
