@@ -80,25 +80,38 @@ pub struct PlaylistHit {
     pub owned: bool,
 }
 
-/// One page of one non-song group.
-///
-/// Albums, artists and playlists share this shape so pagination and the local
-/// fallback have exactly the semantics songs already have: `local` marks an
-/// answer from the library, and `continuation` is the token for the next page.
+/// One page of albums: pagination and the local fallback have exactly
+/// the semantics songs already have: `local` marks an answer from the
+/// library, and `continuation` is the token for the next page.
+/// Concrete (non-generic) since the B7 facade freeze.
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub struct GroupPage<T> {
-    pub hits: Vec<T>,
-    /// Token for the matching `more_*` method; `None` means the last page.
+pub struct AlbumPage {
+    pub hits: Vec<AlbumHit>,
+    /// Token for `more_albums`; `None` means the last page.
     pub continuation: Option<String>,
-    /// True when the page came from the local library because the network
-    /// search failed ([`crate::streaming::SearchService`]).
     #[serde(default)]
     pub local: bool,
 }
 
-pub type AlbumPage = GroupPage<AlbumHit>;
-pub type ArtistPage = GroupPage<ArtistHit>;
-pub type PlaylistPage = GroupPage<PlaylistHit>;
+/// One page of artists (see [`AlbumPage`]).
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ArtistPage {
+    pub hits: Vec<ArtistHit>,
+    /// Token for `more_artists`; `None` means the last page.
+    pub continuation: Option<String>,
+    #[serde(default)]
+    pub local: bool,
+}
+
+/// One page of playlists (see [`AlbumPage`]).
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct PlaylistPage {
+    pub hits: Vec<PlaylistHit>,
+    /// Token for `more_playlists`; `None` means the last page.
+    pub continuation: Option<String>,
+    #[serde(default)]
+    pub local: bool,
+}
 
 /// Every group the search screen shows at once.
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -315,7 +328,7 @@ impl MusicSearch {
 }
 
 fn album_page(result: MusicSearchResults) -> AlbumPage {
-    GroupPage {
+    AlbumPage {
         hits: result.albums.into_iter().map(to_album).collect(),
         continuation: result
             .continuation_token
@@ -325,7 +338,7 @@ fn album_page(result: MusicSearchResults) -> AlbumPage {
 }
 
 fn artist_page(result: MusicSearchResults) -> ArtistPage {
-    GroupPage {
+    ArtistPage {
         hits: result.artists.into_iter().map(to_artist).collect(),
         continuation: result
             .continuation_token
@@ -335,7 +348,7 @@ fn artist_page(result: MusicSearchResults) -> ArtistPage {
 }
 
 fn playlist_page(result: MusicSearchResults) -> PlaylistPage {
-    GroupPage {
+    PlaylistPage {
         hits: result.playlists.into_iter().map(to_playlist).collect(),
         continuation: result
             .continuation_token

@@ -1,11 +1,12 @@
-# Core facade inventory (B7 preparation, 2026-12-14)
+# Core facade inventory (B7 preparation, 2026-12-14) — FROZEN 2026-12-15
 
-Status: **preparation only — not the freeze.** The freeze itself is
-B7.1 (one-way door at the first UI binding) and waits for B6's public
-surface to settle; B6's downloads/settings/scrobble types landed the
-same day as this inventory, so a freeze now would break immediately.
-This document records what the audit found so the freeze is a review,
-not a discovery exercise.
+Status: **FROZEN (implementer declaration, senior REVIEW pending).**
+The freeze lands in the `#32:` commit: the four findings below are
+resolved in code (concrete page types, helper demotions, serde
+derives). From this commit, public-surface changes need a new
+DECISION. The senior's REVIEW of #32 is the acceptance gate before
+any UI binding (U1/M7) starts. This document records what the audit
+found and how each finding was resolved.
 
 Rule being audited (`docs/BUILD-PLAN.md` §B7): the facade exposes
 plain data types (no lifetimes, no generics, serde-able) and commands,
@@ -25,13 +26,13 @@ for `pub` generic structs and `pub` lifetime signatures.
 | `logging` | `LogLevel`, `LogWriter` (handle) | level yes | none | ready (handle stays core-side) |
 | `db` | `Database` handle, cache rows | rows yes | none | handle stays core-side; rows ready |
 | `playback` | `QueueItem`, `QueueSnapshot`, `Advance`, `Previous`, `RepeatMode`, `PlaybackState`, `PlayerEvent` | yes (events via serde on payloads) | none in data types | ready; `Player`/`Queue` are command objects, not data |
-| `streaming` | `SearchHit`/`AlbumHit`/`ArtistHit`/`PlaylistHit`, `ShelfFeed`/`Shelf`/`ShelfItem`, `CachedStream`, `StreamUrl`, health report types | yes | **`GroupPage<T>` is the one generic public struct** (`streaming/search.rs`, re-exported at the crate root) | **fix at freeze**: concrete page types or exclude from the facade |
-| `lyrics` | `Lyrics` tree, `LyricsCacheEntry`, `ScoreBreakdown`, `LyricsQuery`/`LyricsCandidate` | yes | lifetime only in helper fns (`select_anchor`/`contributors` are `pub` for cross-module use; `pick_track` in health) | ready; demote helpers to `pub(crate)` at freeze |
+| `streaming` | `SearchHit`/`AlbumHit`/`ArtistHit`/`PlaylistHit`, `ShelfFeed`/`Shelf`/`ShelfItem`, `CachedStream`, `StreamUrl`, health report types | yes | ~~`GroupPage<T>` generic~~ **resolved**: concrete `AlbumPage`/`ArtistPage`/`PlaylistPage` structs (same JSON shape) | **frozen** |
+| `lyrics` | `Lyrics` tree, `LyricsCacheEntry`, `ScoreBreakdown`, `LyricsQuery`/`LyricsCandidate` | yes | lifetime only in helper fns — **resolved**: `select_anchor`/`contributors` (metadata) and `pick_track` (health) demoted to `pub(crate)` at the freeze | **frozen** |
 | `metadata` | `MetadataRecord` + provenance, `ProviderRecord`, `ArtworkEntry` | yes | none in types | ready |
-| `library` | `LibraryTrack`, `Playlist`, `PlaylistEntry`, `RecentPlay`, `ScrobbleEvent`, `AccountRecord`, `QueueSnapshot` reuse | yes except `AccountRecord` (storage row, no derive) | none | ready; derive serde on `AccountRecord` at freeze if the UI needs it |
+| `library` | `LibraryTrack`, `Playlist`, `PlaylistEntry`, `RecentPlay`, `ScrobbleEvent`, `AccountRecord`, `QueueSnapshot` reuse | yes (serde derive added to `AccountRecord` at the freeze) | none | **frozen** |
 | `downloads` | `DownloadJob`, `DownloadStatus`, `DownloadFormat` | yes | none | ready |
 | `settings` | `Settings`, `AudioQuality`, `CrashReport` | yes | none | ready |
-| `scrobble` | `ScrobbleReport` | derives PartialEq only | none | ready; add serde at freeze if displayed |
+| `scrobble` | `ScrobbleReport` (+ Last.fm client types) | yes (serde derive added at the freeze) | none in data types | **frozen** |
 
 ## Command-side objects (not plain data, by design)
 
@@ -44,16 +45,17 @@ object (`StreamSource`, `LyricsProvider`, `MetadataProvider`,
 `BoxFuture<'a, T>` (`streaming::resolve`) is internal plumbing and
 must not be re-exported as facade surface at the freeze.
 
-## Open freeze questions (for the B7 DECISION)
+## Freeze resolutions (2026-12-15)
 
-1. `GroupPage<T>`: concrete `SongPage`/`AlbumPage`/… types, or keep
-   the generic inside the core and expose only concrete pages?
-2. Should `Player` commands (`load/play/seek/stop/set_volume`) be the
-   frozen command set verbatim, or wrapped in a facade struct first?
-3. Serde on `AccountRecord`/`ScrobbleReport`: add derives, or keep
-   them core-side storage shapes?
-4. Helper visibility: demote `select_anchor`, `contributors`,
-   `pick_track` to `pub(crate)` at the freeze commit.
+1. `GroupPage<T>` → concrete `AlbumPage`/`ArtistPage`/`PlaylistPage`
+   (identical serde shape); the generic no longer exists anywhere.
+2. `Player` commands (`load/play/pause/seek/stop/set_volume`) freeze
+   **verbatim** — no wrapper struct; UniFFI mapping is M7's problem.
+3. Serde derives added to `AccountRecord` and `ScrobbleReport`.
+4. `select_anchor`, `contributors`, `pick_track` demoted to
+   `pub(crate)`; `BoxFuture` stays internal plumbing (not facade).
+
+Later public-surface changes need a new DECISION.
 
 ## Headless harness
 

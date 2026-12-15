@@ -39,7 +39,7 @@ pub use browse::{
 };
 pub use cache::{CachedStream, StreamCache, CACHE_TTL_SECS, MAX_CACHE_TTL_SECS};
 pub use health::{
-    pick_track, run_once, HealthReport, HealthSchedule, OverallState, SourceHealth, SourceResult,
+    run_once, HealthReport, HealthSchedule, OverallState, SourceHealth, SourceResult,
     YtdlpHealth, CANARY, HEALTH_TARGET, STALE_AFTER_DAYS, TRACKS,
 };
 pub use innertube::InnertubeSource;
@@ -53,7 +53,7 @@ pub use resolve::{
 pub use resolve::force_opus_for_tests;
 pub use refresher::{ChainRefresher, REFRESH_TIMEOUT};
 pub use search::{
-    AlbumHit, AlbumPage, ArtistHit, ArtistPage, GroupPage, MusicSearch, PlaylistHit, PlaylistPage,
+    AlbumHit, AlbumPage, ArtistHit, ArtistPage, MusicSearch, PlaylistHit, PlaylistPage,
     SearchHit, SearchPage, SearchResults,
 };
 pub use search_service::{SearchBackend, SearchService};

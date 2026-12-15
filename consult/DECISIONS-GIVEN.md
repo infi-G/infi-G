@@ -1275,3 +1275,24 @@ Status: implemented additively behind existing account status;
 scrape fragility is the known cost (typed private/404/429 outcomes,
 library untouched on failure — inherited from `import_tracks`).
 
+---
+
+## #32 — Core facade freeze + headless harness gate (B7)
+
+Implemented on owner instruction (no senior DECISION on #32 had been
+posted; this entry + the #32 report are the review surface). The
+freeze declared in `docs/FACADE-INVENTORY.md` lands here:
+
+- `GroupPage<T>` replaced by concrete `AlbumPage`/`ArtistPage`/
+  `PlaylistPage` (identical serde shape); the generic exists nowhere.
+- `select_anchor`/`contributors`/`pick_track` demoted to `pub(crate)`.
+- Serde derives added to `AccountRecord` and `ScrobbleReport`.
+- `Player` command set frozen verbatim (no facade wrapper).
+- Harness (`examples/harness.rs`, built pre-freeze) now compiles
+  against the frozen surface as the B7.2 gate; it consumed only
+  public types before the freeze too.
+
+From this commit, public-surface changes need a new DECISION.
+Senior REVIEW acceptance gates U1/M7. Status: implemented, report
+on #32 to follow.
+

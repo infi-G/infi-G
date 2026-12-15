@@ -256,7 +256,7 @@ fn agreement_count(anchor: &ProviderRecord, others: &[&ProviderRecord]) -> usize
 /// Pick the anchor: strongest evidence first — ISRC match, then
 /// agreement with other records, then provider order. `matching` holds
 /// (index into `records`, kind) pairs that matched the query.
-pub fn select_anchor<'a>(
+pub(crate) fn select_anchor<'a>(
     records: &'a [ProviderRecord],
     matching: &[(usize, MatchKind)],
 ) -> Option<&'a ProviderRecord> {
@@ -282,7 +282,7 @@ pub fn select_anchor<'a>(
 
 /// Contributors for the merge: the anchor plus every query-matching
 /// record that also matches the anchor, in provider precedence order.
-pub fn contributors<'a>(
+pub(crate) fn contributors<'a>(
     records: &'a [ProviderRecord],
     matching: &[(usize, MatchKind)],
     anchor: &ProviderRecord,

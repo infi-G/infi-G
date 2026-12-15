@@ -10,6 +10,7 @@ pub mod lastfm;
 
 pub use lastfm::{sign_params, LastFmClient, LastFmConfig, ALLOWED_METHODS};
 
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use crate::db::Database;
@@ -19,7 +20,7 @@ use crate::library::store::{get_track, mark_scrobbles_dispatched, pending_scrobb
 use crate::lyrics::providers::{http_client, DEFAULT_RETRY_AFTER_SECS};
 
 /// Outcome of one drain.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ScrobbleReport {
     /// Events accepted by ListenBrainz.
     pub sent: usize,

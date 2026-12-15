@@ -18,7 +18,7 @@ pub use providers::{
     MusicBrainzProvider,
 };
 pub use record::{
-    contributors, match_anchor, match_query, merge_records, normalize_isrc, select_anchor,
+    match_anchor, match_query, merge_records, normalize_isrc,
     select_artwork_sizes, ArtworkEntry, FieldProvenance, MatchKind, MetadataFields,
     MetadataProvenance, MetadataQuery, MetadataRecord, MusicBrainzIds, ProviderRecord,
 };

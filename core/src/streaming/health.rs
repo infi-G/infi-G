@@ -194,7 +194,7 @@ pub async fn run_once(
 }
 
 /// One track per run, rotating by UTC day over the fixed set.
-pub fn pick_track<'a>(tracks: &'a [&'a str], now_unix: i64) -> &'a str {
+pub(crate) fn pick_track<'a>(tracks: &'a [&'a str], now_unix: i64) -> &'a str {
     let day = now_unix.div_euclid(DAY_SECS);
     tracks[(day.rem_euclid(tracks.len() as i64)) as usize]
 }

@@ -97,7 +97,7 @@ impl AccountStatus {
 }
 
 /// One stored account row (no secrets in it, by design).
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AccountRecord {
     pub kind: String,
     pub status: AccountStatus,

@@ -37,7 +37,7 @@ use crate::db::{search_local, search_local_albums, search_local_artists, Databas
 use crate::error::AppError;
 use crate::streaming::resolve::BoxFuture;
 use crate::streaming::search::{
-    normalise_query, AlbumPage, ArtistPage, GroupPage, MusicSearch, PlaylistPage, SearchPage,
+    normalise_query, AlbumPage, ArtistPage, MusicSearch, PlaylistPage, SearchPage,
     SearchResults,
 };
 use crate::streaming::SearchHit;
@@ -317,7 +317,7 @@ impl SearchService {
                     return Err(error);
                 }
 
-                Ok(GroupPage {
+                Ok(AlbumPage {
                     hits,
                     continuation: None,
                     local: true,
@@ -350,7 +350,7 @@ impl SearchService {
                     return Err(error);
                 }
 
-                Ok(GroupPage {
+                Ok(ArtistPage {
                     hits,
                     continuation: None,
                     local: true,
@@ -376,7 +376,7 @@ impl SearchService {
     pub async fn playlists(&self, query: &str) -> Result<PlaylistPage, AppError> {
         match self.online.playlists(query).await {
             Ok(page) => Ok(page),
-            Err(_) => Ok(GroupPage {
+            Err(_) => Ok(PlaylistPage {
                 hits: Vec::new(),
                 continuation: None,
                 local: true,
