@@ -11,6 +11,7 @@
 
 pub mod db;
 pub mod error;
+pub mod facade;
 pub mod ffi;
 pub mod downloads;
 pub mod library;
@@ -41,6 +42,7 @@ pub use library::{
     Playlist,
 };
 pub use downloads::{DownloadFormat, DownloadJob, DownloadRequest, DownloadService, DownloadSource, DownloadStatus};
+pub use facade::{Core, CoreConfig, CoreEvent, EVENT_CAPACITY};
 pub use scrobble::{ListenBrainzClient, ScrobbleReport};
 pub use settings::{load_settings, save_settings, AudioQuality, CrashReport, Settings};
 pub use playback::{
