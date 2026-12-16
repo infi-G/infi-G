@@ -682,6 +682,36 @@ impl Core {
         self.run(async move { service.feed(kind).await }).await
     }
 
+    /// Full album page from a YouTube Music browse id (`MPREb_…`).
+    pub async fn browse_album(
+        &self,
+        browse_id: &str,
+    ) -> Result<crate::streaming::AlbumDetail, AppError> {
+        let service = Arc::clone(&self.search);
+        let owned = browse_id.to_owned();
+        self.run(async move { service.album(&owned).await }).await
+    }
+
+    /// Full artist page from a YouTube Music channel/artist id.
+    pub async fn browse_artist(
+        &self,
+        browse_id: &str,
+    ) -> Result<crate::streaming::ArtistDetail, AppError> {
+        let service = Arc::clone(&self.search);
+        let owned = browse_id.to_owned();
+        self.run(async move { service.artist(&owned).await }).await
+    }
+
+    /// Full playlist page from a YouTube Music playlist/browse id.
+    pub async fn browse_playlist(
+        &self,
+        browse_id: &str,
+    ) -> Result<crate::streaming::PlaylistDetail, AppError> {
+        let service = Arc::clone(&self.search);
+        let owned = browse_id.to_owned();
+        self.run(async move { service.playlist(&owned).await }).await
+    }
+
     // -------------------------------------------------------------- lyrics
 
     pub async fn lyrics_get(

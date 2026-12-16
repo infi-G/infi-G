@@ -37,8 +37,8 @@ use crate::db::{search_local, search_local_albums, search_local_artists, Databas
 use crate::error::AppError;
 use crate::streaming::resolve::BoxFuture;
 use crate::streaming::search::{
-    normalise_query, AlbumPage, ArtistPage, MusicSearch, PlaylistPage, SearchPage,
-    SearchResults,
+    normalise_query, AlbumDetail, AlbumPage, ArtistDetail, ArtistPage, MusicSearch, PlaylistDetail,
+    PlaylistPage, SearchPage, SearchResults,
 };
 use crate::streaming::SearchHit;
 
@@ -159,6 +159,39 @@ pub trait SearchBackend: Send + Sync {
         continuation: &'a str,
     ) -> BoxFuture<'a, Result<PlaylistPage, AppError>>;
 
+    /// Full album page by browse id. Default: unsupported (inert).
+    fn album<'a>(&'a self, _browse_id: &'a str) -> BoxFuture<'a, Result<AlbumDetail, AppError>> {
+        Box::pin(async move {
+            Err(crate::error::AppError::transient(
+                crate::error::ErrorSource::Search,
+                "album page unsupported by this backend",
+            ))
+        })
+    }
+
+    /// Full artist page by browse id. Default: unsupported (inert).
+    fn artist<'a>(&'a self, _browse_id: &'a str) -> BoxFuture<'a, Result<ArtistDetail, AppError>> {
+        Box::pin(async move {
+            Err(crate::error::AppError::transient(
+                crate::error::ErrorSource::Search,
+                "artist page unsupported by this backend",
+            ))
+        })
+    }
+
+    /// Full playlist page by browse id. Default: unsupported (inert).
+    fn playlist<'a>(
+        &'a self,
+        _browse_id: &'a str,
+    ) -> BoxFuture<'a, Result<PlaylistDetail, AppError>> {
+        Box::pin(async move {
+            Err(crate::error::AppError::transient(
+                crate::error::ErrorSource::Search,
+                "playlist page unsupported by this backend",
+            ))
+        })
+    }
+
     /// General (unfiltered) YouTube search — fallback stage 2 when the
     /// music-filtered search fails. Default: unsupported (inert), so
     /// existing backends keep their previous behaviour.
@@ -230,6 +263,21 @@ impl SearchBackend for MusicSearch {
         continuation: &'a str,
     ) -> BoxFuture<'a, Result<PlaylistPage, AppError>> {
         Box::pin(async move { MusicSearch::more_playlists(self, query, continuation).await })
+    }
+
+    fn album<'a>(&'a self, browse_id: &'a str) -> BoxFuture<'a, Result<AlbumDetail, AppError>> {
+        Box::pin(async move { MusicSearch::album(self, browse_id).await })
+    }
+
+    fn artist<'a>(&'a self, browse_id: &'a str) -> BoxFuture<'a, Result<ArtistDetail, AppError>> {
+        Box::pin(async move { MusicSearch::artist(self, browse_id).await })
+    }
+
+    fn playlist<'a>(
+        &'a self,
+        browse_id: &'a str,
+    ) -> BoxFuture<'a, Result<PlaylistDetail, AppError>> {
+        Box::pin(async move { MusicSearch::playlist(self, browse_id).await })
     }
 
     fn general_songs<'a>(
@@ -614,6 +662,21 @@ impl SearchService {
         continuation: &str,
     ) -> Result<PlaylistPage, AppError> {
         self.online.more_playlists(query, continuation).await
+    }
+
+    /// Full album page (no cache; browse pages are opened on demand).
+    pub async fn album(&self, browse_id: &str) -> Result<AlbumDetail, AppError> {
+        self.online.album(browse_id).await
+    }
+
+    /// Full artist page.
+    pub async fn artist(&self, browse_id: &str) -> Result<ArtistDetail, AppError> {
+        self.online.artist(browse_id).await
+    }
+
+    /// Full playlist page.
+    pub async fn playlist(&self, browse_id: &str) -> Result<PlaylistDetail, AppError> {
+        self.online.playlist(browse_id).await
     }
 }
 

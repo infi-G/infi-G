@@ -48,8 +48,8 @@ pub use resolve::{
 pub use resolve::force_opus_for_tests;
 pub use refresher::{ChainRefresher};
 pub use search::{
-    AlbumHit, AlbumPage, ArtistHit, ArtistPage, PlaylistHit, PlaylistPage,
-    SearchHit, SearchPage, SearchResults,
+    AlbumDetail, AlbumHit, AlbumPage, ArtistDetail, ArtistHit, ArtistPage, PlaylistDetail,
+    PlaylistHit, PlaylistPage, SearchHit, SearchPage, SearchResults,
 };
 pub use search_service::{SearchService};
 pub use ytdlp::YtDlpSource;

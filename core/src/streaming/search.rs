@@ -14,8 +14,8 @@ use std::sync::Arc;
 
 use innertube_rs::error::InnertubeError;
 use innertube_rs::models::music::{
-    MusicAlbumItem, MusicArtistItem, MusicPlaylistItem, MusicSearchFilter, MusicSearchResults,
-    MusicTrackItem,
+    MusicAlbumItem, MusicAlbumView, MusicArtistItem, MusicArtistPage, MusicPlaylistItem,
+    MusicPlaylistView, MusicSearchFilter, MusicSearchResults, MusicTrackItem,
 };
 use innertube_rs::Innertube;
 
@@ -115,6 +115,49 @@ pub struct PlaylistPage {
     pub continuation: Option<String>,
     #[serde(default)]
     pub local: bool,
+}
+
+/// Full album page (`browse_album`, browse id `MPREb_…`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct AlbumDetail {
+    pub browse_id: String,
+    pub title: String,
+    pub artist: Option<String>,
+    pub artists: Vec<String>,
+    pub album_type: Option<String>,
+    pub year: Option<String>,
+    pub description: Option<String>,
+    pub thumbnail: Option<String>,
+    pub track_count: Option<u32>,
+    pub duration: Option<String>,
+    pub explicit: bool,
+    pub tracks: Vec<SearchHit>,
+}
+
+/// Full artist page (`browse_artist`, channel/MPLA id).
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ArtistDetail {
+    pub browse_id: String,
+    pub name: String,
+    pub description: Option<String>,
+    pub subscribers: Option<String>,
+    pub monthly_listeners: Option<String>,
+    pub thumbnail: Option<String>,
+    pub top_songs: Vec<SearchHit>,
+    pub albums: Vec<AlbumHit>,
+    pub singles: Vec<AlbumHit>,
+}
+
+/// Full playlist page (`browse_playlist`, browse id / playlist id).
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct PlaylistDetail {
+    pub browse_id: String,
+    pub title: String,
+    pub description: Option<String>,
+    pub author: Option<String>,
+    pub track_count: Option<u32>,
+    pub thumbnail: Option<String>,
+    pub tracks: Vec<SearchHit>,
 }
 
 /// Every group the search screen shows at once.
@@ -321,6 +364,36 @@ impl MusicSearch {
             .map(playlist_page)
     }
 
+    /// Full album page for a browse id (`MPREb_…`).
+    pub async fn album(&self, browse_id: &str) -> Result<AlbumDetail, AppError> {
+        let view = self
+            .session
+            .get_music_album(browse_id)
+            .await
+            .map_err(|error| classify_search(browse_id, error))?;
+        Ok(album_detail(view))
+    }
+
+    /// Full artist page for a channel/artist id (`UC…`, `MPLA…`).
+    pub async fn artist(&self, browse_id: &str) -> Result<ArtistDetail, AppError> {
+        let page = self
+            .session
+            .get_music_artist(browse_id)
+            .await
+            .map_err(|error| classify_search(browse_id, error))?;
+        Ok(artist_detail(page))
+    }
+
+    /// Full playlist page for a browse/playlist id (`VL…`, `PL…`, `OLAK5uy_…`).
+    pub async fn playlist(&self, browse_id: &str) -> Result<PlaylistDetail, AppError> {
+        let view = self
+            .session
+            .get_music_playlist_details(browse_id)
+            .await
+            .map_err(|error| classify_search(browse_id, error))?;
+        Ok(playlist_detail(view))
+    }
+
     /// One group page, first or continuation, through the matching filter.
     ///
     /// The filter matters on the continuation request too: YouTube returns a
@@ -454,6 +527,61 @@ fn to_playlist(item: MusicPlaylistItem) -> PlaylistHit {
         track_count: item.track_count,
         thumbnail: item.thumbnail,
         owned: item.owned,
+    }
+}
+
+fn joined_artists(artists: &[innertube_rs::models::music::MusicArtistRef]) -> Vec<String> {
+    artists.iter().map(|artist| artist.name.clone()).collect()
+}
+
+fn album_detail(view: MusicAlbumView) -> AlbumDetail {
+    let artists = joined_artists(&view.artists);
+    let artist = view.artist.clone().or_else(|| {
+        if artists.is_empty() {
+            None
+        } else {
+            Some(artists.join(", "))
+        }
+    });
+    AlbumDetail {
+        browse_id: view.browse_id,
+        title: view.title,
+        artist,
+        artists,
+        album_type: view.album_type,
+        year: view.year,
+        description: view.description,
+        thumbnail: view.thumbnail,
+        track_count: view.track_count,
+        duration: view.duration,
+        explicit: view.is_explicit,
+        tracks: view.tracks.into_iter().map(to_hit).collect(),
+    }
+}
+
+fn artist_detail(page: MusicArtistPage) -> ArtistDetail {
+    ArtistDetail {
+        browse_id: page.id,
+        name: page.name,
+        description: page.description,
+        subscribers: page.subscribers,
+        monthly_listeners: page.monthly_listeners,
+        thumbnail: page.thumbnail,
+        top_songs: page.top_songs.into_iter().map(to_hit).collect(),
+        albums: page.albums.into_iter().map(to_album).collect(),
+        singles: page.singles.into_iter().map(to_album).collect(),
+    }
+}
+
+fn playlist_detail(view: MusicPlaylistView) -> PlaylistDetail {
+    PlaylistDetail {
+        browse_id: view.id,
+        title: view.title,
+        description: view.description,
+        author: view.author.map(|author| author.name),
+        track_count: view.track_count,
+        thumbnail: view.thumbnail,
+        tracks: view.tracks.into_iter().map(to_hit).collect(),
     }
 }
 
@@ -678,5 +806,91 @@ mod tests {
         );
         assert!(matches!(error, AppError::Permanent { .. }));
         assert!(!error.is_transient());
+    }
+
+    use innertube_rs::models::music::MusicArtistRef;
+
+    fn artist_ref(name: &str, id: Option<&str>) -> MusicArtistRef {
+        MusicArtistRef { name: name.to_owned(), browse_id: id.map(str::to_owned) }
+    }
+
+    #[test]
+    fn album_detail_maps_header_artists_and_tracks() {
+        let view = MusicAlbumView {
+            browse_id: "MPREb_1".to_owned(),
+            title: "Album".to_owned(),
+            artist: None,
+            artists: vec![artist_ref("A", None), artist_ref("B", None)],
+            album_type: Some("Album".to_owned()),
+            year: Some("2024".to_owned()),
+            description: Some("desc".to_owned()),
+            thumbnail: Some("https://img".to_owned()),
+            track_count: Some(2),
+            duration: Some("6:00".to_owned()),
+            duration_ms: Some(360_000),
+            audio_playlist_id: None,
+            is_explicit: true,
+            tracks: vec![],
+        };
+        let detail = album_detail(view);
+        assert_eq!(detail.browse_id, "MPREb_1");
+        assert_eq!(detail.artist.as_deref(), Some("A, B"));
+        assert_eq!(detail.artists, vec!["A".to_owned(), "B".to_owned()]);
+        assert_eq!(detail.year.as_deref(), Some("2024"));
+        assert!(detail.explicit);
+        assert!(detail.tracks.is_empty());
+    }
+
+    #[test]
+    fn playlist_detail_maps_author_and_description() {
+        let view = MusicPlaylistView {
+            id: "PL1".to_owned(),
+            title: "Mix".to_owned(),
+            description: Some("great".to_owned()),
+            author: Some(artist_ref("Author", None)),
+            track_count: Some(5),
+            thumbnail: Some("https://img".to_owned()),
+            tracks: vec![],
+            owned: false,
+            privacy: Some("PUBLIC".to_owned()),
+            duration: Some("20:00".to_owned()),
+            year: None,
+            is_collaborative: false,
+        };
+        let detail = playlist_detail(view);
+        assert_eq!(detail.browse_id, "PL1");
+        assert_eq!(detail.author.as_deref(), Some("Author"));
+        assert_eq!(detail.description.as_deref(), Some("great"));
+        assert_eq!(detail.track_count, Some(5));
+    }
+
+    #[test]
+    fn artist_detail_maps_top_songs_and_album_refs() {
+        let page = MusicArtistPage {
+            id: "UC1".to_owned(),
+            channel_id: None,
+            name: "Artist".to_owned(),
+            description: Some("bio".to_owned()),
+            views: None,
+            subscribers: Some("1M".to_owned()),
+            monthly_listeners: Some("2M".to_owned()),
+            subscribed: false,
+            shuffle_id: None,
+            radio_id: None,
+            songs_playlist_id: None,
+            thumbnail: Some("https://img".to_owned()),
+            top_songs: vec![],
+            albums: vec![],
+            singles: vec![],
+            videos: vec![],
+            featured_on: vec![],
+            similar_artists: vec![],
+        };
+        let detail = artist_detail(page);
+        assert_eq!(detail.browse_id, "UC1");
+        assert_eq!(detail.name, "Artist");
+        assert_eq!(detail.subscribers.as_deref(), Some("1M"));
+        assert_eq!(detail.monthly_listeners.as_deref(), Some("2M"));
+        assert!(detail.top_songs.is_empty());
     }
 }

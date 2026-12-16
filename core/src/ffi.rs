@@ -208,6 +208,21 @@ fn dispatch(core: Arc<Core>, cmd: &str, args: &Value) -> Result<Value, String> {
             let kind = arg_typed(args, "kind")?;
             run_async(&runner, async move { core.browse_feed(kind).await })
         }
+        "browse_album" => {
+            let runner = Arc::clone(&core);
+            let browse_id = arg_string(args, "browse_id")?;
+            run_async(&runner, async move { core.browse_album(&browse_id).await })
+        }
+        "browse_artist" => {
+            let runner = Arc::clone(&core);
+            let browse_id = arg_string(args, "browse_id")?;
+            run_async(&runner, async move { core.browse_artist(&browse_id).await })
+        }
+        "browse_playlist" => {
+            let runner = Arc::clone(&core);
+            let browse_id = arg_string(args, "browse_id")?;
+            run_async(&runner, async move { core.browse_playlist(&browse_id).await })
+        }
         // ---------------------------------------------------------- lyrics / metadata
         "lyrics_get" => {
             let runner = Arc::clone(&core);
