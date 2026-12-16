@@ -401,6 +401,7 @@ impl SpoolDownload {
         })
     }
 
+    #[allow(dead_code)] // DECISION #32 demotion: test-covered, not facade surface
     pub fn spool(&self) -> Arc<Spool> {
         Arc::clone(&self.spool)
     }
@@ -773,6 +774,7 @@ pub struct DecodedStream {
 impl DecodedStream {
     /// Spool the resolved URL and open it. Fails when the URL is dead, when
     /// the container is unknown, or when no decoder exists for the codec.
+    #[allow(dead_code)] // DECISION #32 demotion: test-covered, not facade surface
     pub fn open(
         url: &str,
         track_id: &str,
@@ -961,6 +963,7 @@ impl DecodedStream {
     }
 
     /// True once the stream ended and no more packets will come.
+    #[allow(dead_code)] // DECISION #32 demotion: test-covered, not facade surface
     pub fn is_eof(&self) -> bool {
         self.eof
     }

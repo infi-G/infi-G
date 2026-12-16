@@ -120,6 +120,7 @@ impl OpusAudio {
     /// `#[cfg(test)]`: the integration and release gates exercise the same
     /// code the app runs.
     #[doc(hidden)]
+    #[allow(dead_code)] // DECISION #32 demotion: test-covered, not facade surface
     pub fn panic_on_next_decode(&mut self) {
         self.panic_next = true;
     }

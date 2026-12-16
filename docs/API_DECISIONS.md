@@ -497,3 +497,23 @@ minimal stored-ZIP writer written in-tree (no zip crate); the
 crash-report dialog is a plain-data model + JSON file only (no UI
 before B7, per the work order).
 
+## Riff audio presets — licence record (DECISION #32 preset condition)
+
+The six playback presets (Default, Speed Up (orig pitch), Speed Up,
+Slowed + Reverb, Nightcore, Distortion) and their numeric values were
+researched from the Riff codebase (local study clone, not shipped).
+Riff is MIT-licensed (Copyright (c) 2026 rootscripts; `LICENSE` in
+its tree, `"license": "MIT"` in its `package.json`).
+
+No Riff code was copied: the values (speed/pitch factors, reverb and
+echo amounts, distortion drive/volume, position-scale semantics) were
+reimplemented in-tree (`core/src/playback/presets.rs`) — OLA
+time-stretch, Schroeder reverb, feedback echo and waveshaper
+distortion are our own implementations of the same numeric recipes.
+Because nothing was copied, no LICENSES entry or attribution file is
+required; this record is the provenance note. Preset names are Riff's
+user-facing labels, reused as descriptive UI copy.
+
+Seek exactness under presets is covered by
+`seek_is_exact_under_every_preset` (engine) and
+`position_scale_matches_riff_semantics` (all six presets).

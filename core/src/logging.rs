@@ -56,6 +56,7 @@ impl LogLevel {
         self as u8
     }
 
+    #[allow(dead_code)] // DECISION #32 demotion: test-covered, not facade surface
     fn from_u8(value: u8) -> Self {
         match value {
             0 => LogLevel::Error,
@@ -82,6 +83,7 @@ pub struct LogWriter {
     level: AtomicU8,
 }
 
+#[allow(dead_code)] // DECISION #32 demotion: test-covered, not facade surface
 impl LogWriter {
     /// Create the log directory and a writer with platform defaults.
     pub fn new(log_dir: impl Into<PathBuf>, is_android: bool) -> std::io::Result<Self> {
@@ -249,6 +251,7 @@ impl LogWriter {
 /// Capture panics into a crash file. Call once, first thing in `main`.
 ///
 /// Keeps the default hook so the process still aborts loudly in debug builds.
+#[allow(dead_code)] // wired by Core::open outside test builds; dead only in the lib-test target
 pub fn install_panic_hook(log_dir: impl Into<PathBuf>) {
     let log_dir = log_dir.into();
     let default_hook = panic::take_hook();

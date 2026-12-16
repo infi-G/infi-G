@@ -196,6 +196,7 @@ impl AudioOutput {
         self.active.store(active, Ordering::Release);
     }
 
+    #[allow(dead_code)] // DECISION #32 demotion: test-covered, not facade surface
     pub fn is_active(&self) -> bool {
         self.active.load(Ordering::Acquire)
     }

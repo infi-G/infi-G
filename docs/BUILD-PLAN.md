@@ -137,6 +137,14 @@ Exit criteria:
 - B1–B6 are reported; the public surface is frozen, and later changes need a
   new DECISION.
 
+Status (2026-12-16): DECISION #32 landed in two steps — `Core` composition
+root + Core-only harness, then the five-export JSON C-ABI adapter and the
+`pub(crate)` demotion (test-knob-gated integration surface). Remaining public
+surface is listed in `docs/FACADE-INVENTORY.md`; the status becomes FROZEN
+only after the senior REVIEW. The `desktop/` spike exists as an
+owner-directed experiment (mock state; number reporting only) and does not
+wire the real backend until the freeze is accepted.
+
 After B7: the UI stack spike, M7 and M8.
 
 ---

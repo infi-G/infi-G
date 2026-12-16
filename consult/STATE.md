@@ -41,7 +41,7 @@ DECISION.
 | `core/src/quality.rs` | four quality tiers, overrides, `detect_tier(ram_gb, cores, has_gpu)` |
 | `core/src/logging.rs` | rotating logs, `errors.log` mirror, crash dumps, panic hook, minimal dependency-free `tracing` subscriber (`install_tracing`/`flush_tracing`: bounded channel + writer thread into `LogWriter`, DECISION #26) |
 | `core/src/db/` + `migrations/0001_initial.sql` | dual SQLite pools (1 writer, N readers), full schema incl. FTS5 |
-| `core/src/library/` + `migrations/0005_library.sql` | library store + `LibraryService`: track upserts, playlist CRUD, liked songs, recents, queue snapshot persistence (`queue_persistence`), `play_history` + `scrobble_events` outbox written at track end, and imports behind account status — Spotify (client-credentials), YTM (public playlists), Subsonic (in-tree MD5 token), Jellyfin (login+items); Apple/Tidal `not_configured`; secrets never stored (DECISION #30) |
+| `core/src/library/` + `migrations/0005_library.sql` | library store functions (the `LibraryService` wrapper was removed at the #32 demotion; `Core` is the service surface): track upserts, playlist CRUD, liked songs, recents, queue snapshot persistence (`queue_persistence`), `play_history` + `scrobble_events` outbox written at track end, and imports behind account status — Spotify (client-credentials), YTM (public playlists), Subsonic (in-tree MD5 token), Jellyfin (login+items); Apple/Tidal `not_configured`; secrets never stored (DECISION #30) |
 | `core/src/lyrics/` + `migrations/0003_lyrics_cache.sql` | plain serde lyrics model at four timing levels (syllable/word/line/static) with provenance + score breakdown, and the `lyrics_cache` store: winner + runner-up per track, freshness on read (fresh 30 d / usable 365 d, negative 24 h, 3 s duration drift = miss), background prune past 5,000 rows (DECISION #28, B4.2) |
 | `core/src/streaming/cache.rs` | `stream_cache`, 4 h TTL, expired = miss, `invalidate`, `prune_expired` |
 | `core/src/streaming/resolve.rs` | `Client::CHAIN`, `StreamSource` trait, `ResolveChain` (cache → WEB_REMIX → ANDROID_VR → yt-dlp; AAC first across all clients, Opus only when no client has AAC), `refresh` for 403 |
@@ -59,6 +59,8 @@ DECISION.
 | `core/src/playback/convert.rs` | channel folding + rubato resampler to the device rate |
 | `core/src/playback/output.rs` | cpal/WASAPI stream, 2 s queue, pause via `set_active`, frames-played clock, volume |
 | `core/src/playback/engine.rs` | `Player` handle + engine thread: commands in, events out, exact seeks, 250 ms progress |
+| `core/src/facade.rs` | `Core` composition root (DECISION #32): builds DB, logger/tracing/panic hook, core-owned tokio runtime, sources/refresher, player, search/browse, lyrics, metadata, downloads, settings, queue restore, `HealthSchedule` scheduler; sync player commands, async I/O on the core runtime, bounded 4,096 event stream with drop counter |
+| `core/src/ffi.rs` | JSON-over-C-ABI adapter (DECISION #32): five exports (`infi_g_open`/`infi_g_call`/`infi_g_poll`/`infi_g_free_string`/`infi_g_close`), panic-catching, serde-form payloads; the only symbols a host links |
 | `.github/workflows/ci.yml` | CI on `windows-latest` (DECISION #20): both clippy runs and `cargo test` with the device list skipped and the executed count checked |
 | `.github/ci-skip-device-tests.txt` | the 15 measured device-opening tests (method and date in the header), the three watched tests, and the empty "local-only timing" section |
 
@@ -66,7 +68,8 @@ DECISION.
 | `core/src/settings/` | typed settings over the `settings` table (defaults, unknown keys kept), stored-ZIP log export (in-tree writer), `CrashReport` data model + JSON (DECISION #31) |
 | `core/src/scrobble/` | ListenBrainz drain of pending `scrobble_events` with a per-call token; Last.fm deferred (DECISION #31) |
 
-Examples: `resolve` (URL only), `play` (live playback + optional seek), `probe`
+Examples (all `Core`-based since DECISION #32; `probe` talks to innertube-rs directly):
+`resolve` (URL only), `play` (live playback + optional seek), `probe`
 (session error chain), `health` (one live health check, JSON + `health` log
 lines), `search` (live four-group search and B3.1 group-pagination probe),
 `browse` (live B3.2 home/charts/moods shelf probe), `lyrics`/`metadata` (live B4 probes), `harness` (whole-backend headless flow, B7 preparation).

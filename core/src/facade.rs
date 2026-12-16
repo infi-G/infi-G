@@ -28,7 +28,9 @@ use crate::logging::{install_tracing, LogLevel};
 use crate::logging::LogWriter;
 use crate::playback::presets::AudioPreset;
 use crate::playback::{Advance, Player, PlayerEvent, Previous, Queue, QueueItem};
-use crate::streaming::health::{run_once, HealthReport, YtdlpHealth, CANARY, TRACKS};
+use crate::streaming::health::{
+    log_report, run_once, HealthReport, HealthSchedule, OverallState, YtdlpHealth, CANARY, TRACKS,
+};
 use crate::streaming::{BrowseKind, BrowseService, StreamSource};
 
 /// Bounded event-stream capacity (drop-oldest past this).
@@ -171,6 +173,8 @@ impl Core {
         // first-install/second-no-op contract on a pristine flag).
         #[cfg(not(test))]
         install_tracing(Arc::clone(&log_writer), LogLevel::Info);
+        #[cfg(not(test))]
+        crate::logging::install_panic_hook(config.log_dir.clone());
 
         let db_path = config.data_dir.join("infi-g.db");
         let db = Database::connect(&db_path).await?;
@@ -257,31 +261,40 @@ impl Core {
             crate::streaming::now_unix(),
         );
 
-        // Daily health scheduler on the core runtime.
+        // Daily health scheduler on the core runtime, driven by the
+        // tested `HealthSchedule` policy (first-delay spread, one
+        // hourly retry on failure, daily attempt cap).
         let scheduler = {
             let sources = sources.clone();
             let health_cache = Arc::clone(&health_cache);
             let events = Arc::clone(&events);
             let ytdlp_health = ytdlp_health.clone();
+            let log_writer = Arc::clone(&log_writer);
             handle.spawn(async move {
-                let mut tick = tokio::time::interval(Duration::from_secs(86_400));
-                tick.tick().await; // first tick is immediate
+                let mut schedule = HealthSchedule::new(crate::streaming::now_unix(), 0);
                 loop {
+                    let now = crate::streaming::now_unix();
+                    let wake_at = schedule.retry_at_unix.unwrap_or(schedule.next_run_unix);
+                    let delay = (wake_at - now).clamp(0, 86_400) as u64;
+                    tokio::time::sleep(Duration::from_secs(delay)).await;
+                    let now = crate::streaming::now_unix();
+                    if !schedule.should_run(now, true) {
+                        continue;
+                    }
                     let report = run_once(
                         &sources,
                         &TRACKS,
                         CANARY,
-                        crate::streaming::now_unix(),
+                        now,
                         ytdlp_health.clone(),
                     )
                     .await;
+                    log_report(&log_writer, &report);
+                    let failed = report.overall != OverallState::Ok;
+                    schedule.record(now, failed, 0);
                     let overall = report.overall.as_str().to_owned();
                     *health_cache.lock().expect("health lock") = Some(report);
-                    push_event(
-                        &events,
-                        CoreEvent::HealthChanged { overall },
-                    );
-                    tick.tick().await;
+                    push_event(&events, CoreEvent::HealthChanged { overall });
                 }
             })
         };
@@ -510,6 +523,86 @@ impl Core {
         self.queue.lock().expect("queue lock").items().to_vec()
     }
 
+    pub async fn queue_set_shuffle(&self, on: bool) -> Result<(), AppError> {
+        let queue = Arc::clone(&self.queue);
+        let db = self.db.clone();
+        let now = self.now();
+        self.run(async move {
+            let snapshot = {
+                let mut guard = queue.lock().expect("queue lock");
+                guard.set_shuffle(on);
+                guard.snapshot()
+            };
+            crate::library::store::save_queue_snapshot(&db, &snapshot, now).await
+        })
+        .await
+    }
+
+    pub async fn queue_set_repeat(&self, mode: crate::playback::RepeatMode) -> Result<(), AppError> {
+        let queue = Arc::clone(&self.queue);
+        let db = self.db.clone();
+        let now = self.now();
+        self.run(async move {
+            let snapshot = {
+                let mut guard = queue.lock().expect("queue lock");
+                guard.set_repeat(mode);
+                guard.snapshot()
+            };
+            crate::library::store::save_queue_snapshot(&db, &snapshot, now).await
+        })
+        .await
+    }
+
+    pub async fn queue_push_back(&self, item: QueueItem) -> Result<(), AppError> {
+        let queue = Arc::clone(&self.queue);
+        let db = self.db.clone();
+        let now = self.now();
+        self.run(async move {
+            let snapshot = {
+                let mut guard = queue.lock().expect("queue lock");
+                guard.push_back(item);
+                guard.snapshot()
+            };
+            crate::library::store::save_queue_snapshot(&db, &snapshot, now).await
+        })
+        .await
+    }
+
+    pub async fn queue_clear(&self) -> Result<(), AppError> {
+        let queue = Arc::clone(&self.queue);
+        let db = self.db.clone();
+        let now = self.now();
+        self.run(async move {
+            let snapshot = {
+                let mut guard = queue.lock().expect("queue lock");
+                guard.clear();
+                guard.snapshot()
+            };
+            crate::library::store::save_queue_snapshot(&db, &snapshot, now).await
+        })
+        .await
+    }
+
+    pub fn queue_shuffle(&self) -> bool {
+        self.queue.lock().expect("queue lock").shuffle()
+    }
+
+    pub fn queue_repeat(&self) -> crate::playback::RepeatMode {
+        self.queue.lock().expect("queue lock").repeat()
+    }
+
+    pub fn queue_len(&self) -> usize {
+        self.queue.lock().expect("queue lock").len()
+    }
+
+    pub fn queue_is_empty(&self) -> bool {
+        self.queue.lock().expect("queue lock").is_empty()
+    }
+
+    pub fn queue_current_index(&self) -> Option<usize> {
+        self.queue.lock().expect("queue lock").current_index()
+    }
+
     // ------------------------------------------------------------- search
 
     pub async fn search_songs(&self, query: &str) -> Result<crate::streaming::SearchPage, AppError> {
@@ -534,6 +627,52 @@ impl Core {
         let service = Arc::clone(&self.search);
         let owned = query.to_owned();
         self.run(async move { service.local(&owned).await }).await
+    }
+
+    pub async fn search_albums(&self, query: &str) -> Result<crate::streaming::AlbumPage, AppError> {
+        let service = Arc::clone(&self.search);
+        let owned = query.to_owned();
+        self.run(async move { service.albums(&owned).await }).await
+    }
+
+    pub async fn search_artists(&self, query: &str) -> Result<crate::streaming::ArtistPage, AppError> {
+        let service = Arc::clone(&self.search);
+        let owned = query.to_owned();
+        self.run(async move { service.artists(&owned).await }).await
+    }
+
+    pub async fn search_playlists(&self, query: &str) -> Result<crate::streaming::PlaylistPage, AppError> {
+        let service = Arc::clone(&self.search);
+        let owned = query.to_owned();
+        self.run(async move { service.playlists(&owned).await }).await
+    }
+
+    pub async fn search_more(&self, query: &str, continuation: &str) -> Result<crate::streaming::SearchPage, AppError> {
+        let service = Arc::clone(&self.search);
+        let owned = query.to_owned();
+        let cont = continuation.to_owned();
+        self.run(async move { service.more(&owned, &cont).await }).await
+    }
+
+    pub async fn search_more_albums(&self, query: &str, continuation: &str) -> Result<crate::streaming::AlbumPage, AppError> {
+        let service = Arc::clone(&self.search);
+        let owned = query.to_owned();
+        let cont = continuation.to_owned();
+        self.run(async move { service.more_albums(&owned, &cont).await }).await
+    }
+
+    pub async fn search_more_artists(&self, query: &str, continuation: &str) -> Result<crate::streaming::ArtistPage, AppError> {
+        let service = Arc::clone(&self.search);
+        let owned = query.to_owned();
+        let cont = continuation.to_owned();
+        self.run(async move { service.more_artists(&owned, &cont).await }).await
+    }
+
+    pub async fn search_more_playlists(&self, query: &str, continuation: &str) -> Result<crate::streaming::PlaylistPage, AppError> {
+        let service = Arc::clone(&self.search);
+        let owned = query.to_owned();
+        let cont = continuation.to_owned();
+        self.run(async move { service.more_playlists(&owned, &cont).await }).await
     }
 
     // ------------------------------------------------------------- browse
@@ -638,6 +777,57 @@ impl Core {
             crate::library::store::record_play(&db, &owned, now, duration_ms, completed_ms, skipped).await
         })
         .await
+    }
+
+
+    pub async fn library_update_playlist(
+        &self,
+        playlist_id: i64,
+        title: &str,
+        description: Option<&str>,
+    ) -> Result<bool, AppError> {
+        let db = self.db.clone();
+        let title = title.to_owned();
+        let description = description.map(str::to_owned);
+        let now = self.now();
+        self.run(async move {
+            crate::library::store::update_playlist(&db, playlist_id, &title, description.as_deref(), now).await
+        })
+        .await
+    }
+
+    pub async fn library_delete_playlist(&self, playlist_id: i64) -> Result<bool, AppError> {
+        let db = self.db.clone();
+        self.run(async move { crate::library::store::delete_playlist(&db, playlist_id).await })
+            .await
+    }
+
+    pub async fn library_remove_from_playlist(&self, playlist_id: i64, position: i64) -> Result<bool, AppError> {
+        let db = self.db.clone();
+        self.run(async move { crate::library::store::remove_from_playlist(&db, playlist_id, position).await })
+            .await
+    }
+
+    pub async fn library_is_liked(&self, track_id: &str) -> Result<bool, AppError> {
+        let db = self.db.clone();
+        let owned = track_id.to_owned();
+        self.run(async move { crate::library::store::is_liked(&db, &owned).await }).await
+    }
+
+    pub async fn library_list_accounts(&self) -> Result<Vec<crate::AccountRecord>, AppError> {
+        let db = self.db.clone();
+        self.run(async move { crate::library::imports::list_accounts(&db).await }).await
+    }
+
+    /// Zip the core log files into `dest` (host-chosen path); returns
+    /// the number of files exported. Never includes secrets (the log
+    /// writer input is already redacted by construction).
+    pub async fn logs_export(&self, dest: &std::path::Path) -> Result<usize, AppError> {
+        let log_dir = self.config.log_dir.clone();
+        let dest = dest.to_path_buf();
+        let now = self.now();
+        self.run(async move { crate::settings::export_logs(&log_dir, &dest, now) })
+            .await
     }
 
     // ----------------------------------------------------------- downloads

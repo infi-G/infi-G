@@ -33,39 +33,26 @@ use std::sync::Arc;
 use crate::error::AppError;
 
 pub use browse::{
-    cache_expiry, freshness, parse_locale_tag, system_locale_from_env, BrowseKind, BrowseRequest,
-    BrowseResult, BrowseService, MusicBrowse, Shelf, ShelfFeed, ShelfItem, ShelfItemKind,
-    ShelfKind, SystemLocale, UNKNOWN_REGION, CHARTS_FRESH_SECS, CHARTS_USABLE_SECS, HOME_FRESH_SECS,
-    HOME_USABLE_SECS, MAX_PAGES_PER_CALL, MOODS_FRESH_SECS, MOODS_USABLE_SECS,
-};
-pub use cache::{CachedStream, StreamCache, CACHE_TTL_SECS, MAX_CACHE_TTL_SECS};
+    BrowseKind, BrowseResult, BrowseService, Shelf, ShelfFeed, ShelfItem, };
+pub use cache::{CachedStream, StreamCache};
 pub use health::{
-    run_once, HealthReport, HealthSchedule, OverallState, SourceHealth, SourceResult,
-    YtdlpHealth, CANARY, HEALTH_TARGET, STALE_AFTER_DAYS, TRACKS,
-};
+    HealthReport, OverallState, SourceHealth, };
 pub use innertube::InnertubeSource;
 pub use ios::IosSource;
 pub use saavn::SaavnSource;
 pub use soundcloud::SoundCloudSource;
 pub use resolve::{
-    geo_blocked, is_missing_format, no_aac_format, now_unix, unavailable, BoxFuture, Client,
-    ResolveChain, StreamSource, StreamUrl, NO_FORMAT_MARKER,
-};
+    now_unix, BoxFuture, ResolveChain, StreamSource, StreamUrl, };
 #[cfg(feature = "test-knob")]
+#[allow(unused_imports)] // test-knob live-proof entry point (DECISION #16)
 pub use resolve::force_opus_for_tests;
-pub use refresher::{ChainRefresher, REFRESH_TIMEOUT};
+pub use refresher::{ChainRefresher};
 pub use search::{
-    AlbumHit, AlbumPage, ArtistHit, ArtistPage, MusicSearch, PlaylistHit, PlaylistPage,
+    AlbumHit, AlbumPage, ArtistHit, ArtistPage, PlaylistHit, PlaylistPage,
     SearchHit, SearchPage, SearchResults,
 };
-pub use search_service::{ItunesSearchSource, MetadataCandidate, SearchBackend, SearchService};
+pub use search_service::{SearchService};
 pub use ytdlp::YtDlpSource;
-
-/// The production chain: InnerTube clients first, the optional yt-dlp sidecar
-/// last (DECISION #15). A missing tool simply leaves the chain as it was.
-pub async fn default_sources() -> Result<Vec<Arc<dyn StreamSource>>, AppError> {
-    Ok(default_sources_with_ytdlp().await?.0)
-}
 
 /// The same chain plus the discovered sidecar (DECISION #19): the health check
 /// needs its version without discovering the tool a second time. `None` means

@@ -3,28 +3,21 @@
 //! guest mode; imports sit behind their own account status and never
 //! break the local library.
 
+// Manual-login surface used only by the `youtube_login` example:
+// compiled only in test-knob builds (DECISION #32 demotion).
+#[cfg(feature = "test-knob")]
 pub mod google;
 pub mod imports;
+// Keyless import paths are unit-tested but not dispatched yet: wiring
+// waits on the #30 follow-up (Spotify embed token-fetch revert).
+#[allow(dead_code)]
 pub mod keyless;
 pub mod model;
 pub mod store;
 
 pub use imports::{
-    get_account, import_tracks, list_accounts, upsert_account, AccountKind, AccountRecord,
-    AccountStatus, AppleProvider, ImportCredentials, ImportError, ImportReport, ImportSource,
-    ImportTarget, ImportedCandidate, JellyfinProvider, SpotifyProvider, SubsonicProvider,
-    TidalProvider, YtmImportProvider,
+    AccountKind, AccountRecord, AccountStatus, AppleProvider, ImportCredentials, ImportReport,
+    ImportTarget, JellyfinProvider, SpotifyProvider, SubsonicProvider, TidalProvider,
+    YtmImportProvider,
 };
-pub use keyless::{
-    AppleImportProvider, SpotifyEmbedProvider, YtmLibraryImport,
-};
-pub use google::{
-    authorization_url, GoogleOAuthClient, GoogleOAuthConfig, GoogleTokenResponse, LoopbackListener,
-};
-pub use model::{LibraryTrack, Playlist, PlaylistEntry, RecentPlay, ScrobbleEvent};
-pub use store::{
-    add_to_playlist, create_playlist, delete_playlist, get_track, is_liked, liked_playlist_id,
-    list_liked, list_playlists, list_recent, load_queue_snapshot, mark_scrobbles_dispatched,
-    pending_scrobbles, playlist_tracks, record_play, remove_from_playlist, save_queue_snapshot,
-    set_liked, update_playlist, upsert_track, LibraryService,
-};
+pub use model::{LibraryTrack, Playlist, PlaylistEntry, RecentPlay};

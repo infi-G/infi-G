@@ -59,6 +59,7 @@ impl SoundCloudSource {
     }
 
     /// Test constructor: injected client id, scraping disabled.
+    #[allow(dead_code)] // DECISION #32 demotion: test-covered, not facade surface
     pub fn with_client_id(base_url: String, client_id: &str) -> Self {
         let mut source = Self::with_bases(base_url, String::new(), Some(client_id.to_owned()));
         source.scrape = false;

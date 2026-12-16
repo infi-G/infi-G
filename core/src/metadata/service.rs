@@ -116,6 +116,7 @@ pub struct MetadataService {
     background: Arc<Mutex<Vec<tokio::task::JoinHandle<()>>>>,
 }
 
+#[allow(dead_code)] // DECISION #32 demotion: test-covered, not facade surface
 impl MetadataService {
     pub fn new(
         db: Database,

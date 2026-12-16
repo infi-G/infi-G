@@ -33,6 +33,7 @@ import androidx.compose.ui.window.application
 import androidx.compose.ui.window.rememberWindowState
 import com.sun.jna.Library
 import com.sun.jna.Native
+import com.sun.jna.Pointer
 import kotlinx.coroutines.delay
 
 // ---------------------------------------------------------------- tokens
@@ -64,16 +65,45 @@ object Tokens {
 
 // ------------------------------------------------------------- backend
 
-/** JNA binding spike: the Rust cdylib's `infi_g_version` entry point. */
+/**
+ * JNA binding spike: the Rust cdylib's DECISION #32 JSON C-ABI
+ * (open / call / free_string / close). The spike-era
+ * `infi_g_version` export was removed with the ABI landing.
+ */
 interface NativeCore : Library {
-    fun infi_g_version(): String
+    fun infi_g_open(configJson: String): Pointer?
+    fun infi_g_call(handle: Pointer, requestJson: String): Pointer?
+    fun infi_g_free_string(ptr: Pointer)
+    fun infi_g_close(handle: Pointer)
 }
 
 object Backend {
-    /** Real core version when the cdylib loads, else an honest mock label. */
+    /**
+     * Opens the real core (spike dirs under ~/.infi-g-spike) and reads
+     * `core_version` through the ABI; closes it again. Falls back to
+     * an honest mock label when the cdylib is not loadable.
+     */
     val version: String by lazy {
         try {
-            Native.load("infi_g_core", NativeCore::class.java).infi_g_version()
+            val lib = Native.load("infi_g_core", NativeCore::class.java)
+            val base = java.io.File(System.getProperty("user.home"), ".infi-g-spike")
+            val dataDir = java.io.File(base, "data").apply { mkdirs() }
+            val logDir = java.io.File(base, "logs").apply { mkdirs() }
+            fun esc(f: java.io.File) =
+                f.absolutePath.replace("\\", "\\\\").replace("\"", "\\\"")
+            val config = """{"data_dir":"${esc(dataDir)}","log_dir":"${esc(logDir)}"}"""
+            val handle = lib.infi_g_open(config)
+                ?: return@lazy "core (mock — open returned null)"
+            try {
+                val ptr = lib.infi_g_call(handle, """{"cmd":"core_version"}""")
+                    ?: return@lazy "core (mock — call returned null)"
+                val text = ptr.getString(0)
+                lib.infi_g_free_string(ptr)
+                val v = Regex(""""result"\s*:\s*"([^"]+)"""").find(text)?.groupValues?.get(1)
+                if (v != null) "infi-G core $v (via ABI)" else "core (mock — bad reply)"
+            } finally {
+                lib.infi_g_close(handle)
+            }
         } catch (t: Throwable) {
             "core (mock — infi_g_core not loaded)"
         }

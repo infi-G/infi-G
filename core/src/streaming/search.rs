@@ -45,6 +45,10 @@ pub struct SearchPage {
     /// search failed ([`crate::streaming::SearchService`]).
     #[serde(default)]
     pub local: bool,
+    /// True when these hits came from the general-YouTube fallback
+    /// stage (DECISION #32), never the primary music search.
+    #[serde(default)]
+    pub fallback: bool,
 }
 
 /// An album result. `browse_id` (`MPREb_…`) opens the album page; it is not a
@@ -126,6 +130,10 @@ pub struct SearchResults {
     /// network search failed. The UI can then label them "offline".
     #[serde(default)]
     pub local: bool,
+    /// True when the songs came from the general-YouTube / iTunes
+    /// fallback stages (DECISION #32).
+    #[serde(default)]
+    pub fallback: bool,
 }
 
 /// Song search on the shared session.
@@ -222,6 +230,7 @@ impl MusicSearch {
 
         Ok(SearchResults {
             local: false,
+            fallback: false,
             songs: dedupe(song_hits),
             albums: joined(albums)
                 .map(|page| page.albums.into_iter().map(to_album).collect())
@@ -464,6 +473,7 @@ fn page_of(
         hits: dedupe(hits),
         continuation: continuation.filter(|token| !token.is_empty()),
         local: false,
+        fallback: false,
     }
 }
 

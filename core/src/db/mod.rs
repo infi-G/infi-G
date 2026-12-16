@@ -21,7 +21,7 @@ pub mod browse;
 pub mod search;
 
 pub use browse::{browse_cache_get, browse_cache_put, get_setting, BrowseCacheRow};
-pub use search::{search_local, search_local_albums, search_local_artists, to_match_query};
+pub use search::{search_local, search_local_albums, search_local_artists};
 
 /// Number of read connections when the device cannot be probed.
 const DEFAULT_READERS: u32 = 4;
@@ -98,6 +98,7 @@ impl Database {
     }
 
     /// Cheap liveness probe used by Settings → Advanced.
+    #[allow(dead_code)] // DECISION #32 demotion: test-covered, not facade surface
     pub async fn health_check(&self) -> Result<(), AppError> {
         sqlx::query("SELECT 1")
             .execute(&self.reader)

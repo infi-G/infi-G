@@ -325,6 +325,7 @@ pub struct CrashReport {
 }
 
 /// Build a report from a panic message and the tail of the log files.
+#[allow(dead_code)] // DECISION #32 demotion: test-covered, not facade surface
 pub fn build_crash_report(
     message: &str,
     backtrace: Option<String>,
@@ -350,6 +351,7 @@ pub fn build_crash_report(
 }
 
 /// Write the report as JSON under `dir`; returns the file path.
+#[allow(dead_code)] // DECISION #32 demotion: test-covered, not facade surface
 pub fn write_crash_report(dir: &Path, report: &CrashReport) -> Result<PathBuf, AppError> {
     std::fs::create_dir_all(dir).map_err(|error| {
         AppError::transient(ErrorSource::Storage, format!("crash dir failed: {error}"))

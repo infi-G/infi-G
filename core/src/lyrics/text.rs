@@ -158,6 +158,42 @@ pub fn has_broken_lyric_text(text: &str) -> bool {
     controls >= 3
 }
 
+/// Version markers (DECISIONs #29/#32): words that change which
+/// recording a title refers to. A candidate carrying a marker the
+/// query lacks is a different recording (live vs studio, remix,
+/// karaoke...), however similar the base title is.
+pub const VERSION_MARKERS: &[&str] = &[
+    "live", "remix", "acoustic", "demo", "instrumental", "karaoke", "bootleg", "cover",
+    "tribute", "8-bit",
+];
+
+fn marker_tokens(title: &str) -> Vec<String> {
+    title
+        .to_lowercase()
+        .chars()
+        .map(|ch| {
+            if ch.is_alphanumeric() || ch == '-' {
+                ch
+            } else {
+                ' '
+            }
+        })
+        .collect::<String>()
+        .split_whitespace()
+        .map(str::to_owned)
+        .collect()
+}
+
+/// True when the candidate title carries a version marker the query
+/// title does not (the candidate is a different recording).
+pub fn version_marker_mismatch(candidate_title: &str, query_title: &str) -> bool {
+    let query_tokens = marker_tokens(query_title);
+    marker_tokens(candidate_title).iter().any(|token| {
+        VERSION_MARKERS.contains(&token.as_str())
+            && !query_tokens.iter().any(|q| q == token)
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -209,4 +245,16 @@ mod tests {
         assert_eq!(text_similarity(a, b), 1.0);
         assert_eq!(text_similarity("a b c", "x y z"), 0.0);
     }
+    #[test]
+    fn version_marker_mismatch_detects_live_vs_studio() {
+        assert!(version_marker_mismatch("Song (Live)", "Song"));
+        assert!(version_marker_mismatch("Song - Remix", "Song"));
+        assert!(version_marker_mismatch("Song (8-Bit Version)", "Song"));
+        assert!(version_marker_mismatch("Song Karaoke Version", "Song"));
+        assert!(!version_marker_mismatch("Song", "Song"));
+        assert!(!version_marker_mismatch("Song (Live)", "Song live"));
+        assert!(!version_marker_mismatch("Song (Remastered)", "Song"));
+        assert!(!version_marker_mismatch("Alive Nights", "Alive Nights"));
+    }
+
 }

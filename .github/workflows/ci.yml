@@ -76,11 +76,11 @@ jobs:
           $env:INFI_REQUIRE_FFMPEG = "1"
           $log = "test-output.txt"
 
-          cargo test -- @skipArgs 2>&1 | Tee-Object -FilePath $log
+          cargo test --features test-knob -- @skipArgs 2>&1 | Tee-Object -FilePath $log
           $testExit = $LASTEXITCODE
 
           # Total is what the binaries list, before the skip list is applied.
-          $total = @(cargo test -- --list 2>&1 | Select-String -Pattern ": test$").Count
+          $total = @(cargo test --features test-knob -- --list 2>&1 | Select-String -Pattern ": test$").Count
           $executed = 0
           foreach ($line in Get-Content $log) {
             if ($line -match "test result: .*?(\d+) passed; (\d+) failed") {

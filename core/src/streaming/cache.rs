@@ -14,6 +14,7 @@ use crate::streaming::resolve::Client;
 pub const CACHE_TTL_SECS: i64 = 4 * 60 * 60;
 
 /// Hard ceiling from the spec: never keep a URL longer than six hours.
+#[allow(dead_code)] // DECISION #32 demotion: test-covered, not facade surface
 pub const MAX_CACHE_TTL_SECS: i64 = 6 * 60 * 60;
 
 /// One row of `stream_cache`, as handed to the playback engine.
@@ -109,6 +110,7 @@ impl StreamCache {
     }
 
     /// Delete expired rows. Called on startup and on idle.
+    #[allow(dead_code)] // DECISION #32 demotion: test-covered, not facade surface
     pub async fn prune_expired(&self, now_unix: i64) -> Result<u64, AppError> {
         sqlx::query("DELETE FROM stream_cache WHERE expires_at <= ?")
             .bind(now_unix)

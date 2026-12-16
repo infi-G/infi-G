@@ -472,6 +472,7 @@ impl HealthSchedule {
 /// error and only logged; it cannot take the scheduler or startup down. The
 /// `online` probe is injected so "skip silently when offline" is testable and
 /// M7 supplies the platform's connectivity state.
+#[allow(dead_code)] // DECISION #32 demotion: test-covered, not facade surface
 pub fn spawn_scheduler(
     sources: Arc<Vec<Arc<dyn StreamSource>>>,
     writer: Arc<LogWriter>,

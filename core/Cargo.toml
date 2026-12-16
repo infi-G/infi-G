@@ -12,10 +12,41 @@ rust-version.workspace = true
 crate-type = ["cdylib", "rlib"]
 
 [features]
-# Test-only switch for the DECISION #16 live proof: forces the resolve chain's
-# Opus pass so a real WebM/Opus stream can be exercised. No production build
-# enables it.
+# Test-only switch (DECISION #16 live proof: forces the resolve chain's
+# Opus pass so a real WebM/Opus stream can be exercised) extended by
+# DECISION #32: also opens the `playback`/`library` modules and the
+# engine re-exports for the process-isolated integration tests and the
+# manual `youtube_login` example. No production build enables it; the
+# demoted `pub(crate)` surface is what ships.
 test-knob = []
+
+# Process-isolated integration tests and the manual login example are
+# test-knob builds (DECISION #32 demotion): skipped entirely without
+# the feature instead of failing to compile against `pub(crate)`.
+[[test]]
+name = "loader_cancel"
+path = "tests/loader_cancel.rs"
+required-features = ["test-knob"]
+
+[[test]]
+name = "opus_conformance"
+path = "tests/opus_conformance.rs"
+required-features = ["test-knob"]
+
+[[test]]
+name = "opus_mutation"
+path = "tests/opus_mutation.rs"
+required-features = ["test-knob"]
+
+[[test]]
+name = "opus_throughput"
+path = "tests/opus_throughput.rs"
+required-features = ["test-knob"]
+
+[[example]]
+name = "youtube_login"
+path = "examples/youtube_login.rs"
+required-features = ["test-knob"]
 
 [dependencies]
 chrono.workspace = true

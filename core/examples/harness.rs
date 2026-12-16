@@ -10,10 +10,9 @@
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-use infi_g_core::playback::QueueItem;
 use infi_g_core::{
     Core, CoreConfig, CoreEvent, DownloadFormat, DownloadRequest, DownloadSource, LibraryTrack,
-    LyricsOutcome, LyricsQuery, MetadataQuery,
+    LyricsOutcome, LyricsQuery, MetadataQuery, QueueItem,
 };
 
 type StepResult = Result<(), Box<dyn std::error::Error>>;

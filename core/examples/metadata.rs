@@ -1,17 +1,11 @@
-//! Live metadata probe (DECISION #29, B4.3): run the chain on 10 real
-//! tracks of different languages and eras. One-off and run by hand,
-//! never by CI. Per-provider detail lands in `infi-g.log` when
-//! `INFI_G_LOG_DIR` is set.
+//! Live metadata probe (DECISION #29, B4.3) through `Core`
+//! (DECISION #32): run the chain on 10 real tracks of different
+//! languages and eras. One-off and run by hand, never by CI.
+//! Per-provider detail lands in `infi-g.log` under `INFI_G_LOG_DIR`.
 
-use std::sync::Arc;
+use std::path::PathBuf;
 
-use infi_g_core::db::Database;
-use infi_g_core::logging::{flush_tracing, install_tracing, LogLevel, LogWriter};
-use infi_g_core::metadata::providers::{
-    CoverArtArchiveProvider, CoverArtProvider, DeezerProvider, ItunesProvider,
-    MusicBrainzProvider,
-};
-use infi_g_core::metadata::{MetadataProvider, MetadataQuery, MetadataService};
+use infi_g_core::{Core, CoreConfig, MetadataQuery};
 
 struct ProbeTrack {
     title: &'static str,
@@ -34,24 +28,13 @@ const TRACKS: [ProbeTrack; 10] = [
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let log_dir = std::env::var("INFI_G_LOG_DIR").unwrap_or_else(|_| ".".to_owned());
-    let writer = std::sync::Arc::new(LogWriter::new(&log_dir, cfg!(target_os = "android"))?);
-    writer.set_level(LogLevel::Info);
-    install_tracing(std::sync::Arc::clone(&writer), LogLevel::Info);
-
-    let db_path = std::env::var("INFI_G_METADATA_DB")
-        .unwrap_or_else(|_| "target/tmp/metadata-probe.db".to_owned());
-    let db = Database::connect(&db_path).await?;
-    let providers: Vec<Arc<dyn MetadataProvider>> = vec![
-        Arc::new(DeezerProvider::new()),
-        Arc::new(ItunesProvider::new()),
-        Arc::new(MusicBrainzProvider::new()),
-    ];
-    let service = MetadataService::new(
-        db,
-        providers,
-        Some(Arc::new(CoverArtArchiveProvider::new()) as Arc<dyn CoverArtProvider>),
-    );
+    let data_dir = std::env::var_os("INFI_G_DATA_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("target/tmp/metadata-data"));
+    let log_dir = std::env::var_os("INFI_G_LOG_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("target/tmp/metadata-logs"));
+    let core = Core::open_async(CoreConfig::new(data_dir, log_dir)).await?;
 
     for track in &TRACKS {
         let query = MetadataQuery {
@@ -61,7 +44,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             duration_ms: Some(track.duration_s * 1_000),
             isrc: None,
         };
-        let record = service.get(&query).await;
+        let record = core.metadata_get(query).await?;
         let fields = &record.fields;
         println!(
             "{} — {}: filled={} album={:?} release_date={:?} genres={:?} track_number={:?} explicit={:?} label={:?} isrc={:?}",
@@ -99,7 +82,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
 
-    service.await_background().await;
-    flush_tracing(std::time::Duration::from_secs(2));
+    core.await_background().await;
+    tokio::task::spawn_blocking(move || core.close())
+        .await
+        .expect("close task");
     Ok(())
 }

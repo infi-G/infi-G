@@ -268,6 +268,7 @@ impl SearchService {
     }
 
     /// Attach an iTunes metadata-fallback source (tests/scripted).
+    #[allow(dead_code)] // DECISION #32 demotion: test-covered, not facade surface
     pub fn with_itunes_source(mut self, source: Arc<ItunesSearchSource>) -> Self {
         self.itunes = Some(source);
         self
@@ -277,7 +278,20 @@ impl SearchService {
     /// with hits. `None` falls through to the next stage.
     async fn fallback_general(&self, query: &str) -> Option<SearchPage> {
         match self.online.general_songs(query).await {
-            Ok(page) if !page.hits.is_empty() => Some(page),
+            Ok(mut page) => {
+                // DECISION #32: general-YouTube results are marked as
+                // a fallback source and filtered to audio-likely
+                // durations (60 s-15 min; no live-stream flag exists
+                // upstream, so duration is the only signal).
+                page.hits
+                    .retain(|hit| (60_000..=900_000).contains(&hit.duration_ms));
+                if page.hits.is_empty() {
+                    None
+                } else {
+                    page.fallback = true;
+                    Some(page)
+                }
+            }
             _ => None,
         }
     }
@@ -300,7 +314,8 @@ impl SearchService {
                 continue;
             };
             let Some(hit) = page.hits.into_iter().find(|hit| {
-                crate::lyrics::text::similarity(&hit.title, &candidate.title) >= 0.85
+                !crate::lyrics::text::version_marker_mismatch(&hit.title, &candidate.title)
+                    && crate::lyrics::text::similarity(&hit.title, &candidate.title) >= 0.85
                     && (candidate.artist.is_empty()
                         || crate::lyrics::text::best_name_similarity(
                             &hit.artist,
@@ -357,6 +372,7 @@ impl SearchService {
     ///
     /// Returns the prefix that answered, so the UI can mark a shortened answer
     /// as stale (< `query`) instead of presenting it as complete.
+    #[allow(dead_code)] // DECISION #32 demotion: test-covered, not facade surface
     pub fn cached_suggestions(&self, query: &str) -> Option<(String, Vec<String>)> {
         let key = cache_key(query)?;
 
@@ -391,6 +407,7 @@ impl SearchService {
                 if let Some(page) = self.fallback_general(query).await {
                     let results = SearchResults {
                         local: false,
+                        fallback: true,
                         songs: page.hits,
                         albums: Vec::new(),
                         artists: Vec::new(),
@@ -404,6 +421,7 @@ impl SearchService {
                 if !hits.is_empty() {
                     let results = SearchResults {
                         local: false,
+                        fallback: true,
                         songs: hits,
                         albums: Vec::new(),
                         artists: Vec::new(),
@@ -439,6 +457,7 @@ impl SearchService {
 
                 Ok(SearchResults {
                     local: true,
+                    fallback: false,
                     songs: hits,
                     albums,
                     artists,
@@ -453,6 +472,7 @@ impl SearchService {
     ///
     /// Same contract as [`Self::cached_suggestions`]: the returned string is
     /// the cached prefix, which may be shorter than `query`.
+    #[allow(dead_code)] // DECISION #32 demotion: test-covered, not facade surface
     pub fn cached_results(&self, query: &str) -> Option<(String, SearchResults)> {
         let key = cache_key(query)?;
 
@@ -483,6 +503,7 @@ impl SearchService {
                         hits,
                         continuation: None,
                         local: false,
+                        fallback: true,
                     });
                 }
                 let hits = match search_local(&self.library, query, DEFAULT_LIMIT).await {
@@ -498,6 +519,7 @@ impl SearchService {
                     hits,
                     continuation: None,
                     local: true,
+                    fallback: false,
                 })
             }
         }
@@ -777,7 +799,7 @@ mod tests {
                     explicit: false,
                 }
             };
-            Box::pin(async move { Ok(SearchPage { hits: vec![hit], continuation: None, local: false }) })
+            Box::pin(async move { Ok(SearchPage { hits: vec![hit], continuation: None, local: false, fallback: false }) })
         }
     }
 
@@ -802,9 +824,25 @@ mod tests {
         let page = service.songs("Never Gonna Give You Up Rick Astley").await.expect("general fallback");
         assert_eq!(page.hits.len(), 1);
         assert!(!page.local);
+        assert!(page.fallback, "general-YouTube page is marked fallback");
         let all = service.all("Never Gonna Give You Up Rick Astley").await.expect("all fallback");
         assert_eq!(all.songs.len(), 1);
         assert!(all.albums.is_empty() && all.artists.is_empty() && all.playlists.is_empty());
+    }
+
+    #[tokio::test]
+    async fn general_fallback_filters_non_audio_durations() {
+        // DECISION #32: general-YouTube hits outside 60 s-15 min are
+        // not audio-likely and never surface from the fallback stage.
+        let db = temp_database().await;
+        let mut short = general_hit();
+        short.duration_ms = 30_000;
+        let backend = Arc::new(GeneralFallbackStub { hit: short });
+        let service = SearchService::new(backend, db);
+        // Music search failed, the only general hit is filtered out,
+        // no iTunes hits, local library empty: the original network
+        // error is preserved untouched.
+        assert!(service.songs("Never Gonna Give You Up Rick Astley").await.is_err());
     }
 
     #[tokio::test]
@@ -835,7 +873,7 @@ mod tests {
             fn more_playlists<'a>(&'a self, _q: &'a str, _c: &'a str) -> BoxFuture<'a, Result<PlaylistPage, AppError>> { Box::pin(async { Err(offline_error()) }) }
             fn general_songs<'a>(&'a self, query: &'a str) -> BoxFuture<'a, Result<SearchPage, AppError>> {
                 if query.contains("Rick Astley") {
-                    Box::pin(async { Ok(SearchPage { hits: vec![general_hit()], continuation: None, local: false }) })
+                    Box::pin(async { Ok(SearchPage { hits: vec![general_hit()], continuation: None, local: false, fallback: false }) })
                 } else {
                     Box::pin(async { Err(offline_error()) })
                 }

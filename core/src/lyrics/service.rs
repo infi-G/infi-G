@@ -33,7 +33,7 @@ pub const EARLY_ACCEPT_GRACE: Duration = Duration::from_millis(300);
 pub const EARLY_ACCEPT_MIN_TOTAL: i64 = 90;
 
 /// What a lyrics lookup decided.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 #[allow(clippy::large_enum_variant)] // returned by value to callers; boxing adds no safety here
 pub enum LyricsOutcome {
     Won {
@@ -84,6 +84,7 @@ pub struct LyricsService {
     background: Arc<Mutex<Vec<tokio::task::JoinHandle<()>>>>,
 }
 
+#[allow(dead_code)] // DECISION #32 demotion: test-covered, not facade surface
 impl LyricsService {
     pub fn new(db: Database, providers: Vec<Arc<dyn LyricsProvider>>) -> Self {
         Self {

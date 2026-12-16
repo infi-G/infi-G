@@ -125,6 +125,7 @@ impl Queue {
     ///
     /// Zero is mapped to 1 because xorshift cannot leave an all-zero state;
     /// every other seed is used verbatim, so two report seeds stay distinct.
+    #[allow(dead_code)] // DECISION #32 demotion: test-covered, not facade surface
     pub fn with_seed(seed: u64) -> Self {
         Self {
             seed: seed.max(1),

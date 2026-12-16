@@ -3,6 +3,7 @@
 //! Every weight, threshold and gate limit lives here as a named constant
 //! and is pinned by tests; do not tune them without a new DECISION.
 
+use serde::{Deserialize, Serialize};
 use crate::lyrics::model::{compute_granularity, Lyrics, LyricsGranularity, ScoreBreakdown};
 use crate::lyrics::text::{best_name_similarity, normalize_name, similarity, text_similarity};
 
@@ -21,6 +22,7 @@ pub const G4_MIN_NONEMPTY_LINES: usize = 4;
 /// G5: at least this fraction of adjacent line starts strictly increase.
 pub const G5_MIN_STRICTLY_INCREASING: f64 = 0.90;
 /// Length signal (35): stated-duration difference bands, best first.
+#[allow(dead_code)] // DECISION #32 demotion: test-covered, not facade surface
 pub const LENGTH_MAX_POINTS: i64 = 35;
 /// Timing-detail signal (25) by granularity.
 pub const GRANULARITY_POINTS: [(LyricsGranularity, i64); 4] = [
@@ -32,8 +34,10 @@ pub const GRANULARITY_POINTS: [(LyricsGranularity, i64); 4] = [
 /// Timing-plausibility signal starts here (timed lyrics only).
 pub const TIMING_MAX_POINTS: i64 = 15;
 /// Metadata signal (15) at full evidence.
+#[allow(dead_code)] // DECISION #32 demotion: test-covered, not facade surface
 pub const METADATA_MAX_POINTS: i64 = 15;
 /// Consensus signal (10) at full agreement.
+#[allow(dead_code)] // DECISION #32 demotion: test-covered, not facade surface
 pub const CONSENSUS_MAX_POINTS: i64 = 10;
 /// A candidate needs at least this total to win (or be runner-up).
 pub const MIN_WINNING_TOTAL: i64 = 60;
@@ -53,7 +57,7 @@ pub fn chain_order(provider: &str) -> usize {
 }
 
 /// One lyrics query: who the track is and how long the audio is.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct LyricsQuery {
     pub track_id: String,
     pub title: String,
@@ -160,6 +164,11 @@ pub fn check_gates(query: &LyricsQuery, candidate: &LyricsCandidate) -> Result<(
     // G3: returned metadata must match the query.
     if let Some(title) = &candidate.title {
         if similarity(title, &query.title) < G3_MIN_TITLE_SIMILARITY {
+            return Err(RejectReason::G3Title);
+        }
+        // Version-marker guard (#29/#32): a "(Live)" candidate does not
+        // match a plain studio query however similar the base title.
+        if crate::lyrics::text::version_marker_mismatch(title, &query.title) {
             return Err(RejectReason::G3Title);
         }
     }
@@ -615,6 +624,10 @@ mod tests {
         let mut bad_title = candidate("lrclib", None, timed_lyrics("lrclib", None, 10, 200_000));
         bad_title.title = Some("Completely Different".to_owned());
         assert_eq!(check_gates(&q, &bad_title), Err(RejectReason::G3Title));
+        // Version-marker guard: same base title, different recording.
+        let mut live_title = candidate("lrclib", None, timed_lyrics("lrclib", None, 10, 200_000));
+        live_title.title = Some(format!("{} (Live)", q.title));
+        assert_eq!(check_gates(&q, &live_title), Err(RejectReason::G3Title));
         let mut bad_artist = candidate("lrclib", None, timed_lyrics("lrclib", None, 10, 200_000));
         bad_artist.artist = Some("Someone Else".to_owned());
         assert_eq!(check_gates(&q, &bad_artist), Err(RejectReason::G3Artist));

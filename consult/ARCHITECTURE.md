@@ -53,10 +53,10 @@ Principles:
 
 | Thread | Owner | What runs there | Rules |
 | --- | --- | --- | --- |
-| UI thread | Compose | rendering, `Player::poll()` | must never block; no I/O |
+| UI thread | Compose | rendering, `Core::poll_events()` | must never block; no I/O |
 | `audio-engine` | `playback::engine::Player::start` | decoder, spool download, cpal stream | blocking HTTP is **allowed here**; no async runtime |
 | `loader` | `playback::loader::spawn` (M1.5) | stream acquisition: spool, refresh, probe, decoder construction, then keeps downloading the same spool while playback reads it | cancellable through one atomic flag, one in flight at a time, never joined by the engine; answers with a generation-tagged handover message and publishes progress/failure through a shared `Progress` (DECISION #8, M1.5) |
-| tokio workers | app runtime (planned wiring) | resolve chain, SQLite | must not use `reqwest::blocking` (E-009) |
+| tokio workers | one multi-thread runtime owned by `Core` (DECISION #32) | resolve chain, SQLite, health scheduler | hosts never build a runtime or a service; `Core` I/O methods spawn onto this runtime; must not use `reqwest::blocking` (E-009) |
 | cpal callback | OS audio thread | pops samples from the queue | never locks a decoder, never allocates, never blocks |
 | SQLite pool threads | sqlx | queries | writer is serialized (1 connection) |
 
@@ -83,6 +83,8 @@ cannot run ahead of audible audio.
 | Module | Responsibility | Key invariant |
 | --- | --- | --- |
 | `error` | 4-way classification + `with_retry` | only `Transient` is retried; `Permanent`/`Auth`/`NotFound` return immediately |
+| `facade` | composition root `Core` + `CoreConfig` + `CoreEvent` (DECISION #32): the only public entry point; builds DB pools, logger/tracing, sources/refresher, player, search/browse/lyrics/metadata/downloads, settings, queue restore and the health scheduler inside the core; player commands sync, I/O async on the core runtime, one bounded 4,096-slot event stream (drop-oldest with `Dropped` counter) | hosts construct nothing (no pools, runtimes, services, providers or sources); `CoreConfig` is plain data, secrets never part of it |
+| `ffi` | JSON-over-C-ABI adapter (DECISION #32): exactly five exports — `infi_g_open` / `infi_g_call` / `infi_g_poll` / `infi_g_free_string` / `infi_g_close`; payloads are `Core`'s serde forms; all exports catch panics | a panic never unwinds out of the ABI; strings returned by call/poll are freed only via `infi_g_free_string`; the spike-era `infi_g_version` export is removed |
 | `quality` | tiers, overrides, device detection | overrides beat tier; `Performance` never degrades further |
 | `logging` | rotating `infi-g.log`, `errors.log` mirror, crash dumps, panic hook, dependency-free `tracing` subscriber (`install_tracing`: bounded channel + writer thread into `LogWriter`, DECISION #26) | logging never panics and never takes the app down; tracing callers never block (non-blocking hand-off, drops counted) |
 | `lyrics` | lyrics model + cache (DECISION #28, B4.2) and parallel fetch with scored selection (DECISION #27, B4.1): plain serde `Lyrics` at four timing levels with provenance and score breakdown, the `lyrics_cache` store (migration `0003`), shared name/text normalisation (`text`), LRC/TTML/plain parsers (`parsers`), gates + five-signal scoring (`score`), provider adapters (`providers`: ytm, unison, lrclib, lrcmux, plain), and the cache-first fan-out service (`service`, 5 s/provider, 6 s deadline, 90+ early-accept with 300 ms grace) | a corrupt or wrong-version row is a miss, never an error; nothing passing the gates (or scoring under 60) means no lyrics, never wrong lyrics; at most one request per provider per track, rate-limit windows honoured in memory; the fan-out never runs on the audio thread and logs one INFO line with no lyric text or URLs |
@@ -291,6 +293,13 @@ Degradation rules already honoured:
     block or do I/O on that thread.
 11. A 403/410 during stream acquisition triggers a refresh through the
     refresher; the player cannot be constructed without one.
+12. The facade is the only public entry point (DECISION #32): every module
+    other than `facade` is `pub(crate)`, and the crate root re-exports only
+    `Core`/`CoreConfig`/`CoreEvent`, the error envelope and frozen plain-data
+    types (`docs/FACADE-INVENTORY.md` is the authority). The sole exception is
+    the `test-knob` feature, which opens `playback`/`library` for the
+    process-isolated integration tests and the manual `youtube_login`
+    example; no production build enables it.
 
 ---
 

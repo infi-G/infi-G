@@ -29,6 +29,7 @@ use crate::streaming::resolve::{
 };
 
 /// InnerTube alias whose context is YouTube Music (`WEB_REMIX`).
+#[allow(dead_code)] // DECISION #32 demotion: test-covered, not facade surface
 const YTMUSIC_ALIAS: &str = "YTMUSIC";
 
 /// Safe, fast first pass: MP4 carrying AAC.
@@ -276,6 +277,7 @@ fn is_unavailable(message: &str) -> bool {
 }
 
 /// The alias used for the YouTube Music context, kept public for tests.
+#[allow(dead_code)] // DECISION #32 demotion: test-covered, not facade surface
 pub const fn ytmusic_alias() -> &'static str {
     YTMUSIC_ALIAS
 }

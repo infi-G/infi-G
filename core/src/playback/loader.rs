@@ -126,7 +126,6 @@ pub struct LoadOutcome {
 
 /// The engine's handle on one loader.
 pub struct Loader {
-    pub generation: u64,
     pub cancel: Cancel,
     pub outcome: Receiver<LoadOutcome>,
     /// False once the loader thread has finished, whether it succeeded, failed
@@ -198,7 +197,6 @@ pub fn spawn(
         })?;
 
     Ok(Loader {
-        generation,
         cancel,
         outcome: rx,
         alive,

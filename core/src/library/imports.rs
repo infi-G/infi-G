@@ -20,7 +20,6 @@ use crate::error::{AppError, ErrorSource};
 use crate::library::model::LibraryTrack;
 use crate::library::store::{add_to_playlist, create_playlist, upsert_track};
 use crate::lyrics::providers::{http_client, DEFAULT_RETRY_AFTER_SECS};
-use crate::playback::QueueItem;
 use crate::streaming::BoxFuture;
 
 /// Account kinds, in `accounts.kind` spelling.
@@ -176,7 +175,7 @@ pub async fn list_accounts(db: &Database) -> Result<Vec<AccountRecord>, AppError
 
 /// Per-call credentials. The secret (password/token/client secret) is
 /// used for this import only and is never stored or logged.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ImportCredentials {
     pub server_url: Option<String>,
     pub username: Option<String>,
@@ -185,7 +184,7 @@ pub struct ImportCredentials {
 }
 
 /// What to import.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum ImportTarget {
     /// An external playlist id (YTM playlist/browse id, Spotify playlist
     /// id, Subsonic/Jellyfin playlist id).
@@ -234,9 +233,6 @@ impl ImportedCandidate {
         track
     }
 
-    pub fn queue_item(&self, kind: AccountKind) -> QueueItem {
-        self.to_library_track(kind).queue_item()
-    }
 }
 
 /// Why an import did not produce tracks. `NotConfigured` is a status,
@@ -262,7 +258,7 @@ pub trait ImportSource: Send + Sync {
 }
 
 /// The outcome of one [`import_tracks`] run.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ImportReport {
     pub kind: AccountKind,
     pub status: AccountStatus,

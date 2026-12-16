@@ -76,7 +76,7 @@ pub enum PlayerEvent {
 }
 
 /// Playback state, readable from any thread.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum PlaybackState {
     Idle,
     Loading,
@@ -237,6 +237,7 @@ impl Player {
         self.shared.position_ms()
     }
 
+    #[allow(dead_code)] // DECISION #32 demotion: test-covered, not facade surface
     pub fn duration_ms(&self) -> u64 {
         self.shared.duration_ms.load(Ordering::Relaxed)
     }
@@ -252,6 +253,7 @@ impl Player {
     /// running. Exposed for the cancellation tests (DECISION #8); the UI does
     /// not need it.
     #[doc(hidden)]
+    #[allow(dead_code)] // DECISION #32 demotion: test-covered, not facade surface
     pub fn loader_running(&self) -> bool {
         self.shared.loader_running.load(Ordering::Relaxed)
     }
@@ -262,6 +264,7 @@ impl Player {
     }
 
     /// Blocking receiver, for tests and background consumers.
+    #[allow(dead_code)] // DECISION #32 demotion: test-covered, not facade surface
     pub fn events(&self) -> &Receiver<PlayerEvent> {
         &self.events
     }
@@ -1545,6 +1548,69 @@ mod tests {
                 target,
                 "seeking to {target} ms reported a different position"
             );
+        }
+
+        player.stop();
+    }
+
+    /// DECISION #32 preset condition: a seek under every audio preset
+    /// reports the requested position exactly (the engine rescales by
+    /// `position_scale` internally; the host-visible position stays on
+    /// the requested timeline).
+    #[test]
+    fn seek_is_exact_under_every_preset() {
+        let _gate = seek_position_gate();
+        use crate::playback::presets::AudioPreset;
+        use crate::test_support::http::{serve, Step};
+        use crate::test_support::wav_bytes;
+
+        let source = serve(
+            wav_bytes(110.0, 8_000),
+            vec![Step::Send { limit: None }],
+        );
+
+        let player = Player::start(Arc::new(NoRefresh)).expect("engine starts");
+        player.load("yt:test", source.url.clone());
+
+        let mut loaded = false;
+        let mut failure = None;
+        while let Ok(event) = player.events().recv_timeout(Duration::from_secs(20)) {
+            match event {
+                PlayerEvent::Loaded { .. } => {
+                    loaded = true;
+                    break;
+                }
+                PlayerEvent::Failed(error) => {
+                    failure = Some(error.to_string());
+                    break;
+                }
+                _ => {}
+            }
+        }
+        assert!(loaded, "the fixture must load: {failure:?}");
+
+        player.pause();
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while std::time::Instant::now() < deadline
+            && player.state() != PlaybackState::Paused
+        {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+
+        for preset in AudioPreset::ALL {
+            player.set_preset(preset);
+            for target in [10_000u64, 45_500, 90_000] {
+                player.seek(target);
+                let deadline = std::time::Instant::now() + Duration::from_secs(5);
+                while std::time::Instant::now() < deadline && player.position_ms() != target {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                assert_eq!(
+                    player.position_ms(),
+                    target,
+                    "{preset:?} seek to {target} ms reported a different position"
+                );
+            }
         }
 
         player.stop();

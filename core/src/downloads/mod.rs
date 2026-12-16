@@ -126,14 +126,14 @@ impl DownloadFormat {
 
 /// Where the source bytes come from: a local file (spool/import) or a
 /// URL (a resolved stream URL; the caller owns resolving/refresh).
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum DownloadSource {
     File(PathBuf),
     Url(String),
 }
 
 /// One download request.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DownloadRequest {
     pub track: LibraryTrack,
     pub source: DownloadSource,

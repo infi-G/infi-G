@@ -1,49 +1,36 @@
-//! Live smoke test: fetch the home, charts and moods/genres browse feeds
-//! through the cached `BrowseService` and print shelf/item counts plus
-//! cache flags (DECISION #21, B3.2/B3.3).
+//! Live smoke test: fetch the home, charts and moods/genres browse
+//! feeds through `Core` (DECISION #32; feeds DECISION #21) and print
+//! shelf/item counts plus cache flags.
 //!
 //! ```bash
-//! INFI_G_LOG_DIR=target/tmp/browse cargo run --example browse
+//! cargo run --example browse
 //! ```
 //!
-//! Needs network on a cold cache. A second run answers fresh entries from
-//! `browse_cache` in `infi-g-browse-smoke.db` with no requests. Point
-//! `INFI_G_LOG_DIR` at a scratch directory to keep the log out of the
-//! repository root.
+//! Needs network on a cold cache. A second run answers fresh entries
+//! from the browse cache with no requests. `INFI_G_LOG_DIR` /
+//! `INFI_G_DATA_DIR` point at scratch directories.
 
-use std::sync::Arc;
+use std::path::PathBuf;
 
-use infi_g_core::db::Database;
-use infi_g_core::logging::{flush_tracing, install_tracing, LogLevel, LogWriter};
-use infi_g_core::streaming::{BrowseService, InnertubeSource};
+use infi_g_core::{BrowseKind, Core, CoreConfig};
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let session = InnertubeSource::session().await?;
+    let data_dir = std::env::var_os("INFI_G_DATA_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("target/tmp/browse-data"));
+    let log_dir = std::env::var_os("INFI_G_LOG_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("target/tmp/browse-logs"));
+    let core = Core::open_async(CoreConfig::new(data_dir, log_dir)).await?;
     println!("session ready");
 
-    let log_dir = std::env::var("INFI_G_LOG_DIR").unwrap_or_else(|_| ".".to_owned());
-    let writer = Arc::new(LogWriter::new(&log_dir, cfg!(target_os = "android"))?);
-    writer.set_level(LogLevel::Info);
-    install_tracing(Arc::clone(&writer), LogLevel::Info);
-
-    let db = Database::connect("infi-g-browse-smoke.db").await?;
-    let browse = BrowseService::new(db, session, Some(writer));
-
-    for (label, result) in [
-        ("home", browse.feed(infi_g_core::streaming::BrowseKind::Home).await),
-        (
-            "charts",
-            browse.feed(infi_g_core::streaming::BrowseKind::Charts).await,
-        ),
-        (
-            "moods",
-            browse
-                .feed(infi_g_core::streaming::BrowseKind::MoodsGenres)
-                .await,
-        ),
+    for (label, kind) in [
+        ("home", BrowseKind::Home),
+        ("charts", BrowseKind::Charts),
+        ("moods", BrowseKind::MoodsGenres),
     ] {
-        match result {
+        match core.browse_feed(kind).await {
             Ok(result) => {
                 let feed = &result.feed;
                 let items: usize = feed.shelves.iter().map(|s| s.items.len()).sum();
@@ -69,7 +56,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
 
-    browse.await_background().await;
-    flush_tracing(std::time::Duration::from_secs(2));
+    core.await_background().await;
+    tokio::task::spawn_blocking(move || core.close())
+        .await
+        .expect("close task");
     Ok(())
 }

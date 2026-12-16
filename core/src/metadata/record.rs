@@ -8,7 +8,9 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::lyrics::text::{best_name_similarity, normalize_name, similarity};
+use crate::lyrics::text::{
+    best_name_similarity, normalize_name, similarity, version_marker_mismatch,
+};
 
 /// Minimum normalised title similarity for a fuzzy match.
 pub const FUZZY_MIN_TITLE_SIMILARITY: f64 = 0.85;
@@ -141,7 +143,7 @@ pub struct ProviderRecord {
 
 /// The track being looked up. `isrc` is the query's strong key when a
 /// caller knows it; title/artist/duration drive the fuzzy path.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct MetadataQuery {
     pub track_id: String,
     pub title: String,
@@ -180,6 +182,11 @@ fn fuzzy_matches(
 ) -> bool {
     let Some(title) = title else { return false };
     if similarity(title, query_title) < FUZZY_MIN_TITLE_SIMILARITY {
+        return false;
+    }
+    // Version-marker guard (#29/#32): a "(Live)"/remix record does not
+    // match a plain studio query.
+    if version_marker_mismatch(title, query_title) {
         return false;
     }
     let Some(artist) = artist else { return false };
@@ -239,7 +246,10 @@ fn agreement_count(anchor: &ProviderRecord, others: &[&ProviderRecord]) -> usize
         .iter()
         .filter(|other| {
             let title_ok = match (&anchor.title, &other.title) {
-                (Some(a), Some(b)) => similarity(a, b) >= FUZZY_MIN_TITLE_SIMILARITY,
+                (Some(a), Some(b)) => {
+                    similarity(a, b) >= FUZZY_MIN_TITLE_SIMILARITY
+                        && !version_marker_mismatch(b, a)
+                }
                 _ => false,
             };
             let artist_ok = match (&anchor.artist, &other.artist) {
@@ -545,6 +555,10 @@ mod tests {
         // Unknown duration on either side does not block the fuzzy path.
         let no_duration = record("itunes", "Never Gonna Give You Up", "Rick Astley", None, MetadataFields::default());
         assert_eq!(match_query(&query(), &no_duration), Some(MatchKind::Fuzzy));
+
+        // Version-marker guard: a live recording is not the studio query.
+        let live = record("deezer", "Never Gonna Give You Up (Live)", "Rick Astley", Some(213_000), MetadataFields::default());
+        assert_eq!(match_query(&query(), &live), None);
     }
 
     #[test]

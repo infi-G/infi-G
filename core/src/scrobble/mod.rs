@@ -4,7 +4,7 @@
 //!
 //! Last.fm was **rejected** (senior decision relayed 2026-12-15):
 //! ListenBrainz is the sole scrobbling backend, optional and
-//! default-off behind `INFI_G_LISTENBRAINZ=1` (see `from_env`).
+//! default-off behind `INFI_G_LISTENBRAINZ=1` (see `Core::scrobble_listenbrainz_drain`).
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -45,20 +45,6 @@ impl ListenBrainzClient {
             base_url: base_url.trim_end_matches('/').to_owned(),
             token: token.into(),
         }
-    }
-
-    /// Default-off env gate (same pattern as the additive sources):
-    /// needs both `INFI_G_LISTENBRAINZ=1` and a user token in
-    /// `INFI_G_LISTENBRAINZ_TOKEN`. The token is never stored by us.
-    pub fn from_env() -> Option<Self> {
-        if !matches!(std::env::var_os("INFI_G_LISTENBRAINZ"), Some(value) if value == "1") {
-            return None;
-        }
-        let token = std::env::var("INFI_G_LISTENBRAINZ_TOKEN").ok()?;
-        if token.trim().is_empty() {
-            return None;
-        }
-        Some(Self::new(token))
     }
 
     /// Submit every pending event once. On success the sent (and the

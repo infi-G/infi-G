@@ -599,8 +599,11 @@ mod tests {
     #[test]
     fn position_scale_matches_riff_semantics() {
         assert_eq!(AudioSettings::default().position_scale(), 1.0);
+        assert!((AudioPreset::Default.settings().position_scale() - 1.0).abs() < 1e-6);
         assert!((AudioPreset::SpeedUp.settings().position_scale() - 1.30).abs() < 1e-6);
         assert!((AudioPreset::SpeedUpOrigPitch.settings().position_scale() - 1.35).abs() < 1e-6);
         assert!((AudioPreset::SlowedReverb.settings().position_scale() - 0.82).abs() < 1e-6);
+        assert!((AudioPreset::Nightcore.settings().position_scale() - 1.25).abs() < 1e-6);
+        assert!((AudioPreset::Distortion.settings().position_scale() - 1.0).abs() < 1e-6);
     }
 }

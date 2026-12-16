@@ -1393,3 +1393,33 @@ continuation pages remain network-only. Default (healthy-network)
 behaviour is identical. Flagged for senior review as a §7 chain
 change.
 
+## #32 — Core composition root and binding interface (DECISION 2026-12-16, implemented)
+
+Implemented in the senior's two-step order (reports on #32):
+
+1. `Core` composition root (`68dc3b2`): `Core::open` (plain threads /
+   ABI) and `Core::open_async` (any executor) build DB pools, logger +
+   tracing + panic hook, one core-owned tokio runtime, sources/
+   refresher, player, search/browse, lyrics, metadata, downloads,
+   settings, queue restore and the `HealthSchedule` health scheduler.
+   Player commands sync and never block; I/O spawns onto the core
+   runtime; one bounded 4,096-slot event stream with `Dropped`
+   counter. Harness rewritten onto `Core` only (live: all steps ok).
+2. JSON-over-C-ABI adapter (exactly five exports; spike-era
+   `infi_g_version` removed) + demotion: every non-`Core`,
+   non-frozen-type item is `pub(crate)`; `docs/FACADE-INVENTORY.md`
+   is the authority for the remaining surface, status FROZEN only
+   after senior REVIEW. Recorded exceptions: `test-knob` opens
+   `playback`/`library` for the process-isolated integration tests
+   and the manual `youtube_login` example (production builds never
+   enable it; `required-features` on those targets); `keyless`
+   imports unit-tested but dispatch waits on the #30 follow-up.
+
+Preset conditions landed: track-time position under every preset
+(exact-seek tests), Performance-tier gate in `Core::player_set_preset`,
+Riff MIT licence recorded in `docs/API_DECISIONS.md` (values
+reimplemented, no code copied). Search-fallback conditions landed:
+general-YouTube results marked (`fallback` flags) and filtered to
+60 s-15 min, never above YTM by construction; iTunes gates kept plus
+the shared version-marker guard (lyrics G3 + metadata + hydration).
+UI spike stays mock-only under `desktop/` until freeze acceptance.

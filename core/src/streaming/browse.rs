@@ -185,12 +185,14 @@ pub struct BrowseRequest {
 }
 
 /// Browse client over the shared guest session.
+#[allow(dead_code)] // DECISION #32 demotion: test-covered, not facade surface
 pub struct MusicBrowse {
     fetcher: Arc<dyn BrowseFetcher>,
     region: String,
     language: String,
 }
 
+#[allow(dead_code)] // DECISION #32 demotion: test-covered, not facade surface
 impl MusicBrowse {
     /// Browse over `session`, logging unknown-shelf skips to `writer` when
     /// one is supplied. The session's own `gl`/`hl` become the request

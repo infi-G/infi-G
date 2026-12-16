@@ -37,6 +37,7 @@ pub struct MetadataCacheEntry {
 }
 
 impl MetadataCacheEntry {
+    #[allow(dead_code)] // DECISION #32 demotion: test-covered, not facade surface
     pub fn is_stale(&self, now: i64) -> bool {
         now >= self.fresh_until
     }

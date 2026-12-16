@@ -44,6 +44,7 @@ impl ChainRefresher {
     }
 
     /// Test seam: inject the deadline instead of waiting 20 s for it.
+    #[allow(dead_code)] // DECISION #32 demotion: test-covered, not facade surface
     pub fn with_timeout(mut self, timeout: Duration) -> Self {
         self.timeout = timeout;
         self
@@ -273,14 +274,20 @@ mod tests {
 
     /// The deadline is a product decision (DECISION #6), so the value itself is
     /// pinned, and the smoke probe must use the production adapter unchanged.
+    /// Since DECISION #32 the probe goes through `Core`, which builds the
+    /// production `ChainRefresher` internally with this same deadline.
     #[test]
     fn the_production_deadline_is_twenty_seconds_and_the_probe_uses_it() {
         assert_eq!(REFRESH_TIMEOUT, Duration::from_secs(20));
 
         let probe = include_str!("../../examples/play.rs");
         assert!(
-            probe.contains("ChainRefresher::new("),
-            "core/examples/play.rs must build the production refresher"
+            probe.contains("Core::open_async("),
+            "core/examples/play.rs must build its player through Core"
+        );
+        assert!(
+            probe.contains("resolve_and_load("),
+            "core/examples/play.rs must resolve through the production chain"
         );
         assert!(
             !probe.contains("with_timeout"),

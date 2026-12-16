@@ -1,15 +1,13 @@
-//! Live lyrics probe (DECISION #27, B4.1): run the fan-out for 10 real
-//! tracks of different languages and eras. One-off and run by hand,
-//! never by CI; the per-provider detail lands in `infi-g.log` through
-//! the tracing subscriber when `INFI_G_LOG_DIR` is set.
+//! Live lyrics probe (DECISION #27, B4.1) through `Core`
+//! (DECISION #32): run the fan-out for 10 real tracks of different
+//! languages and eras. One-off and run by hand, never by CI;
+//! per-provider detail lands in `infi-g.log` under `INFI_G_LOG_DIR`.
+//! Durations here are metadata lengths; the senior #27 follow-up
+//! reruns two tracks with resolved-stream durations via `Core`.
 
-use std::sync::atomic::AtomicBool;
+use std::path::PathBuf;
 
-use infi_g_core::db::Database;
-use infi_g_core::logging::{flush_tracing, install_tracing, LogLevel, LogWriter};
-use infi_g_core::lyrics::providers::default_providers;
-use infi_g_core::lyrics::{LyricsOutcome, LyricsQuery, LyricsService};
-use infi_g_core::streaming::InnertubeSource;
+use infi_g_core::{Core, CoreConfig, LyricsOutcome, LyricsQuery};
 
 struct ProbeTrack {
     video_id: &'static str,
@@ -33,16 +31,13 @@ const TRACKS: [ProbeTrack; 10] = [
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let log_dir = std::env::var("INFI_G_LOG_DIR").unwrap_or_else(|_| ".".to_owned());
-    let writer = std::sync::Arc::new(LogWriter::new(&log_dir, cfg!(target_os = "android"))?);
-    writer.set_level(LogLevel::Info);
-    install_tracing(std::sync::Arc::clone(&writer), LogLevel::Info);
-
-    let db_path = std::env::var("INFI_G_LYRICS_DB")
-        .unwrap_or_else(|_| "target/tmp/lyrics-probe.db".to_owned());
-    let db = Database::connect(&db_path).await?;
-    let session = InnertubeSource::session().await?;
-    let service = LyricsService::new(db, default_providers(session));
+    let data_dir = std::env::var_os("INFI_G_DATA_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("target/tmp/lyrics-data"));
+    let log_dir = std::env::var_os("INFI_G_LOG_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("target/tmp/lyrics-logs"));
+    let core = Core::open_async(CoreConfig::new(data_dir, log_dir)).await?;
 
     for track in &TRACKS {
         let query = LyricsQuery {
@@ -53,7 +48,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             audio_ms: None,
             metadata_ms: Some(track.duration_s * 1_000),
         };
-        let outcome = service.get(&query, &AtomicBool::new(false)).await;
+        let outcome = core.lyrics_get(query).await?;
         match outcome {
             LyricsOutcome::Won { winner, runner_up, .. } => {
                 let score = winner.score.map(|score| score.total).unwrap_or(-1);
@@ -87,7 +82,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
 
-    service.await_background().await;
-    flush_tracing(std::time::Duration::from_secs(2));
+    core.await_background().await;
+    tokio::task::spawn_blocking(move || core.close())
+        .await
+        .expect("close task");
     Ok(())
 }

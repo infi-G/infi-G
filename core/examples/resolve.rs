@@ -1,53 +1,50 @@
-//! Live smoke test: resolve a real track through the full chain.
+//! Live smoke test: resolve a real track through the full chain via
+//! `Core` (DECISION #32).
 //!
 //! ```bash
 //! cargo run --example resolve -- dQw4w9WgXcQ
 //! ```
 //!
-//! Needs network. Prints which client won, the URL host, and the cache TTL.
+//! Needs network. Prints the URL host and whether a second resolve
+//! returns the identical URL (stream-cache path).
 
-use infi_g_core::db::Database;
-use infi_g_core::streaming::{default_sources, ResolveChain, StreamCache};
+use std::path::PathBuf;
+
+use infi_g_core::{Core, CoreConfig};
+
+fn dirs() -> (PathBuf, PathBuf) {
+    let data = std::env::var_os("INFI_G_DATA_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("target/tmp/resolve-data"));
+    let logs = std::env::var_os("INFI_G_LOG_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("target/tmp/resolve-logs"));
+    (data, logs)
+}
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let track_id = std::env::args().nth(1).unwrap_or_else(|| "dQw4w9WgXcQ".into());
+    let (data_dir, log_dir) = dirs();
+    let core = Core::open_async(CoreConfig::new(data_dir, log_dir)).await?;
+    println!("session ready");
 
-    let db = Database::connect("infi-g-smoke.db").await?;
-    let cache = StreamCache::new(db);
-
-    let sources = match default_sources().await {
-        Ok(sources) => sources,
-        Err(error) => {
-            println!("session failed: {error}");
-            return Err(error.into());
-        }
-    };
-    println!("session ready: {} sources", sources.len());
-
-    let chain = ResolveChain::new(sources);
-    let url = chain.resolve(&cache, &track_id).await?;
-
+    let url = core.resolve_url(&track_id).await?;
     let host = url
-        .url
         .split("://")
         .nth(1)
         .and_then(|rest| rest.split('/').next())
         .unwrap_or("<unparsed>");
 
     println!("track:     {track_id}");
-    println!("client:    {}", url.client);
     println!("host:      {host}");
-    println!("url:       {}", url.url);
-    println!(
-        "expires:   {} (in {} s)",
-        url.expires_at,
-        url.expires_at - url.resolved_at
-    );
-    println!(
-        "cached:    {}",
-        cache.get(&track_id, url.resolved_at + 1).await?.is_some()
-    );
+    println!("url:       {url}");
 
+    let again = core.resolve_url(&track_id).await?;
+    println!("cached:    {}", again == url);
+
+    tokio::task::spawn_blocking(move || core.close())
+        .await
+        .expect("close task");
     Ok(())
 }

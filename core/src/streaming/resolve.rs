@@ -155,6 +155,7 @@ impl ResolveChain {
         Self { sources }
     }
 
+    #[allow(dead_code)] // DECISION #32 demotion: test-covered, not facade surface
     pub fn clients(&self) -> impl Iterator<Item = Client> + '_ {
         self.sources.iter().map(|source| source.client())
     }
@@ -374,6 +375,7 @@ static FORCE_OPUS: AtomicBool = AtomicBool::new(false);
 /// Test-only: force the Opus pass on or off. Reachable only through the
 /// `test-knob` feature, so `cargo build` and the app cannot call it.
 #[cfg(feature = "test-knob")]
+#[allow(dead_code)] // DECISION #16 live-proof knob; set by the play example in test-knob builds
 pub fn force_opus_for_tests(enabled: bool) {
     FORCE_OPUS.store(enabled, Ordering::SeqCst);
 }

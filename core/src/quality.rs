@@ -190,6 +190,7 @@ impl QualityConfig {
 /// This is intentionally a pure function: the platform layer supplies RAM,
 /// core count and GPU availability, so the decision is testable without
 /// touching the machine running the test.
+#[allow(dead_code)] // DECISION #32 demotion: test-covered, not facade surface
 pub fn detect_tier(ram_gb: u64, cpu_cores: usize, has_gpu: bool) -> QualityTier {
     let cores = cpu_cores as u64;
     let kind = |ram: u64, cores: u64, gpu: bool| {

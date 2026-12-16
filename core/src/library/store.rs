@@ -9,7 +9,9 @@ use crate::error::{AppError, ErrorSource};
 use crate::library::model::{
     LibraryTrack, Playlist, PlaylistEntry, RecentPlay, ScrobbleEvent,
 };
-use crate::playback::{Queue, QueueSnapshot};
+use crate::playback::QueueSnapshot;
+#[cfg(test)]
+use crate::playback::Queue;
 
 fn storage_error(context: &str, error: sqlx::Error) -> AppError {
     AppError::permanent(ErrorSource::Storage, format!("{context}: {error}"), None)
@@ -526,47 +528,6 @@ pub async fn load_queue_snapshot(
     }
 }
 
-/// The queue service facade: save/restore around a [`Queue`].
-pub struct LibraryService {
-    db: Database,
-}
-
-impl LibraryService {
-    pub fn new(db: Database) -> Self {
-        Self { db }
-    }
-
-    pub fn db(&self) -> &Database {
-        &self.db
-    }
-
-    /// Persist the queue's current state (call on meaningful changes:
-    /// replace/push/next/ended/shuffle/repeat).
-    pub async fn save_queue(&self, queue: &Queue, now: i64) -> Result<(), AppError> {
-        save_queue_snapshot(&self.db, &queue.snapshot(), now).await
-    }
-
-    /// The persisted queue, restored; a fresh queue when none was saved.
-    pub async fn load_queue(&self) -> Result<Queue, AppError> {
-        match load_queue_snapshot(&self.db).await? {
-            Some(snapshot) => Ok(Queue::restore(snapshot)),
-            None => Ok(Queue::new()),
-        }
-    }
-
-    /// A track ended: persist the play and its pending scrobble event.
-    pub async fn record_track_ended(
-        &self,
-        track_id: &str,
-        played_at: i64,
-        duration_ms: i64,
-        completed_ms: Option<i64>,
-        skipped: bool,
-    ) -> Result<(), AppError> {
-        record_play(&self.db, track_id, played_at, duration_ms, completed_ms, skipped).await
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -589,7 +550,6 @@ mod tests {
     #[tokio::test]
     async fn playlist_crud_and_liked_without_login() {
         let db = temp_database().await;
-        let service = LibraryService::new(db.clone());
         for id in ["yt:a", "yt:b", "yt:c"] {
             upsert_track(&db, &sample_track(id), NOW).await.expect("upsert");
         }
@@ -624,21 +584,17 @@ mod tests {
         // Delete removes memberships too.
         assert!(delete_playlist(&db, playlist_id).await.expect("delete"));
         assert!(playlist_tracks(&db, playlist_id).await.expect("tracks").is_empty());
-        let _ = service;
     }
 
     #[tokio::test]
     async fn track_ended_records_history_and_a_pending_scrobble() {
         let db = temp_database().await;
-        let service = LibraryService::new(db.clone());
         upsert_track(&db, &sample_track("yt:a"), NOW).await.expect("upsert");
 
-        service
-            .record_track_ended("yt:a", NOW, 213_000, Some(213_000), false)
+        record_play(&db, "yt:a", NOW, 213_000, Some(213_000), false)
             .await
             .expect("record");
-        service
-            .record_track_ended("yt:a", NOW + 300, 213_000, Some(4_000), true)
+        record_play(&db, "yt:a", NOW + 300, 213_000, Some(4_000), true)
             .await
             .expect("record skipped");
 
@@ -665,7 +621,6 @@ mod tests {
                 .unwrap_or_default()
         ));
         let db = Database::connect(&path).await.expect("connect");
-        let service = LibraryService::new(db);
         let mut queue = Queue::with_seed(23);
         queue.replace(
             (0..5)
@@ -676,7 +631,7 @@ mod tests {
         queue.set_shuffle(true);
         queue.set_repeat(crate::playback::RepeatMode::All);
         let _ = queue.on_next();
-        service.save_queue(&queue, NOW).await.expect("save");
+        save_queue_snapshot(&db, &queue.snapshot(), NOW).await.expect("save");
         let expected_current = queue.current().cloned();
         let expected_order: Vec<String> = {
             let mut probe = Queue::restore(queue.snapshot());
@@ -688,13 +643,14 @@ mod tests {
             }
             ids
         };
-        drop(service);
         drop(queue);
 
         // A fresh connection (a restart) restores the same queue.
         let db2 = Database::connect(&path).await.expect("reconnect");
-        let service2 = LibraryService::new(db2);
-        let restored = service2.load_queue().await.expect("load");
+        let restored = match load_queue_snapshot(&db2).await.expect("load") {
+            Some(snapshot) => Queue::restore(snapshot),
+            None => Queue::new(),
+        };
         assert_eq!(restored.current().cloned(), expected_current);
         assert!(restored.shuffle());
         assert_eq!(restored.repeat(), crate::playback::RepeatMode::All);
@@ -715,8 +671,10 @@ mod tests {
         let db = temp_database().await;
         sqlx::query("INSERT INTO queue_persistence (id, snapshot_json, updated_at) VALUES (1, 'not json', 1)")
             .execute(db.writer()).await.expect("seed corrupt");
-        let service = LibraryService::new(db);
-        let queue = service.load_queue().await.expect("load");
+        let queue = match load_queue_snapshot(&db).await.expect("load") {
+            Some(snapshot) => Queue::restore(snapshot),
+            None => Queue::new(),
+        };
         assert!(queue.is_empty());
     }
 }

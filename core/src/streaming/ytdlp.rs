@@ -123,6 +123,7 @@ impl YtDlpSource {
     }
 
     /// The exact argument list, for the documentation test.
+    #[allow(dead_code)] // DECISION #32 demotion: test-covered, not facade surface
     pub fn args() -> Vec<String> {
         ARGS.iter().map(|arg| (*arg).to_owned()).collect()
     }

@@ -119,6 +119,7 @@ impl RateConverter {
     }
 
     /// True when the converter only copies samples through.
+    #[allow(dead_code)] // DECISION #32 demotion: test-covered, not facade surface
     pub fn is_pass_through(&self) -> bool {
         self.inner.is_none()
     }
