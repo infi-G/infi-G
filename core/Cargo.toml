@@ -6,6 +6,11 @@ edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
 
+# cdylib for the desktop JNA binding spike (U1); rlib keeps the normal
+# Rust/tests path identical. No new dependency.
+[lib]
+crate-type = ["cdylib", "rlib"]
+
 [features]
 # Test-only switch for the DECISION #16 live proof: forces the resolve chain's
 # Opus pass so a real WebM/Opus stream can be exercised. No production build
