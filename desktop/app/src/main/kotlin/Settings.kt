@@ -1,8 +1,8 @@
 // Tier B settings: every Riff settings section as an infi-G option
-// surface (mock state, wired to real UI behaviour where the shell
-// supports it; everything else is a Core-backed placeholder that
-// toasts honestly instead of pretending). Categories and option
-// labels mirror Riff's settings sections 1:1.
+// surface. Shell options drive the Compose shell live and persist to
+// ~/.infi-g/ui-settings.json; Core-backed options (audio quality,
+// online lookups, download format/dir, scrobbling, crash reports) read
+// and write Rust Core settings through the #32 ABI.
 
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.fadeIn
@@ -40,6 +40,10 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import java.awt.FileDialog
+import java.awt.Toolkit
+import java.awt.datatransfer.StringSelection
+import java.io.File
 
 class UiSettings {
     // Interface
@@ -60,7 +64,7 @@ class UiSettings {
     var themeMode by mutableStateOf("Dark")
     var paletteStyle by mutableStateOf("Tonal spot")
     var accentName by mutableStateOf("Green")
-    // Banners / mesh (syncs into MeshState in App)
+    // Banners / mesh
     var bannersEnabled by mutableStateOf(true)
     var bannerFit by mutableStateOf("Cover")
     var coverBrightness by mutableStateOf(1f)
@@ -96,6 +100,98 @@ class UiSettings {
             "Extra round" -> 1.6f
             else -> 1f
         } * if (roundedCards) 1f else 0.55f
+
+    /** Persisted flat string map for ~/.infi-g/ui-settings.json. */
+    fun snapshotMap(): Map<String, Any?> = mapOf(
+        "hideTitlebar" to hideTitlebar,
+        "uiAlpha" to uiAlpha,
+        "uiScale" to uiScale,
+        "fontScale" to fontScale,
+        "radiusMode" to radiusMode,
+        "fontChoice" to fontChoice,
+        "iconStyle" to iconStyle,
+        "searchbarPosition" to searchbarPosition,
+        "searchEngine" to searchEngine,
+        "floatingBlur" to floatingBlur,
+        "showVisualizer" to showVisualizer,
+        "noHandCursor" to noHandCursor,
+        "classicSidebar" to classicSidebar,
+        "themeMode" to themeMode,
+        "paletteStyle" to paletteStyle,
+        "accentName" to accentName,
+        "bannersEnabled" to bannersEnabled,
+        "bannerFit" to bannerFit,
+        "coverBrightness" to coverBrightness,
+        "showArtistsInSearch" to showArtistsInSearch,
+        "roundedCards" to roundedCards,
+        "showMyFilesTab" to showMyFilesTab,
+        "showAlbumsTab" to showAlbumsTab,
+        "smoothPresetTransitions" to smoothPresetTransitions,
+        "saveSoundSettings" to saveSoundSettings,
+        "wavyProgress" to wavyProgress,
+        "progressKnob" to progressKnob,
+        "progressBarBg" to progressBarBg,
+        "showUncompletedRail" to showUncompletedRail,
+        "audioOutput" to audioOutput,
+        "crossfadeSecs" to crossfadeSecs,
+        "streamTimeout" to streamTimeout,
+        "lyricsTranslation" to lyricsTranslation,
+        "discordRpc" to discordRpc,
+        "discordShowArtist" to discordShowArtist,
+        "performanceMode" to performanceMode,
+        "onlineLyrics" to onlineLyrics,
+        "minimizeToTray" to minimizeToTray,
+        "multipleInstances" to multipleInstances,
+        "songQuality" to songQuality,
+        "experimental" to experimental,
+    )
+
+    fun restore(map: Map<String, String>) {
+        fun b(k: String, cur: Boolean) = map[k]?.toBooleanStrictOrNull() ?: cur
+        fun s(k: String, cur: String) = map[k] ?: cur
+        fun f(k: String, cur: Float) = map[k]?.toFloatOrNull() ?: cur
+        hideTitlebar = b("hideTitlebar", hideTitlebar)
+        uiAlpha = f("uiAlpha", uiAlpha)
+        uiScale = f("uiScale", uiScale)
+        fontScale = f("fontScale", fontScale)
+        radiusMode = s("radiusMode", radiusMode)
+        fontChoice = s("fontChoice", fontChoice)
+        iconStyle = s("iconStyle", iconStyle)
+        searchbarPosition = s("searchbarPosition", searchbarPosition)
+        searchEngine = s("searchEngine", searchEngine)
+        floatingBlur = b("floatingBlur", floatingBlur)
+        showVisualizer = b("showVisualizer", showVisualizer)
+        noHandCursor = b("noHandCursor", noHandCursor)
+        classicSidebar = b("classicSidebar", classicSidebar)
+        themeMode = s("themeMode", themeMode)
+        paletteStyle = s("paletteStyle", paletteStyle)
+        accentName = s("accentName", accentName)
+        bannersEnabled = b("bannersEnabled", bannersEnabled)
+        bannerFit = s("bannerFit", bannerFit)
+        coverBrightness = f("coverBrightness", coverBrightness)
+        showArtistsInSearch = b("showArtistsInSearch", showArtistsInSearch)
+        roundedCards = b("roundedCards", roundedCards)
+        showMyFilesTab = b("showMyFilesTab", showMyFilesTab)
+        showAlbumsTab = b("showAlbumsTab", showAlbumsTab)
+        smoothPresetTransitions = b("smoothPresetTransitions", smoothPresetTransitions)
+        saveSoundSettings = b("saveSoundSettings", saveSoundSettings)
+        wavyProgress = b("wavyProgress", wavyProgress)
+        progressKnob = b("progressKnob", progressKnob)
+        progressBarBg = b("progressBarBg", progressBarBg)
+        showUncompletedRail = b("showUncompletedRail", showUncompletedRail)
+        audioOutput = s("audioOutput", audioOutput)
+        crossfadeSecs = f("crossfadeSecs", crossfadeSecs)
+        streamTimeout = s("streamTimeout", streamTimeout)
+        lyricsTranslation = s("lyricsTranslation", lyricsTranslation)
+        discordRpc = b("discordRpc", discordRpc)
+        discordShowArtist = b("discordShowArtist", discordShowArtist)
+        performanceMode = b("performanceMode", performanceMode)
+        onlineLyrics = b("onlineLyrics", onlineLyrics)
+        minimizeToTray = b("minimizeToTray", minimizeToTray)
+        multipleInstances = b("multipleInstances", multipleInstances)
+        songQuality = s("songQuality", songQuality)
+        experimental = b("experimental", experimental)
+    }
 }
 
 enum class SettingsCat(val label: String) {
@@ -106,10 +202,10 @@ enum class SettingsCat(val label: String) {
 
 @Composable
 fun SettingsScreen(
+    model: AppModel,
     settings: UiSettings,
     mesh: MeshState,
     onAccent: (String) -> Unit,
-    appVersion: String,
     toast: (String) -> Unit,
     onConfigureMesh: () -> Unit,
     onBack: () -> Unit,
@@ -181,10 +277,10 @@ fun SettingsScreen(
                         SettingsCat.Theme -> ThemeSection(settings, mesh, onAccent, onConfigureMesh, toast)
                         SettingsCat.Banners -> BannersSection(settings, mesh)
                         SettingsCat.Tracks -> TracksSection(settings, toast)
-                        SettingsCat.Integrations -> IntegrationsSection(settings, toast)
-                        SettingsCat.Storage -> StorageSection(toast)
-                        SettingsCat.Advanced -> AdvancedSection(settings, toast)
-                        SettingsCat.About -> AboutSection(appVersion, toast)
+                        SettingsCat.Integrations -> IntegrationsSection(settings, model, toast)
+                        SettingsCat.Storage -> StorageSection(model, toast)
+                        SettingsCat.Advanced -> AdvancedSection(settings, model, toast)
+                        SettingsCat.About -> AboutSection(model, toast)
                         SettingsCat.CustomThemes -> CustomThemesSection(toast)
                         SettingsCat.Plugins -> PluginsSection(toast)
                         SettingsCat.Account -> AccountSection(toast)
@@ -280,7 +376,7 @@ private fun TracksSection(s: UiSettings, toast: (String) -> Unit) {
 }
 
 @Composable
-private fun IntegrationsSection(s: UiSettings, toast: (String) -> Unit) {
+private fun IntegrationsSection(s: UiSettings, model: AppModel, toast: (String) -> Unit) {
     SettingSectionTitle("Integrations")
     SettingSwitchRow("Discord RPC", "Show the current track in Discord status", s.discordRpc) { s.discordRpc = it }
     SettingSwitchRow("Show artist in Discord status", null, s.discordShowArtist) { s.discordShowArtist = it }
@@ -288,9 +384,15 @@ private fun IntegrationsSection(s: UiSettings, toast: (String) -> Unit) {
     ImportRow("Spotify", toast); ImportRow("YouTube", toast); ImportRow("YouTube Music", toast)
     ImportRow("SoundCloud", toast); ImportRow("Apple Music", toast); ImportRow("Deezer", toast)
     ImportRow("Yandex Music", toast)
-    SettingButtonRow("JSON Playlist", "Import/export a .json playlist file", "Import") { toast("Runs through Core imports once wiring lands") }
+    SettingButtonRow("JSON Playlist", "Import/export a .json playlist file", "Import") { toast("Core imports_run exists; file picker wiring is next") }
     HorizontalDivider(color = Tokens.OutlineVariant, modifier = Modifier.padding(vertical = 8.dp))
-    SettingInfoRow("ListenBrainz scrobbling", "Core settings toggle — default off")
+    SettingSwitchRow(
+        "ListenBrainz scrobbling",
+        "Core setting — scrobbles drain when a token is configured",
+        model.coreSettings.scrobble,
+    ) { on ->
+        model.saveCoreSettings(model.coreSettings.copy(scrobble = on))
+    }
 }
 
 @Composable
@@ -301,35 +403,85 @@ private fun ImportRow(name: String, toast: (String) -> Unit) {
 }
 
 @Composable
-private fun StorageSection(toast: (String) -> Unit) {
+private fun StorageSection(model: AppModel, toast: (String) -> Unit) {
+    val cs = model.coreSettings
     SettingSectionTitle("Storage")
-    SettingButtonRow("Clear cache", "Temporary web and partial stream data", "Clear") { toast("Cache lives in the Core database — clearing lands with wiring") }
+    SettingButtonRow("Clear cache", "Temporary web and partial stream data", "Clear") { toast("Cache lives in the Core database — no cache-clear command in the #32 ABI yet") }
     SettingInfoRow("Required tools (yt-dlp / ffmpeg)", "Detected at Core open")
     SettingButtonRow("Download required tools", null, "Download") { toast("Tool download is a Core-side flow (B6) — pending wiring") }
     SettingInfoRow("Offline library", "Downloads folder controlled by Core")
     SettingInfoRow("Music folder", "Library tracks")
-    SettingButtonRow("Download folder", "Where downloads are written", "Change") { toast("Folder picker lands with the download flow wiring") }
+    SettingChoiceRow("Download format", listOf("M4A", "MP3", "FLAC", "OPUS", "OGG"), cs.downloadFormat.uppercase()) { label ->
+        model.saveCoreSettings(cs.copy(downloadFormat = label.lowercase()))
+    }
+    SettingInfoRow("Download folder", cs.downloadDir ?: "${System.getProperty("user.home")}${File.separator}Music${File.separator}infi-G")
+    SettingButtonRow("Download folder", "Where downloads are written", "Change") {
+        val picked = chooseDirectory(model.baseDir)
+        if (picked != null) {
+            model.saveCoreSettings(model.coreSettings.copy(downloadDir = picked))
+            toast("Download folder: $picked")
+        }
+    }
     SettingButtonRow("Backup all playlists", "JSON file", "Export") { toast("Playlist JSON export runs through Core library") }
     SettingButtonRow("Restore playlists", "From exported JSON file", "Import") { toast("Playlist JSON import runs through Core library") }
 }
 
+private fun chooseDirectory(start: File): String? {
+    val dialog = FileDialog(null as java.awt.Frame?, "Choose downloads folder", FileDialog.LOAD)
+    dialog.directory = start.absolutePath
+    dialog.isVisible = true
+    val dir = dialog.directory
+    val file = dialog.file
+    return when {
+        dir == null -> null
+        file == null -> dir
+        else -> File(dir, file).absolutePath
+    }
+}
+
+private fun qualityLabel(q: String): String = when (q) {
+    "low" -> "Low"
+    "medium" -> "Medium"
+    "ultra" -> "Ultra"
+    else -> "High"
+}
+
+private fun qualityWire(label: String): String = when (label) {
+    "Low" -> "low"
+    "Medium" -> "medium"
+    "Ultra" -> "ultra"
+    else -> "high"
+}
+
 @Composable
-private fun AdvancedSection(s: UiSettings, toast: (String) -> Unit) {
+private fun AdvancedSection(s: UiSettings, model: AppModel, toast: (String) -> Unit) {
+    val cs = model.coreSettings
     SettingSectionTitle("Advanced")
     SettingSwitchRow("Performance mode", "Freeze mesh drift and visualizers to save battery", s.performanceMode) { s.performanceMode = it }
-    SettingSwitchRow("Online lyrics lookup", "Fetch lyrics from providers when not cached", s.onlineLyrics) { s.onlineLyrics = it }
+    SettingSwitchRow("Online lyrics lookup", "Fetch lyrics from providers when not cached", cs.onlineLyrics) { on ->
+        model.saveCoreSettings(cs.copy(onlineLyrics = on))
+    }
+    SettingSwitchRow("Online metadata lookup", "Fetch metadata from providers when not cached", cs.onlineMetadata) { on ->
+        model.saveCoreSettings(cs.copy(onlineMetadata = on))
+    }
+    SettingSwitchRow("Send crash reports", "Core crash report toggle", cs.crashReports) { on ->
+        model.saveCoreSettings(cs.copy(crashReports = on))
+    }
     SettingSwitchRow("Minimize to tray on close", "Keep running in background when window is closed", s.minimizeToTray) { s.minimizeToTray = it }
     SettingSwitchRow("Allow multiple instances", null, s.multipleInstances) { s.multipleInstances = it }
-    SettingChoiceRow("Song quality", listOf("Medium", "High", "Experimental"), s.songQuality) { s.songQuality = it }
+    SettingChoiceRow("Song quality", listOf("Low", "Medium", "High", "Ultra"), qualityLabel(cs.audioQuality)) { label ->
+        model.saveCoreSettings(cs.copy(audioQuality = qualityWire(label)))
+        if (label == "Low") toast("Low = Performance tier: audio presets are ignored by Core")
+    }
     SettingSwitchRow("Experimental features", "Unfinished flows, may break — use at own risk", s.experimental) { s.experimental = it }
     SettingButtonRow("YouTube account", "Sign in to import your YouTube library", "Sign in") { toast("Browser login runs through Core Google OAuth (B5.3) after secret rotation") }
     SettingButtonRow("Create desktop shortcut", null, "Create") { toast("Shortcut creation lands with packaging (M7)") }
 }
 
 @Composable
-private fun AboutSection(appVersion: String, toast: (String) -> Unit) {
+private fun AboutSection(model: AppModel, toast: (String) -> Unit) {
     SettingSectionTitle("About")
-    SettingInfoRow("infi-G", appVersion)
+    SettingInfoRow("infi-G", if (model.coreReady) "core ${model.coreVersion}" else "core not connected")
     SettingButtonRow("Check for updates", null, "Check") { toast("Update checks land with release packaging") }
     SettingSectionTitle("Keyboard shortcuts")
     SettingInfoRow("Ctrl+K / Ctrl+F", "Focus search")
@@ -340,8 +492,26 @@ private fun AboutSection(appVersion: String, toast: (String) -> Unit) {
     SettingInfoRow("Ctrl+L", "Toggle lyrics")
     SettingInfoRow("Esc", "Close panel / sheet")
     SettingSectionTitle("Diagnostics")
-    SettingButtonRow("Copy diagnostics", "Core version, counts and log tail (no secrets)", "Copy") { toast("Diagnostics copied — wire with the log export flow") }
-    SettingButtonRow("Logs", "Open logs folder", "Open") { toast("Logs live next to the Core data dir (see ~/.infi-g-spike)") }
+    SettingInfoRow("Core health", model.health ?: "not checked this session")
+    SettingButtonRow("Run health check", "Probe every stream source + yt-dlp", "Run") { model.runHealthCheck() }
+    SettingButtonRow("Copy diagnostics", "Core version, counts and log tail (no secrets)", "Copy") {
+        val text = buildString {
+            appendLine("infi-G core ${model.coreVersion}")
+            appendLine("state=${model.playbackState} queue=${model.queue.size} liked=${model.liked.size} downloads=${model.downloads.size}")
+            appendLine("health=${model.health ?: "n/a"}")
+            appendLine("data=${model.baseDir.absolutePath}")
+        }
+        runCatching {
+            Toolkit.getDefaultToolkit().systemClipboard.setContents(StringSelection(text), null)
+            toast("Diagnostics copied")
+        }.onFailure { toast("Clipboard unavailable") }
+    }
+    SettingButtonRow("Logs", "Open logs folder", "Open") {
+        runCatching {
+            val dir = File(model.baseDir, "logs").apply { mkdirs() }
+            java.awt.Desktop.getDesktop().open(dir)
+        }.onFailure { toast("Could not open logs folder") }
+    }
     SettingButtonRow("Audio & Art", "Device + pipeline info", "Details") { toast("Audio device info comes from the Core engine at wiring time") }
 }
 

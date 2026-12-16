@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
@@ -181,7 +182,7 @@ private fun Modifier.scrubPointer(onScrub: (Float) -> Unit, onPreview: (Float?) 
 
 /** Spinning vinyl disc for Now Playing (Riff `vinylSpin`): pauses with playback. */
 @Composable
-fun VinylDisc(playing: Boolean, size: androidx.compose.ui.unit.Dp, base: Color, label: String) {
+fun VinylDisc(playing: Boolean, size: androidx.compose.ui.unit.Dp, base: Color, label: String, art: String? = null) {
     var rot by remember { mutableFloatStateOf(0f) }
     LaunchedEffect(playing) {
         if (playing) {
@@ -215,7 +216,17 @@ fun VinylDisc(playing: Boolean, size: androidx.compose.ui.unit.Dp, base: Color, 
             Modifier.size(size * 0.36f).clip(CircleShape).background(base.copy(alpha = 0.85f)),
             contentAlignment = Alignment.Center,
         ) {
-            Text(label.take(1), color = Color.White, fontWeight = FontWeight.Bold, fontSize = (size.value * 0.14f).sp)
+            val bitmap = rememberArtwork(art)
+            if (bitmap != null) {
+                androidx.compose.foundation.Image(
+                    bitmap = bitmap,
+                    contentDescription = label,
+                    contentScale = androidx.compose.ui.layout.ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize().clip(CircleShape),
+                )
+            } else {
+                Text(label.take(1), color = Color.White, fontWeight = FontWeight.Bold, fontSize = (size.value * 0.14f).sp)
+            }
             Box(Modifier.size(10.dp).clip(CircleShape).background(Color.White.copy(alpha = 0.9f)))
         }
     }

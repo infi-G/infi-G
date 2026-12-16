@@ -1,12 +1,6 @@
-// infi-G desktop shell — Tier A+B Riff UI copy on our Compose stack.
-//
-// Look, motion, drags and behaviour mirror Riff (Electron/HTML/CSS)
-// 1:1 — exact tokens/traces in Tokens.kt, animated mesh background,
-// frameless drag titlebar, resizable sidebar, pointer-capture
-// scrubber, queue reorder drawer, vinyl takeover, droplet toasts,
-// jelly hover springs — while state stays mock until the wiring
-// step flips these same screens onto Core over the C-ABI.
-// Backend = our Rust Core always; Riff backend code is never used.
+// infi-G desktop shell — Riff UI/UX copy on our Compose stack, wired to
+// the Rust Core over the #32 JSON C-ABI. Every screen reads AppModel
+// (real Core state); there is no mock data path.
 
 import androidx.compose.animation.*
 import androidx.compose.animation.core.*
@@ -19,6 +13,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
@@ -27,107 +22,47 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.changedToDown
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Window
 import androidx.compose.ui.window.application
 import androidx.compose.ui.window.rememberWindowState
-import com.sun.jna.Library
-import com.sun.jna.Native
-import com.sun.jna.Pointer
 import kotlinx.coroutines.delay
+import androidx.compose.runtime.snapshotFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlin.math.roundToInt
 
-// ------------------------------------------------------------- backend
-
-/** JNA binding: DECISION #32 JSON C-ABI on the Rust cdylib. */
-interface NativeCore : Library {
-    fun infi_g_open(configJson: String): Pointer?
-    fun infi_g_call(handle: Pointer, requestJson: String): Pointer?
-    fun infi_g_free_string(ptr: Pointer)
-    fun infi_g_close(handle: Pointer)
-}
-
-object Backend {
-    /** Real core version via ABI (opens ~/.infi-g-spike), honest mock fallback. */
-    val version: String by lazy {
-        try {
-            val lib = Native.load("infi_g_core", NativeCore::class.java)
-            val base = java.io.File(System.getProperty("user.home"), ".infi-g-spike")
-            val dataDir = java.io.File(base, "data").apply { mkdirs() }
-            val logDir = java.io.File(base, "logs").apply { mkdirs() }
-            fun esc(f: java.io.File) = f.absolutePath.replace("\\", "\\\\").replace("\"", "\\\"")
-            val config = """{"data_dir":"${esc(dataDir)}","log_dir":"${esc(logDir)}"}"""
-            val handle = lib.infi_g_open(config) ?: return@lazy "core (mock — open returned null)"
-            try {
-                val ptr = lib.infi_g_call(handle, """{"cmd":"core_version"}""")
-                    ?: return@lazy "core (mock — call returned null)"
-                val text = ptr.getString(0)
-                lib.infi_g_free_string(ptr)
-                val v = Regex(""""result"\s*:\s*"([^"]+)"""").find(text)?.groupValues?.get(1)
-                if (v != null) "infi-G core $v (via ABI)" else "core (mock — bad reply)"
-            } finally {
-                lib.infi_g_close(handle)
-            }
-        } catch (t: Throwable) {
-            "core (mock — infi_g_core not loaded)"
-        }
-    }
-}
-
-// ------------------------------------------------------------------- data
-
-data class Track(
-    val id: String,
-    val title: String,
-    val artist: String,
-    val album: String,
-    val duration: String,
-    val explicit: Boolean = false,
-    val c1: Color = Color(0xFF1DB954),
-    val c2: Color = Color(0xFF005321),
-)
-
-val fakeTracks = listOf(
-    Track("yt:1", "Never Gonna Give You Up", "Rick Astley", "Whenever You Need Somebody", "3:33", c1 = Color(0xFF8D5EF2), c2 = Color(0xFF1DB954)),
-    Track("yt:2", "Bohemian Rhapsody", "Queen", "A Night at the Opera", "5:55", c1 = Color(0xFFF2B8B5), c2 = Color(0xFF633B48)),
-    Track("yt:3", "Billie Jean", "Michael Jackson", "Thriller", "4:54", c1 = Color(0xFFF08C28), c2 = Color(0xFF8D5EF2)),
-    Track("yt:4", "Hello", "Adele", "25", "4:55", explicit = true, c1 = Color(0xFF539DF5), c2 = Color(0xFF4A4458)),
-    Track("yt:5", "Explorer", "Justice", "Hyperdrama", "4:09", c1 = Color(0xFF1DB954), c2 = Color(0xFF005321)),
-    Track("yt:6", "Despacito", "Luis Fonsi", "VIDA", "4:42", c1 = Color(0xFFE8DEF8), c2 = Color(0xFFF08C28)),
-    Track("yt:7", "Gangnam Style", "PSY", "PSY 6", "3:39", c1 = Color(0xFF6FFBBE), c2 = Color(0xFF539DF5)),
-    Track("yt:8", "See You Again", "Wiz Khalifa", "Furious 7", "3:57", c1 = Color(0xFFF3727F), c2 = Color(0xFF633B48)),
-)
-
-val lyricLines = listOf(
-    "We're no strangers to love",
-    "You know the rules and so do I",
-    "A full commitment's what I'm thinking of",
-    "You wouldn't get this from any other guy",
-    "I just wanna tell you how I'm feeling",
-    "Gotta make you understand",
-)
+// ------------------------------------------------------------------ enums
 
 enum class Screen(val label: String) {
     Home("Home"), Search("Search"), Library("Library"), Downloads("Downloads"), Settings("Settings"),
 }
 
-enum class Preset(val label: String, val detail: String) {
-    Default("Default", "No effects"),
-    SpeedUpOrigPitch("Speed up (orig pitch)", "1.35× stretch, pitch kept"),
-    SpeedUp("Speed up", "1.30× pitch-coupled"),
-    SlowedReverb("Slowed + reverb", "0.82× · reverb 65 · echo 15"),
-    Nightcore("Nightcore", "1.25× · reverb 20"),
-    Distortion("Distortion", "amount 75 · volume 1.25"),
+enum class Preset(val label: String, val detail: String, val wire: String) {
+    Default("Default", "No effects", "default"),
+    SpeedUpOrigPitch("Speed up (orig pitch)", "1.35× stretch, pitch kept", "speed_up_orig_pitch"),
+    SpeedUp("Speed up", "1.30× pitch-coupled", "speed_up"),
+    SlowedReverb("Slowed + reverb", "0.82× · reverb 65 · echo 15", "slowed_reverb"),
+    Nightcore("Nightcore", "1.25× · reverb 20", "nightcore"),
+    Distortion("Distortion", "amount 75 · volume 1.25", "distortion");
+
+    companion object {
+        fun fromWire(name: String): Preset = entries.firstOrNull { it.wire == name } ?: Default
+    }
 }
 
 fun accentFor(name: String): Color = when (name) {
@@ -142,13 +77,12 @@ fun accentFor(name: String): Color = when (name) {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun App(awtWindow: java.awt.Frame, onClose: () -> Unit) {
+fun App(model: AppModel, awtWindow: java.awt.Frame, onClose: () -> Unit) {
+    LaunchedEffect(Unit) { model.start() }
+    DisposableEffect(Unit) { onDispose { model.shutdown() } }
+
     var screen by remember { mutableStateOf(Screen.Home) }
-    var playing by remember { mutableStateOf(false) }
-    var current by remember { mutableStateOf(fakeTracks.first()) }
-    var accentName by remember { mutableStateOf("Green") }
     var showPresets by remember { mutableStateOf(false) }
-    var preset by remember { mutableStateOf(Preset.Default) }
     var showLyrics by remember { mutableStateOf(false) }
     var expanded by remember { mutableStateOf(false) }
     var showQueue by remember { mutableStateOf(false) }
@@ -156,17 +90,51 @@ fun App(awtWindow: java.awt.Frame, onClose: () -> Unit) {
     var sidebarWidth by remember { mutableStateOf(Tokens.SidebarDefault) }
     val settings = remember { UiSettings() }
     val mesh = remember { MeshState() }
-    val queue = remember { mutableStateListOf<Track>().apply { addAll(fakeTracks) } }
-    var toast by remember { mutableStateOf<ToastData?>(null) }
+    var restored by remember { mutableStateOf(false) }
 
-    fun showToast(msg: String) { toast = ToastData(System.nanoTime(), msg) }
-    LaunchedEffect(toast?.id) {
-        if (toast != null) { delay(2400); toast = null }
+    // Restore UI-local settings (labels/values only; Core owns all data).
+    LaunchedEffect(Unit) {
+        val saved = model.readUiSettings()
+        settings.restore(saved)
+        saved["mesh_brightness"]?.toFloatOrNull()?.let { mesh.brightness = it }
+        saved["mesh_softness"]?.toFloatOrNull()?.let { mesh.softness = it }
+        saved["banners_enabled"]?.toBooleanStrictOrNull()?.let { mesh.enabled = it }
+        saved["volume"]?.toFloatOrNull()?.let { model.volume = it.coerceIn(0f, 1f) }
+        saved["search_history"]?.let { raw ->
+            runCatching { model.searchHistory = parseJson(raw).strList() }
+        }
+        restored = true
     }
 
-    val accent = accentFor(accentName)
+    // Persist UI-local settings + volume (debounced) whenever they change.
+    LaunchedEffect(restored) {
+        if (!restored) return@LaunchedEffect
+        snapshotFlow {
+            val map = settings.snapshotMap().toMutableMap()
+            map["mesh_brightness"] = mesh.brightness.toString()
+            map["mesh_softness"] = mesh.softness.toString()
+            map["banners_enabled"] = mesh.enabled.toString()
+            map["volume"] = model.volume.toString()
+            if (model.searchHistory.isNotEmpty()) map["search_history"] = toJson(model.searchHistory)
+            map.mapValues { it.value.toString() }
+        }.collectLatest { map ->
+            delay(350)
+            model.writeUiSettings(map)
+        }
+    }
+
+    LaunchedEffect(model.toast?.id) {
+        if (model.toast != null) {
+            delay(2400)
+            model.toast = null
+        }
+    }
+
+    val accent = accentFor(settings.accentName)
     val animatedAccent by animateColorAsState(accent, Motion.emphasized(), label = "accent")
-    val meshColors = listOf(current.c1, current.c2, animatedAccent, Tokens.PrimaryContainer)
+    val cur = model.current
+    val pal = model.palette ?: cur?.let { fallbackPalette(it.id) } ?: (Tokens.Primary to Tokens.PrimaryContainer)
+    val meshColors = listOf(pal.first, pal.second, animatedAccent, Tokens.PrimaryContainer)
 
     MaterialTheme(
         colorScheme = darkColorScheme(
@@ -184,15 +152,15 @@ fun App(awtWindow: java.awt.Frame, onClose: () -> Unit) {
             radiusScale = settings.radiusScale,
         ) {
             Box(Modifier.fillMaxSize()) {
-                MeshBackground(mesh, meshColors, settings.performanceMode, Modifier.fillMaxSize())
+                MeshBackground(mesh, meshColors, settings.performanceMode || !mesh.enabled, Modifier.fillMaxSize())
                 Column(Modifier.fillMaxSize()) {
                     if (!settings.hideTitlebar) {
                         TitleBar(
+                            model = model,
                             awtWindow = awtWindow,
                             onClose = onClose,
                             onSearch = { screen = Screen.Search },
                             onPreset = { showPresets = true },
-                            preset = preset,
                         )
                     } else {
                         DragStrip(awtWindow)
@@ -220,22 +188,16 @@ fun App(awtWindow: java.awt.Frame, onClose: () -> Unit) {
                                 label = "screen",
                             ) { target ->
                                 when (target) {
-                                    Screen.Home -> HomeScreen(
-                                        onPlay = { track -> current = track; playing = true },
-                                    )
-                                    Screen.Search -> SearchScreen(
-                                        onPlay = { track -> current = track; playing = true },
-                                    )
-                                    Screen.Library -> LibraryScreen(
-                                        onOpenDownloads = { screen = Screen.Downloads },
-                                    )
-                                    Screen.Downloads -> DownloadsScreen()
+                                    Screen.Home -> HomeScreen(model)
+                                    Screen.Search -> SearchScreen(model) { expanded = false }
+                                    Screen.Library -> LibraryScreen(model, onOpenDownloads = { screen = Screen.Downloads })
+                                    Screen.Downloads -> DownloadsScreen(model)
                                     Screen.Settings -> SettingsScreen(
+                                        model = model,
                                         settings = settings,
                                         mesh = mesh,
-                                        onAccent = { accentName = it },
-                                        appVersion = Backend.version,
-                                        toast = ::showToast,
+                                        onAccent = { settings.accentName = it },
+                                        toast = { model.showToast(it) },
                                         onConfigureMesh = { showMeshConfig = true },
                                         onBack = { screen = Screen.Home },
                                     )
@@ -244,10 +206,8 @@ fun App(awtWindow: java.awt.Frame, onClose: () -> Unit) {
                         }
                     }
                     MiniPlayer(
-                        track = current,
-                        playing = playing,
+                        model = model,
                         showVisualizer = settings.showVisualizer && !settings.performanceMode,
-                        onToggle = { playing = !playing },
                         onExpand = { expanded = true },
                         onPresets = { showPresets = true },
                         onQueue = { showQueue = true },
@@ -262,18 +222,13 @@ fun App(awtWindow: java.awt.Frame, onClose: () -> Unit) {
                     modifier = Modifier.fillMaxSize(),
                 ) {
                     NowPlaying(
-                        track = current,
-                        playing = playing,
+                        model = model,
                         accent = animatedAccent,
-                        preset = preset,
                         showLyrics = showLyrics,
                         wavy = settings.wavyProgress,
                         showKnob = settings.progressKnob,
                         spin = !settings.performanceMode,
                         onToggleLyrics = { showLyrics = !showLyrics },
-                        onToggle = { playing = !playing },
-                        onNext = { current = fakeTracks[(fakeTracks.indexOf(current) + 1).mod(fakeTracks.size)]; playing = true },
-                        onPrevious = { current = fakeTracks[(fakeTracks.indexOf(current) - 1).mod(fakeTracks.size)]; playing = true },
                         onPresets = { showPresets = true },
                         onQueue = { showQueue = true },
                         onClose = { expanded = false },
@@ -281,21 +236,18 @@ fun App(awtWindow: java.awt.Frame, onClose: () -> Unit) {
                 }
 
                 QueueDrawer(
+                    model = model,
                     visible = showQueue,
-                    queue = queue,
-                    currentId = current.id,
                     onDismiss = { showQueue = false },
-                    onPlay = { t -> current = t; playing = true },
                 )
 
                 PresetSheet(
                     visible = showPresets,
-                    selected = preset,
+                    selected = model.preset,
                     smooth = settings.smoothPresetTransitions,
                     onSelect = { p ->
-                        preset = p
+                        model.selectPreset(p)
                         showPresets = false
-                        showToast("Preset: ${p.label} applied")
                     },
                     onDismiss = { showPresets = false },
                 )
@@ -307,7 +259,7 @@ fun App(awtWindow: java.awt.Frame, onClose: () -> Unit) {
                     onDismiss = { showMeshConfig = false },
                 )
 
-                ToastHost(toast)
+                ToastHost(model.toast)
             }
         }
     }
@@ -351,11 +303,11 @@ fun FpsCounter() {
 
 @Composable
 fun TitleBar(
+    model: AppModel,
     awtWindow: java.awt.Frame,
     onClose: () -> Unit,
     onSearch: () -> Unit,
     onPreset: () -> Unit,
-    preset: Preset,
 ) {
     Column {
         Row(
@@ -380,12 +332,13 @@ fun TitleBar(
                 Text("Search songs, artists, albums…", color = Tokens.TextMuted, fontSize = 13.sp)
             }
             Spacer(Modifier.width(12.dp))
-            Text(Backend.version, color = Tokens.TextMuted, fontSize = 11.sp, maxLines = 1)
+            val version = if (model.coreReady) "infi-G core ${model.coreVersion}" else (model.coreError?.let { "core error" } ?: "core…")
+            Text(version, color = Tokens.TextMuted, fontSize = 11.sp, maxLines = 1)
             Spacer(Modifier.width(8.dp))
             FpsCounter()
             Spacer(Modifier.width(8.dp))
             TextButton(onClick = onPreset) {
-                Text("Preset: ${preset.label}", color = Tokens.TextSecondary, fontSize = 13.sp)
+                Text("Preset: ${model.preset.label}", color = Tokens.TextSecondary, fontSize = 13.sp)
             }
             Spacer(Modifier.width(4.dp))
             WindowControls(awtWindow, onClose)
@@ -429,7 +382,7 @@ fun Modifier.onHoverChangedCompat(onChanged: (Boolean) -> Unit): Modifier =
         var hovering = false
         awaitPointerEventScope {
             while (true) {
-                val ev = awaitPointerEvent(androidx.compose.ui.input.pointer.PointerEventPass.Initial)
+                val ev = awaitPointerEvent(PointerEventPass.Initial)
                 val change = ev.changes.firstOrNull() ?: continue
                 val inside = change.position.x in 0f..size.width.toFloat() &&
                     change.position.y in 0f..size.height.toFloat()
@@ -446,7 +399,7 @@ fun Modifier.onHoverChangedCompat(onChanged: (Boolean) -> Unit): Modifier =
 // ------------------------------------------------------------------- rail
 
 @Composable
-fun SidebarEdgeResize(onResize: (androidx.compose.ui.unit.Dp) -> Unit) {
+fun SidebarEdgeResize(onResize: (Dp) -> Unit) {
     val density = LocalDensity.current
     Box(
         Modifier
@@ -463,7 +416,7 @@ fun SidebarEdgeResize(onResize: (androidx.compose.ui.unit.Dp) -> Unit) {
 }
 
 @Composable
-fun NavRail(screen: Screen, width: androidx.compose.ui.unit.Dp, collapsed: Boolean, onSelect: (Screen) -> Unit) {
+fun NavRail(screen: Screen, width: Dp, collapsed: Boolean, onSelect: (Screen) -> Unit) {
     val effectiveWidth = if (collapsed) Tokens.RailCollapsed else width
     Column(
         Modifier.width(effectiveWidth).fillMaxHeight().background(Tokens.Lowest.copy(alpha = 0.92f))
@@ -511,12 +464,85 @@ fun NavRail(screen: Screen, width: androidx.compose.ui.unit.Dp, collapsed: Boole
     Box(Modifier.width(1.dp).fillMaxHeight().background(Tokens.OutlineVariant.copy(alpha = 0.6f)))
 }
 
+// ------------------------------------------------------------------ shared
+
+@Composable
+fun ArtworkBox(track: Track, size: Dp, accent: Color = Tokens.AccentDefault) {
+    val bitmap = rememberArtwork(track.art)
+    val (c1, c2) = fallbackPalette(track.id)
+    Box(
+        Modifier.size(size).clip(RoundedCornerShape(R(Tokens.CardRadius)))
+            .background(Brush.linearGradient(listOf(c1.copy(alpha = 0.9f), c2))),
+        contentAlignment = Alignment.BottomStart,
+    ) {
+        if (bitmap != null) {
+            Image(
+                bitmap = bitmap,
+                contentDescription = track.title,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize(),
+            )
+        } else {
+            Text(
+                track.title.take(1),
+                color = Color.White.copy(alpha = 0.92f),
+                fontSize = (size.value * 0.45f).sp,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier.padding(10.dp),
+            )
+        }
+    }
+}
+
+@Composable
+fun ArtworkThumb(url: String?, fallbackKey: String, size: Dp, round: Boolean = false, label: String = "♪") {
+    val bitmap = rememberArtwork(url)
+    val (c1, c2) = fallbackPalette(fallbackKey)
+    val shape = if (round) CircleShape else RoundedCornerShape(R(Tokens.CardRadius))
+    Box(
+        Modifier.size(size).clip(shape).background(Brush.linearGradient(listOf(c1, c2))),
+        contentAlignment = Alignment.Center,
+    ) {
+        if (bitmap != null) {
+            Image(
+                bitmap = bitmap,
+                contentDescription = label,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize().clip(shape),
+            )
+        } else {
+            Text(label.take(1), color = Color.White, fontWeight = FontWeight.Bold, fontSize = (size.value * 0.36f).sp)
+        }
+    }
+}
+
 // ------------------------------------------------------------------- home
 
 @Composable
-fun HomeScreen(onPlay: (Track) -> Unit) {
-    var loading by remember { mutableStateOf(true) }
-    LaunchedEffect(Unit) { delay(700); loading = false }
+fun HomeScreen(model: AppModel) {
+    if (!model.coreReady && model.coreError == null) {
+        // Core still opening (first launch migrations etc.).
+        LazyColumn(
+            Modifier.fillMaxSize().padding(horizontal = Tokens.PagePad),
+            contentPadding = PaddingValues(vertical = 20.dp),
+            verticalArrangement = Arrangement.spacedBy(28.dp),
+        ) {
+            item { Text("Home", fontSize = 28.sp, fontWeight = FontWeight.Bold, color = Tokens.TextPrimary) }
+            items(3) { ShelfRow(title = null, items = null) }
+        }
+        return
+    }
+    val err = model.coreError
+    if (err != null) {
+        Column(Modifier.fillMaxSize().padding(Tokens.PagePad), verticalArrangement = Arrangement.Center) {
+            Text("Core failed to open", fontSize = 22.sp, fontWeight = FontWeight.Bold, color = Tokens.Negative)
+            Spacer(Modifier.height(8.dp))
+            Text(err, color = Tokens.TextSecondary, fontSize = 14.sp)
+            Spacer(Modifier.height(8.dp))
+            Text("Check that infi_g_core.dll is on jna.library.path and see ~/.infi-g/logs.", color = Tokens.TextMuted, fontSize = 13.sp)
+        }
+        return
+    }
     LazyColumn(
         Modifier.fillMaxSize().padding(horizontal = Tokens.PagePad),
         contentPadding = PaddingValues(vertical = 20.dp),
@@ -524,25 +550,79 @@ fun HomeScreen(onPlay: (Track) -> Unit) {
     ) {
         item {
             Column {
-                Text("Good evening", fontSize = 28.sp, fontWeight = FontWeight.Bold, color = Tokens.TextPrimary)
-                Text("Made for you — fresh from YouTube Music browse", color = Tokens.TextSecondary, fontSize = 14.sp)
+                Text("Home", fontSize = 28.sp, fontWeight = FontWeight.Bold, color = Tokens.TextPrimary)
+                Text(
+                    when {
+                        model.homeOffline -> "Offline — showing cached home feed"
+                        model.homeStale -> "Refreshing browse feed…"
+                        else -> "Fresh from YouTube Music browse"
+                    },
+                    color = Tokens.TextSecondary, fontSize = 14.sp,
+                )
             }
         }
-        item { ShelfRow(title = "Listen again", tracks = fakeTracks.take(4), loading = loading, onPlay = onPlay) }
-        item { ShelfRow(title = "Jump back in", tracks = fakeTracks.drop(2).take(4), loading = loading, onPlay = onPlay) }
-        item { ShelfRow(title = "New releases", tracks = fakeTracks.reversed().take(5), loading = loading, onPlay = onPlay) }
-        item { ShelfRow(title = "Made for you", tracks = fakeTracks.take(6), loading = loading, onPlay = onPlay) }
+        when {
+            model.homeShelves.isNotEmpty() -> {
+                items(model.homeShelves) { shelf ->
+                    val playable = shelf.items.filter { it.kind == "track" && it.durationMs != null }.map { item ->
+                        Track(
+                            id = item.id,
+                            title = item.title,
+                            artist = item.subtitle ?: "Unknown artist",
+                            durationMs = item.durationMs ?: 0L,
+                            art = artUrlFor(item.id, item.thumb),
+                        )
+                    }
+                    ShelfRow(
+                        title = shelf.title,
+                        items = shelf.items,
+                        onTrackClick = { item ->
+                            val t = playable.firstOrNull { it.id == item.id }
+                            if (t != null) model.playTrack(t, playable)
+                        },
+                        onCardClick = { item ->
+                            model.showToast("${item.kind.replaceFirstChar { it.uppercase() }} page: ${item.title} — browse-page command not in the #32 ABI yet")
+                        },
+                    )
+                }
+            }
+            model.homeLoading -> items(4) { ShelfRow(title = null, items = null) }
+            else -> item {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        model.homeError?.let { "Couldn't load Home: $it" } ?: "Home feed is empty",
+                        color = Tokens.TextSecondary, fontSize = 15.sp,
+                    )
+                    Button(onClick = { model.loadHome() }) { Text("Retry") }
+                }
+            }
+        }
     }
 }
 
 @Composable
-fun ShelfRow(title: String, tracks: List<Track>, loading: Boolean, onPlay: (Track) -> Unit) {
+fun ShelfRow(
+    title: String?,
+    items: List<ShelfItemUi>?,
+    onTrackClick: (ShelfItemUi) -> Unit = {},
+    onCardClick: (ShelfItemUi) -> Unit = {},
+) {
     Column {
-        Text(title, fontSize = 20.sp, fontWeight = FontWeight.Bold, color = Tokens.TextPrimary)
+        if (title == null) {
+            Box(Modifier.width(180.dp).height(22.dp).clip(RoundedCornerShape(R(8.dp))).background(shimmerBrush()))
+        } else {
+            Text(title, fontSize = 20.sp, fontWeight = FontWeight.Bold, color = Tokens.TextPrimary)
+        }
         Spacer(Modifier.height(12.dp))
         LazyRow(horizontalArrangement = Arrangement.spacedBy(Tokens.Gap)) {
-            items(if (loading) List(4) { null } else tracks) { track ->
-                if (loading || track == null) ShimmerCard() else TrackCard(track) { onPlay(track) }
+            if (items == null) {
+                items(4) { ShimmerCard() }
+            } else {
+                items(items, key = { it.id + it.kind }) { item ->
+                    ShelfCard(item) {
+                        if (item.kind == "track" && item.durationMs != null) onTrackClick(item) else onCardClick(item)
+                    }
+                }
             }
         }
     }
@@ -558,28 +638,13 @@ fun ShimmerCard() {
         )
         Spacer(Modifier.height(8.dp))
         Box(Modifier.fillMaxWidth(0.7f).height(12.dp).clip(RoundedCornerShape(R(6.dp))).background(brush))
+        Spacer(Modifier.height(6.dp))
+        Box(Modifier.fillMaxWidth(0.45f).height(10.dp).clip(RoundedCornerShape(R(6.dp))).background(brush))
     }
 }
 
 @Composable
-fun ArtworkBox(track: Track, size: androidx.compose.ui.unit.Dp, accent: Color = Tokens.AccentDefault) {
-    Box(
-        Modifier.size(size).clip(RoundedCornerShape(R(Tokens.CardRadius)))
-            .background(Brush.linearGradient(listOf(track.c1.copy(alpha = 0.9f), track.c2))),
-        contentAlignment = Alignment.BottomStart,
-    ) {
-        Text(
-            track.title.take(1),
-            color = Color.White.copy(alpha = 0.92f),
-            fontSize = (size.value * 0.45f).sp,
-            fontWeight = FontWeight.Bold,
-            modifier = Modifier.padding(10.dp),
-        )
-    }
-}
-
-@Composable
-fun TrackCard(track: Track, onClick: () -> Unit) {
+fun ShelfCard(item: ShelfItemUi, onClick: () -> Unit) {
     var hovered by remember { mutableStateOf(false) }
     val scale by animateFloatAsState(
         if (hovered) 1.03f else 1f,
@@ -592,21 +657,24 @@ fun TrackCard(track: Track, onClick: () -> Unit) {
     Column(
         Modifier.width(Tokens.ShelfArt).onHoverChangedCompat { hovered = it }.clickable { onClick() },
     ) {
-        Box(
-            Modifier.graphicsLayer { scaleX = scale; scaleY = scale },
-        ) {
-            ArtworkBox(track, Tokens.ShelfArt)
-            Box(
-                Modifier.align(Alignment.BottomEnd).padding(10.dp).size(44.dp)
-                    .alpha(playAlpha).clip(CircleShape).background(Tokens.Primary),
-                contentAlignment = Alignment.Center,
-            ) {
-                Text("▶", color = Color.Black, fontSize = 16.sp)
+        Box(Modifier.graphicsLayer { scaleX = scale; scaleY = scale }) {
+            ArtworkThumb(item.thumb, item.id, Tokens.ShelfArt, round = item.round, label = item.title.take(1))
+            if (item.kind == "track" && item.durationMs != null) {
+                Box(
+                    Modifier.align(Alignment.BottomEnd).padding(10.dp).size(44.dp)
+                        .alpha(playAlpha).clip(CircleShape).background(Tokens.Primary),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text("▶", color = Color.Black, fontSize = 16.sp)
+                }
             }
         }
         Spacer(Modifier.height(8.dp))
-        Text(track.title, color = Tokens.TextPrimary, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        Text(track.artist, color = Tokens.TextSecondary, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text(item.title, color = Tokens.TextPrimary, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text(
+            item.subtitle ?: "",
+            color = Tokens.TextSecondary, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+        )
     }
 }
 
@@ -614,33 +682,34 @@ fun TrackCard(track: Track, onClick: () -> Unit) {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun SearchScreen(onPlay: (Track) -> Unit) {
+fun SearchScreen(model: AppModel, onPlayFromSearch: () -> Unit) {
     var query by remember { mutableStateOf("") }
-    var debounced by remember { mutableStateOf("") }
     var chip by remember { mutableStateOf("All") }
-    val history = remember { mutableStateListOf("Rick Astley", "Bohemian Rhapsody", "Arijit Singh tamil hits") }
+    val focusRequester = remember { FocusRequester() }
+    LaunchedEffect(Unit) { runCatching { focusRequester.requestFocus() } }
     LaunchedEffect(query) {
         delay(300)
-        debounced = query.trim()
-        if (debounced.isNotEmpty() && !history.contains(debounced)) {
-            history.add(0, debounced)
-            if (history.size > 12) history.removeAt(history.lastIndex)
-        }
+        val q = query.trim()
+        model.search(q)
+        if (q.isNotEmpty()) model.addSearchHistory(q)
     }
     Column(Modifier.fillMaxSize().padding(horizontal = Tokens.PagePad, vertical = 20.dp)) {
         OutlinedTextField(
             value = query,
             onValueChange = { query = it },
-            modifier = Modifier.fillMaxWidth(0.72f).height(52.dp),
+            modifier = Modifier.fillMaxWidth(0.72f).height(52.dp).focusRequester(focusRequester),
             placeholder = { Text("Search songs, artists, albums, playlists…") },
             shape = RoundedCornerShape(26.dp),
             singleLine = true,
         )
         Spacer(Modifier.height(14.dp))
-        if (debounced.isEmpty()) {
+        if (query.isBlank()) {
             Text("Recent searches", fontSize = 18.sp, fontWeight = FontWeight.Bold, color = Tokens.TextPrimary)
             Spacer(Modifier.height(8.dp))
-            history.forEach { entry ->
+            if (model.searchHistory.isEmpty()) {
+                Text("No recent searches yet.", color = Tokens.TextMuted, fontSize = 14.sp)
+            }
+            model.searchHistory.forEach { entry ->
                 Text(
                     "◷  $entry", color = Tokens.TextSecondary, fontSize = 15.sp,
                     modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(R(10.dp)))
@@ -648,7 +717,7 @@ fun SearchScreen(onPlay: (Track) -> Unit) {
                 )
             }
             Text(
-                "Tip: typing never searches instantly — 300 ms debounce, then sectioned results below.",
+                "Tip: typing searches YouTube Music after a 300 ms debounce.",
                 color = Tokens.TextMuted, fontSize = 13.sp, modifier = Modifier.padding(top = 12.dp),
             )
         } else {
@@ -666,16 +735,84 @@ fun SearchScreen(onPlay: (Track) -> Unit) {
                 }
             }
             Spacer(Modifier.height(16.dp))
-            val results = fakeTracks.filter {
-                it.title.contains(debounced, ignoreCase = true) || it.artist.contains(debounced, ignoreCase = true)
-            }
-            if (results.isEmpty()) {
-                Text("No results for “$debounced” — try the local library spelling.", color = Tokens.TextSecondary)
-            } else {
-                Text("Songs", fontSize = 18.sp, fontWeight = FontWeight.Bold, color = Tokens.TextPrimary)
-                LazyColumn(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    items(results) { track ->
-                        SearchRow(track) { onPlay(track) }
+            val results = model.searchResults
+            when {
+                model.searchLoading && results == null -> {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        repeat(5) {
+                            Box(Modifier.fillMaxWidth().height(64.dp).clip(RoundedCornerShape(R(12.dp))).background(shimmerBrush()))
+                        }
+                    }
+                }
+                model.searchError != null -> {
+                    Text("Search failed: ${model.searchError}", color = Tokens.Negative, fontSize = 14.sp)
+                }
+                results == null -> Text("Type to search.", color = Tokens.TextMuted, fontSize = 14.sp)
+                results.songs.isEmpty() && results.albums.isEmpty() && results.artists.isEmpty() && results.playlists.isEmpty() -> {
+                    Text("No results for “${query.trim()}”.", color = Tokens.TextSecondary)
+                }
+                else -> {
+                    if (results.local || results.fallback) {
+                        Text(
+                            if (results.local) "Offline — showing local library matches" else "Showing fallback results",
+                            color = Tokens.Warning, fontSize = 12.sp,
+                        )
+                        Spacer(Modifier.height(8.dp))
+                    }
+                    LazyColumn(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        if ((chip == "All" || chip == "Songs") && results.songs.isNotEmpty()) {
+                            item {
+                                Text("Songs", fontSize = 18.sp, fontWeight = FontWeight.Bold, color = Tokens.TextPrimary)
+                            }
+                            items(results.songs, key = { "s:" + it.id }) { track ->
+                                SearchRow(model, track) { model.playTrack(track, results.songs) }
+                            }
+                        }
+                        if ((chip == "All" || chip == "Albums") && results.albums.isNotEmpty()) {
+                            item {
+                                Spacer(Modifier.height(8.dp))
+                                Text("Albums", fontSize = 18.sp, fontWeight = FontWeight.Bold, color = Tokens.TextPrimary)
+                            }
+                            item {
+                                LazyRow(horizontalArrangement = Arrangement.spacedBy(Tokens.Gap)) {
+                                    items(results.albums, key = { "a:" + it.browseId }) { album ->
+                                        SearchCard(album.title, album.artist, album.thumb, "a:" + album.browseId) {
+                                            model.showToast("Album page: ${album.title} — browse-page command not in the #32 ABI yet")
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        if ((chip == "All" || chip == "Artists") && results.artists.isNotEmpty()) {
+                            item {
+                                Spacer(Modifier.height(8.dp))
+                                Text("Artists", fontSize = 18.sp, fontWeight = FontWeight.Bold, color = Tokens.TextPrimary)
+                            }
+                            item {
+                                LazyRow(horizontalArrangement = Arrangement.spacedBy(Tokens.Gap)) {
+                                    items(results.artists, key = { "ar:" + it.browseId }) { artist ->
+                                        SearchCard(artist.name, artist.subscribers, artist.thumb, "ar:" + artist.browseId, round = true) {
+                                            model.showToast("Artist page: ${artist.name} — browse-page command not in the #32 ABI yet")
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        if ((chip == "All" || chip == "Playlists") && results.playlists.isNotEmpty()) {
+                            item {
+                                Spacer(Modifier.height(8.dp))
+                                Text("Playlists", fontSize = 18.sp, fontWeight = FontWeight.Bold, color = Tokens.TextPrimary)
+                            }
+                            item {
+                                LazyRow(horizontalArrangement = Arrangement.spacedBy(Tokens.Gap)) {
+                                    items(results.playlists, key = { "p:" + it.browseId }) { pl ->
+                                        SearchCard(pl.title, pl.author, pl.thumb, "p:" + pl.browseId) {
+                                            model.showToast("Playlist page: ${pl.title} — browse-page command not in the #32 ABI yet")
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -684,12 +821,41 @@ fun SearchScreen(onPlay: (Track) -> Unit) {
 }
 
 @Composable
-fun SearchRow(track: Track, onClick: () -> Unit) {
+fun SearchCard(
+    title: String,
+    subtitle: String?,
+    thumb: String?,
+    key: String,
+    round: Boolean = false,
+    onClick: () -> Unit,
+) {
+    var hovered by remember { mutableStateOf(false) }
+    val scale by animateFloatAsState(
+        if (hovered) 1.03f else 1f,
+        spring(dampingRatio = 0.62f, stiffness = 380f), label = "searchCardJelly",
+    )
+    Column(
+        Modifier.width(160.dp).onHoverChangedCompat { hovered = it }.clickable { onClick() },
+    ) {
+        Box(Modifier.graphicsLayer { scaleX = scale; scaleY = scale }) {
+            ArtworkThumb(thumb, key, 160.dp, round = round, label = title.take(1))
+        }
+        Spacer(Modifier.height(8.dp))
+        Text(title, color = Tokens.TextPrimary, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        if (!subtitle.isNullOrBlank()) {
+            Text(subtitle, color = Tokens.TextSecondary, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+    }
+}
+
+@Composable
+fun SearchRow(model: AppModel, track: Track, onClick: () -> Unit) {
     var hovered by remember { mutableStateOf(false) }
     val bg by animateColorAsState(
         if (hovered) Tokens.Container else Color.Transparent,
         if (hovered) Motion.hoverIn() else Motion.hoverOut(), label = "searchRowBg",
     )
+    val liked = track.id in model.likedIds
     Row(
         Modifier.fillMaxWidth().clip(RoundedCornerShape(R(12.dp))).background(bg)
             .onHoverChangedCompat { hovered = it }
@@ -699,13 +865,26 @@ fun SearchRow(track: Track, onClick: () -> Unit) {
         ArtworkBox(track, 48.dp)
         Spacer(Modifier.width(14.dp))
         Column(Modifier.weight(1f)) {
-            Text(track.title, color = Tokens.TextPrimary, fontSize = 15.sp, fontWeight = FontWeight.Medium, maxLines = 1)
-            Text("${track.artist} • ${track.album}", color = Tokens.TextSecondary, fontSize = 13.sp, maxLines = 1)
+            Text(track.title, color = Tokens.TextPrimary, fontSize = 15.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(
+                listOfNotNull(track.artist, track.album).joinToString(" • "),
+                color = Tokens.TextSecondary, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+            )
         }
         if (track.explicit) {
             Text("E", color = Tokens.Warning, fontSize = 12.sp, fontWeight = FontWeight.Bold)
             Spacer(Modifier.width(10.dp))
         }
+        Text(
+            if (liked) "♥" else "♡",
+            color = if (liked) Tokens.Primary else Tokens.TextMuted,
+            fontSize = 16.sp,
+            modifier = Modifier.clickable { model.toggleLike(track) }.padding(8.dp),
+        )
+        Text(
+            "＋", color = Tokens.TextMuted, fontSize = 16.sp,
+            modifier = Modifier.clickable { model.addToQueue(track) }.padding(8.dp),
+        )
         Text(track.duration, color = Tokens.TextMuted, fontSize = 13.sp)
     }
 }
@@ -713,46 +892,119 @@ fun SearchRow(track: Track, onClick: () -> Unit) {
 // ---------------------------------------------------------------- library
 
 @Composable
-fun LibraryScreen(onOpenDownloads: () -> Unit) {
+fun LibraryScreen(model: AppModel, onOpenDownloads: () -> Unit) {
     LazyColumn(
         Modifier.fillMaxSize().padding(horizontal = Tokens.PagePad),
         contentPadding = PaddingValues(vertical = 20.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         item { Text("Library", fontSize = 28.sp, fontWeight = FontWeight.Bold, color = Tokens.TextPrimary) }
-        item { ListRow("Liked Songs", "${fakeTracks.size} songs") }
-        item { ListRow("Harness Mix", "Playlist • 3 songs") }
-        item { ListRow("History", "Recently played") }
-        item { ListRow("Downloads", "Offline files") { onOpenDownloads() } }
+        item {
+            ListRow(
+                title = "Liked Songs",
+                subtitle = "${model.liked.size} songs",
+                thumbKey = "liked",
+                onClick = {
+                    if (model.liked.isNotEmpty()) model.playList(model.liked, 0)
+                    else model.showToast("No liked songs yet — tap ♡ on any track")
+                },
+            )
+        }
+        model.playlists.filter { !it.isLiked }.forEach { pl ->
+            item(key = "pl:" + pl.id) {
+                ListRow(
+                    title = pl.title,
+                    subtitle = listOfNotNull("Playlist", pl.description?.takeIf { it.isNotBlank() }).joinToString(" • "),
+                    thumbKey = "pl:" + pl.id,
+                    onClick = { model.playPlaylist(pl) },
+                )
+            }
+        }
+        item {
+            ListRow(
+                title = "Downloads",
+                subtitle = "${model.downloads.size} offline files",
+                thumbKey = "downloads",
+                onClick = onOpenDownloads,
+            )
+        }
+        if (model.recent.isNotEmpty()) {
+            item {
+                Spacer(Modifier.height(8.dp))
+                Text("Recently played", fontSize = 20.sp, fontWeight = FontWeight.Bold, color = Tokens.TextPrimary)
+            }
+            items(model.recent.distinctBy { it.id }, key = { "r:" + it.id }) { track ->
+                SearchRow(model, track) { model.playTrack(track, model.recent) }
+            }
+        } else {
+            item {
+                Text("Play something and it will show up here.", color = Tokens.TextMuted, fontSize = 13.sp)
+            }
+        }
     }
 }
 
 @Composable
-fun DownloadsScreen() {
+fun DownloadsScreen(model: AppModel) {
+    val cur = model.current
     LazyColumn(
         Modifier.fillMaxSize().padding(horizontal = Tokens.PagePad),
         contentPadding = PaddingValues(vertical = 20.dp),
-        verticalArrangement = Arrangement.spacedBy(18.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
-        item { Text("Downloads", fontSize = 28.sp, fontWeight = FontWeight.Bold, color = Tokens.TextPrimary) }
-        item { DownloadRow("Never Gonna Give You Up — Rick Astley", "M4A • Done", 1f) }
-        item { DownloadRow("Bohemian Rhapsody — Queen", "FLAC • Verifying…", 0.82f) }
-        item { DownloadRow("Billie Jean — Michael Jackson", "MP3 • Failed (source http 403)", 0f, failed = true) }
+        item {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("Downloads", fontSize = 28.sp, fontWeight = FontWeight.Bold, color = Tokens.TextPrimary)
+                Spacer(Modifier.weight(1f))
+                if (cur != null) {
+                    TextButton(onClick = { model.downloadTrack(cur) }) {
+                        Text("Download current (${model.coreSettings.downloadFormat.uppercase()})", color = Tokens.Primary)
+                    }
+                }
+            }
+        }
+        if (model.downloads.isEmpty()) {
+            item {
+                Text(
+                    "No downloads yet. Play a track and use “Download current” to save it offline.",
+                    color = Tokens.TextSecondary, fontSize = 14.sp,
+                )
+            }
+        }
+        items(model.downloads, key = { it.trackId + it.updatedAtKey() }) { job ->
+            DownloadRow(job)
+        }
     }
 }
 
+private fun DownloadUi.updatedAtKey(): String = "$path:$status"
+
 @Composable
-fun DownloadRow(title: String, subtitle: String, progress: Float, failed: Boolean = false) {
+fun DownloadRow(job: DownloadUi) {
+    val failed = job.status == "failed"
+    val running = job.status == "running" || job.status == "queued"
+    val track = job.trackId
     Column(
         Modifier.fillMaxWidth().clip(RoundedCornerShape(R(16.dp))).background(Tokens.Container)
             .padding(16.dp),
     ) {
-        Text(title, color = Tokens.TextPrimary, fontSize = 15.sp, fontWeight = FontWeight.Medium)
-        Text(subtitle, color = if (failed) Tokens.Negative else Tokens.TextSecondary, fontSize = 13.sp)
-        if (!failed) {
+        Text(track, color = Tokens.TextPrimary, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+        Text(
+            buildString {
+                append(job.format.uppercase())
+                if (job.bitrate != null) append(" • ${job.bitrate} kbps")
+                append(" • ${job.status.replaceFirstChar { it.uppercase() }}")
+                if (job.size > 0) append(" • ${"%.1f".format(job.size / 1_048_576.0)} MB")
+                if (!job.error.isNullOrBlank()) append(" (${job.error})")
+            },
+            color = if (failed) Tokens.Negative else Tokens.TextSecondary, fontSize = 13.sp,
+        )
+        if (job.path.isNotBlank()) {
+            Text(job.path, color = Tokens.TextMuted, fontSize = 11.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+        if (running) {
             Spacer(Modifier.height(10.dp))
             LinearProgressIndicator(
-                progress = { progress },
                 modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(3.dp)),
                 color = MaterialTheme.colorScheme.primary,
                 trackColor = Tokens.Low,
@@ -762,7 +1014,13 @@ fun DownloadRow(title: String, subtitle: String, progress: Float, failed: Boolea
 }
 
 @Composable
-fun ListRow(title: String, subtitle: String, onClick: () -> Unit = {}) {
+fun ListRow(
+    title: String,
+    subtitle: String,
+    thumbKey: String = title,
+    art: String? = null,
+    onClick: () -> Unit = {},
+) {
     var hovered by remember { mutableStateOf(false) }
     val bg by animateColorAsState(
         if (hovered) Tokens.High else Tokens.Container,
@@ -774,7 +1032,7 @@ fun ListRow(title: String, subtitle: String, onClick: () -> Unit = {}) {
             .clickable { onClick() }.padding(16.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Box(Modifier.size(48.dp).clip(RoundedCornerShape(R(12.dp))).background(Tokens.Highest))
+        ArtworkThumb(art, thumbKey, 48.dp, label = title.take(1))
         Spacer(Modifier.width(16.dp))
         Column {
             Text(title, color = Tokens.TextPrimary, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
@@ -787,31 +1045,19 @@ fun ListRow(title: String, subtitle: String, onClick: () -> Unit = {}) {
 
 @Composable
 fun NowPlaying(
-    track: Track,
-    playing: Boolean,
+    model: AppModel,
     accent: Color,
-    preset: Preset,
     showLyrics: Boolean,
     wavy: Boolean,
     showKnob: Boolean,
     spin: Boolean,
     onToggleLyrics: () -> Unit,
-    onToggle: () -> Unit,
-    onNext: () -> Unit,
-    onPrevious: () -> Unit,
     onPresets: () -> Unit,
     onQueue: () -> Unit,
     onClose: () -> Unit,
 ) {
-    var position by remember(track.id) { mutableFloatStateOf(0.22f) }
-    var preview by remember { mutableStateOf<Float?>(null) }
-    var lyricsGrabbed by remember { mutableStateOf(false) }
-    LaunchedEffect(playing) {
-        while (playing) {
-            delay(250)
-            if (preview == null) position = (position + 0.002f).coerceAtMost(1f)
-        }
-    }
+    val track = model.current
+    var lyricsGrabbed by remember(track?.id) { mutableStateOf(false) }
     Box(Modifier.fillMaxSize().background(Tokens.BgSolid.copy(alpha = 0.94f))) {
         Box(
             Modifier.fillMaxSize().background(
@@ -830,86 +1076,166 @@ fun NowPlaying(
                 }
                 TextButton(onClick = onQueue) { Text("Queue", color = Tokens.TextSecondary) }
                 TextButton(onClick = onPresets) {
-                    Text("Preset: ${preset.label}", color = Tokens.TextSecondary)
+                    Text("Preset: ${model.preset.label}", color = Tokens.TextSecondary)
                 }
             }
             Spacer(Modifier.height(24.dp))
-            if (showLyrics) {
-                val activeIndex = if (lyricsGrabbed) -1 else (position * lyricLines.size).toInt().coerceIn(0, lyricLines.lastIndex)
-                Column(
-                    Modifier.width(560.dp).weight(1f)
-                        .pointerInput(Unit) {
-                            detectDragGestures { change, _ ->
-                                change.consume()
-                                lyricsGrabbed = true
-                            }
-                        },
-                    verticalArrangement = Arrangement.Center,
-                ) {
-                    lyricLines.forEachIndexed { index, line ->
-                        val active = index == activeIndex
-                        val sizeFactor by animateFloatAsState(
-                            if (active) 1.3f else 1f, Motion.emphasized(), label = "lyricSize",
-                        )
-                        Text(
-                            line,
-                            color = if (active) Tokens.TextPrimary else Tokens.TextMuted,
-                            fontSize = (20f * sizeFactor).sp,
-                            fontWeight = if (active) FontWeight.Bold else FontWeight.Normal,
-                            modifier = Modifier.padding(vertical = 6.dp),
-                        )
-                    }
-                    Spacer(Modifier.height(16.dp))
-                    if (lyricsGrabbed) {
-                        Text(
-                            "Auto-scroll paused — you grabbed the lyrics",
-                            color = Tokens.Primary, fontSize = 12.sp,
-                            modifier = Modifier.clickable { lyricsGrabbed = false }.padding(6.dp),
-                        )
-                    } else {
-                        Text("Lyrics from LRCLIB (lrclib.net)", color = Tokens.TextMuted, fontSize = 12.sp)
-                    }
+            if (track == null) {
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text("Nothing playing", fontSize = 24.sp, fontWeight = FontWeight.Bold, color = Tokens.TextPrimary)
+                    Spacer(Modifier.height(6.dp))
+                    Text("Pick a song from Home, Search or Library.", color = Tokens.TextSecondary, fontSize = 14.sp)
                 }
+            } else if (showLyrics) {
+                LyricsPane(model, track, lyricsGrabbed) { lyricsGrabbed = it }
             } else {
+                val dur = if (model.durationMs > 0) model.durationMs else track.durationMs
+                val position = if (dur > 0) (model.positionMs.toFloat() / dur).coerceIn(0f, 1f) else 0f
                 if (spin) {
-                    VinylDisc(playing = playing, size = 340.dp, base = track.c2, label = track.title)
+                    VinylDisc(
+                        playing = model.playing,
+                        size = 340.dp,
+                        base = model.palette?.second ?: fallbackPalette(track.id).second,
+                        label = track.title,
+                        art = track.art,
+                    )
                 } else {
                     ArtworkBox(track, 340.dp, accent)
                 }
                 Spacer(Modifier.height(28.dp))
-                Text(track.title, fontSize = 28.sp, fontWeight = FontWeight.Bold, color = Tokens.TextPrimary)
-                Text("${track.artist} • ${track.album}", fontSize = 16.sp, color = Tokens.TextSecondary)
+                Text(track.title, fontSize = 28.sp, fontWeight = FontWeight.Bold, color = Tokens.TextPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(
+                    listOfNotNull(track.artist, track.album).joinToString(" • "),
+                    fontSize = 16.sp, color = Tokens.TextSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                )
                 Spacer(Modifier.height(8.dp))
                 Column(Modifier.width(560.dp)) {
                     Scrubber(
                         progress = position,
-                        onScrub = { position = it },
+                        onScrub = { frac -> if (dur > 0) model.seekTo((frac * dur).toLong()) },
                         wavy = wavy,
                         showKnob = showKnob,
-                        onPreview = { preview = it },
                     )
                     Row(Modifier.fillMaxWidth()) {
-                        val shownSec = ((preview ?: position) * 213).toInt()
-                        Text("${shownSec / 60}:${"%02d".format(shownSec % 60)}", color = Tokens.TextMuted, fontSize = 12.sp)
+                        Text(fmtTime(model.positionMs), color = Tokens.TextMuted, fontSize = 12.sp)
                         Spacer(Modifier.weight(1f))
-                        Text(track.duration, color = Tokens.TextMuted, fontSize = 12.sp)
+                        Text(fmtTime(dur), color = Tokens.TextMuted, fontSize = 12.sp)
                     }
                 }
                 Spacer(Modifier.height(16.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(20.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text("⇄", color = Tokens.TextSecondary, fontSize = 20.sp)
-                    Text("⏮", color = Tokens.TextSecondary, fontSize = 24.sp, modifier = Modifier.clickable { onPrevious() }.padding(8.dp))
+                    Text(
+                        "⇄", color = if (model.shuffle) Tokens.Primary else Tokens.TextSecondary, fontSize = 20.sp,
+                        modifier = Modifier.clickable { model.applyShuffle(!model.shuffle) }.padding(6.dp),
+                    )
+                    Text("⏮", color = Tokens.TextSecondary, fontSize = 24.sp, modifier = Modifier.clickable { model.previous() }.padding(8.dp))
                     Box(
                         Modifier.size(72.dp).clip(CircleShape)
-                            .background(Color.White).clickable { onToggle() },
+                            .background(Color.White).clickable { model.togglePlay() },
                         contentAlignment = Alignment.Center,
                     ) {
-                        Text(if (playing) "❚❚" else "▶", color = Color.Black, fontSize = 26.sp)
+                        Text(if (model.playing) "❚❚" else "▶", color = Color.Black, fontSize = 26.sp)
                     }
-                    Text("⏭", color = Tokens.TextSecondary, fontSize = 24.sp, modifier = Modifier.clickable { onNext() }.padding(8.dp))
-                    Text("⇄", color = Tokens.TextSecondary, fontSize = 20.sp)
+                    Text("⏭", color = Tokens.TextSecondary, fontSize = 24.sp, modifier = Modifier.clickable { model.next() }.padding(8.dp))
+                    val repeatLabel = when (model.repeat) {
+                        "all" -> "↻"
+                        "one" -> "↻1"
+                        else -> "↻"
+                    }
+                    Text(
+                        repeatLabel,
+                        color = if (model.repeat == "off") Tokens.TextSecondary else Tokens.Primary,
+                        fontSize = 20.sp,
+                        modifier = Modifier.clickable { model.cycleRepeat() }.padding(6.dp),
+                    )
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun androidx.compose.foundation.layout.ColumnScope.LyricsPane(
+    model: AppModel,
+    track: Track,
+    grabbed: Boolean,
+    onGrab: (Boolean) -> Unit,
+) {
+    val listState = rememberLazyListState()
+    val lines = model.lyrics
+    val timed = lines.any { it.startMs != null }
+    val activeIndex = if (timed && lines.isNotEmpty()) {
+        lines.indexOfLast { (it.startMs ?: 0L) <= model.positionMs }.coerceAtLeast(0)
+    } else -1
+    LaunchedEffect(activeIndex, grabbed, lines) {
+        if (!grabbed && activeIndex >= 0 && activeIndex < lines.size) {
+            runCatching { listState.animateScrollToItem(activeIndex) }
+        }
+    }
+    Column(Modifier.width(640.dp).weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
+        when (model.lyricsState) {
+            "loading" -> Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
+                Text("Loading lyrics…", color = Tokens.TextMuted, fontSize = 15.sp)
+            }
+            "missing" -> Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text("No lyrics found for this track", color = Tokens.TextSecondary, fontSize = 16.sp)
+                    Spacer(Modifier.height(8.dp))
+                    TextButton(onClick = { model.retryLyrics() }) { Text("Retry", color = Tokens.Primary) }
+                }
+            }
+            "instrumental" -> Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
+                Text("Instrumental track", color = Tokens.TextSecondary, fontSize = 16.sp)
+            }
+            "error" -> Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text("Lyrics lookup failed", color = Tokens.Negative, fontSize = 16.sp)
+                    Spacer(Modifier.height(8.dp))
+                    TextButton(onClick = { model.retryLyrics() }) { Text("Retry", color = Tokens.Primary) }
+                }
+            }
+            "ok" -> LazyColumn(
+                state = listState,
+                modifier = Modifier.weight(1f).fillMaxWidth()
+                    .pointerInput(track.id) {
+                        awaitPointerEventScope {
+                            while (true) {
+                                val ev = awaitPointerEvent(PointerEventPass.Initial)
+                                if (ev.changes.any { it.changedToDown() }) onGrab(true)
+                            }
+                        }
+                    },
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center,
+            ) {
+                itemsIndexed(lines) { index, line ->
+                    val active = index == activeIndex
+                    val sizeFactor by animateFloatAsState(
+                        if (active) 1.3f else 1f, Motion.emphasized(), label = "lyricSize",
+                    )
+                    Text(
+                        line.text.ifBlank { "♪" },
+                        color = if (active) Tokens.TextPrimary else Tokens.TextMuted,
+                        fontSize = (20f * sizeFactor).sp,
+                        fontWeight = if (active) FontWeight.Bold else FontWeight.Normal,
+                        modifier = Modifier.padding(vertical = 6.dp),
+                    )
+                }
+            }
+            else -> Spacer(Modifier.weight(1f))
+        }
+        Spacer(Modifier.height(8.dp))
+        if (grabbed) {
+            Text(
+                "Auto-scroll paused — tap to resume",
+                color = Tokens.Primary, fontSize = 12.sp,
+                modifier = Modifier.clickable { onGrab(false) }.padding(6.dp),
+            )
+        } else if (model.lyricsState == "ok") {
+            Text(
+                model.lyricsSource?.let { "Lyrics via $it" } ?: "Lyrics",
+                color = Tokens.TextMuted, fontSize = 12.sp,
+            )
         }
     }
 }
@@ -918,14 +1244,17 @@ fun NowPlaying(
 
 @Composable
 fun QueueDrawer(
+    model: AppModel,
     visible: Boolean,
-    queue: MutableList<Track>,
-    currentId: String,
     onDismiss: () -> Unit,
-    onPlay: (Track) -> Unit,
 ) {
     val density = LocalDensity.current
     val rowHeightPx = with(density) { 64.dp.toPx() }
+    val local = remember { mutableStateListOf<QueueUi>() }
+    LaunchedEffect(model.queue.toList()) {
+        local.clear()
+        local.addAll(model.queue)
+    }
     var draggingId by remember { mutableStateOf<String?>(null) }
     var dragOffsetPx by remember { mutableFloatStateOf(0f) }
     AnimatedVisibility(
@@ -948,19 +1277,27 @@ fun QueueDrawer(
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text("Queue", fontSize = 22.sp, fontWeight = FontWeight.Bold, color = Tokens.TextPrimary)
                     Spacer(Modifier.weight(1f))
+                    Text(
+                        if (model.shuffle) "Shuffle on" else "",
+                        color = Tokens.Primary, fontSize = 12.sp,
+                    )
+                    Spacer(Modifier.width(8.dp))
                     Text("✕", color = Tokens.TextSecondary, fontSize = 16.sp,
                         modifier = Modifier.clickable { onDismiss() }.padding(8.dp))
                 }
                 Spacer(Modifier.height(6.dp))
                 Text(
-                    "Long-press a row and drag to reorder",
+                    "Long-press a row and drag to reorder · ${local.size} tracks",
                     color = Tokens.TextMuted, fontSize = 12.5.sp,
                 )
                 Spacer(Modifier.height(12.dp))
+                if (local.isEmpty()) {
+                    Text("Queue is empty — play something first.", color = Tokens.TextSecondary, fontSize = 14.sp)
+                }
                 LazyColumn(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    itemsIndexed(queue.toList(), key = { _, t -> t.id }) { index, track ->
-                        val isDragging = draggingId == track.id
-                        val elevation = if (isDragging) 8.dp else 0.dp
+                    itemsIndexed(local.toList(), key = { _, t -> t.id }) { index, item ->
+                        val isDragging = draggingId == item.id
+                        val isCurrent = item.id == model.currentId
                         Row(
                             Modifier.fillMaxWidth().height(60.dp)
                                 .graphicsLayer {
@@ -968,52 +1305,59 @@ fun QueueDrawer(
                                     shadowElevation = if (isDragging) 12f else 0f
                                 }
                                 .clip(RoundedCornerShape(R(12.dp)))
-                                .background(if (track.id == currentId) Tokens.Container else Color.Transparent)
-                                .pointerInput(track.id) {
+                                .background(if (isCurrent) Tokens.Container else Color.Transparent)
+                                .pointerInput(item.id, local.size) {
                                     detectDragGesturesAfterLongPress(
                                         onDragStart = {
-                                            draggingId = track.id
+                                            draggingId = item.id
                                             dragOffsetPx = 0f
                                         },
-                                        onDragEnd = { draggingId = null; dragOffsetPx = 0f },
+                                        onDragEnd = {
+                                            draggingId = null
+                                            dragOffsetPx = 0f
+                                            if (local.isNotEmpty()) model.reorderQueue(local.toList())
+                                        },
                                         onDragCancel = { draggingId = null; dragOffsetPx = 0f },
                                     ) { change, drag ->
                                         change.consume()
                                         if (draggingId == null) {
-                                            draggingId = track.id
+                                            draggingId = item.id
                                             dragOffsetPx = 0f
                                         }
-                                        if (draggingId == track.id) {
+                                        if (draggingId == item.id) {
                                             dragOffsetPx += drag.y
                                             val steps = (dragOffsetPx / rowHeightPx).roundToInt()
-                                            val target = (index + steps).coerceIn(0, queue.lastIndex)
-                                            if (target != index) {
-                                                val item = queue.removeAt(index)
-                                                queue.add(target, item)
+                                            val from = local.indexOfFirst { it.id == item.id }
+                                            val target = (from + steps).coerceIn(0, local.lastIndex)
+                                            if (from >= 0 && target != from) {
+                                                val moved = local.removeAt(from)
+                                                local.add(target, moved)
                                                 dragOffsetPx -= steps * rowHeightPx
                                             }
                                         }
                                     }
                                 }
-                                .clickable { onPlay(track) }
+                                .clickable {
+                                    val idx = local.indexOfFirst { it.id == item.id }
+                                    if (idx >= 0) model.playQueueIndex(idx)
+                                }
                                 .padding(horizontal = 12.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            ArtworkBox(track, 40.dp)
+                            ArtworkThumb(artUrlFor(item.id, null), item.id, 40.dp, label = item.title.take(1))
                             Spacer(Modifier.width(12.dp))
                             Column(Modifier.weight(1f)) {
                                 Text(
-                                    track.title,
-                                    color = if (track.id == currentId) Tokens.Primary else Tokens.TextPrimary,
-                                    fontSize = 15.sp, fontWeight = FontWeight.Medium, maxLines = 1,
+                                    item.title,
+                                    color = if (isCurrent) Tokens.Primary else Tokens.TextPrimary,
+                                    fontSize = 15.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis,
                                 )
-                                Text(track.artist, color = Tokens.TextSecondary, fontSize = 13.sp, maxLines = 1)
+                                Text(item.artist, color = Tokens.TextSecondary, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }
-                            Text(track.duration, color = Tokens.TextMuted, fontSize = 13.sp)
+                            Text(item.duration, color = Tokens.TextMuted, fontSize = 13.sp)
                             Spacer(Modifier.width(6.dp))
                             Text("≡", color = Tokens.TextMuted, fontSize = 18.sp)
                         }
-                        if (isDragging) Spacer(Modifier.height(elevation))
                     }
                 }
             }
@@ -1025,21 +1369,15 @@ fun QueueDrawer(
 
 @Composable
 fun MiniPlayer(
-    track: Track,
-    playing: Boolean,
+    model: AppModel,
     showVisualizer: Boolean,
-    onToggle: () -> Unit,
     onExpand: () -> Unit,
     onPresets: () -> Unit,
     onQueue: () -> Unit,
 ) {
-    var progress by remember { mutableFloatStateOf(0.3f) }
-    LaunchedEffect(playing) {
-        while (playing) {
-            delay(500)
-            progress = (progress + 0.002f).coerceAtMost(1f)
-        }
-    }
+    val track = model.current
+    val dur = if (model.durationMs > 0) model.durationMs else (track?.durationMs ?: 0L)
+    val progress = if (dur > 0) (model.positionMs.toFloat() / dur).coerceIn(0f, 1f) else 0f
     Column(Modifier.fillMaxWidth().background(Tokens.Low.copy(alpha = 0.94f))) {
         HorizontalDivider(color = Tokens.OutlineVariant.copy(alpha = 0.6f))
         Box(Modifier.fillMaxWidth().height(3.dp).background(Tokens.Highest)) {
@@ -1049,27 +1387,62 @@ fun MiniPlayer(
             Modifier.fillMaxWidth().height(Tokens.MiniPlayerHeight).padding(horizontal = Tokens.PagePad),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Box(Modifier.clickable { onExpand() }) { ArtworkBox(track, 56.dp) }
-            Spacer(Modifier.width(14.dp))
-            Column(Modifier.weight(1f).clickable { onExpand() }) {
-                Text(track.title, color = Tokens.TextPrimary, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
-                Text(track.artist, color = Tokens.TextSecondary, fontSize = 13.sp, maxLines = 1)
+            if (track == null) {
+                Box(Modifier.size(56.dp).clip(RoundedCornerShape(R(Tokens.CardRadius))).background(Tokens.Highest))
+                Spacer(Modifier.width(14.dp))
+                Column(Modifier.weight(1f)) {
+                    Text("Nothing playing", color = Tokens.TextPrimary, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                    Text("Pick a song to start", color = Tokens.TextMuted, fontSize = 13.sp)
+                }
+            } else {
+                Box(Modifier.clickable { onExpand() }) { ArtworkBox(track, 56.dp) }
+                Spacer(Modifier.width(14.dp))
+                Column(Modifier.weight(1f).clickable { onExpand() }) {
+                    Text(track.title, color = Tokens.TextPrimary, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(track.artist, color = Tokens.TextSecondary, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
             }
             if (showVisualizer) {
-                VisualizerBars(playing)
+                VisualizerBars(model.playing)
                 Spacer(Modifier.width(14.dp))
+            }
+            if (track != null) {
+                val liked = track.id in model.likedIds
+                Text(
+                    if (liked) "♥" else "♡",
+                    color = if (liked) Tokens.Primary else Tokens.TextSecondary, fontSize = 18.sp,
+                    modifier = Modifier.clickable { model.toggleLike(track) }.padding(8.dp),
+                )
+                Text(
+                    "↓",
+                    color = Tokens.TextSecondary, fontSize = 18.sp,
+                    modifier = Modifier.clickable { model.downloadTrack(track) }.padding(8.dp),
+                )
             }
             TextButton(onClick = onPresets) { Text("Presets", color = Tokens.TextSecondary, fontSize = 13.sp) }
             TextButton(onClick = onQueue) { Text("Queue", color = Tokens.TextSecondary, fontSize = 13.sp) }
+            Slider(
+                value = model.volume,
+                onValueChange = { model.changeVolume(it) },
+                modifier = Modifier.width(96.dp),
+                valueRange = 0f..1f,
+            )
             Spacer(Modifier.width(8.dp))
-            Text("⏮", color = Tokens.TextSecondary, fontSize = 20.sp, modifier = Modifier.clickable { }.padding(8.dp))
+            Text(
+                "⏮", color = Tokens.TextSecondary, fontSize = 20.sp,
+                modifier = Modifier.clickable(enabled = track != null) { model.previous() }.padding(8.dp),
+            )
             Box(
-                Modifier.size(48.dp).clip(CircleShape).background(Color.White).clickable { onToggle() },
+                Modifier.size(48.dp).clip(CircleShape).background(Color.White)
+                    .clickable(enabled = track != null) { model.togglePlay() },
                 contentAlignment = Alignment.Center,
             ) {
-                Text(if (playing) "❚❚" else "▶", color = Color.Black, fontSize = 18.sp)
+                Text(if (model.playing) "❚❚" else "▶", color = Color.Black, fontSize = 18.sp)
             }
-            Text("⏭", color = Tokens.TextSecondary, fontSize = 20.sp, modifier = Modifier.clickable { }.padding(8.dp))
+            Text(
+                "⏭", color = Tokens.TextSecondary, fontSize = 20.sp,
+                modifier = Modifier.clickable(enabled = track != null) { model.next() }.padding(8.dp),
+            )
         }
     }
 }
@@ -1153,7 +1526,7 @@ fun PresetSheet(
                 }
                 Spacer(Modifier.height(8.dp))
                 Text(
-                    "Applied live — speed/pitch via resampler, reverb/echo/distortion in the engine DSP chain.",
+                    "Applied live in the Core audio engine — speed/pitch via resampler, reverb/echo/distortion in the DSP chain.",
                     color = Tokens.TextMuted, fontSize = 12.sp,
                 )
             }
@@ -1165,8 +1538,12 @@ fun PresetSheet(
 
 fun main() = application {
     val windowState = rememberWindowState(width = 1280.dp, height = 800.dp)
+    val model = remember { AppModel() }
     Window(
-        onCloseRequest = ::exitApplication,
+        onCloseRequest = {
+            model.shutdown()
+            exitApplication()
+        },
         title = "infi-G",
         state = windowState,
         undecorated = true,
@@ -1174,6 +1551,6 @@ fun main() = application {
         LaunchedEffect(Unit) {
             window.minimumSize = java.awt.Dimension(800, 540)
         }
-        App(awtWindow = window, onClose = ::exitApplication)
+        App(model = model, awtWindow = window, onClose = { model.shutdown(); exitApplication() })
     }
 }

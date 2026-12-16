@@ -1,0 +1,1068 @@
+// Real application state bound to the Rust Core over the #32 C-ABI.
+// Every screen reads this model; there is no mock data path. All
+// blocking ABI calls run on Dispatchers.IO; Core events are drained by
+// a dedicated poll thread every 100 ms.
+
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.graphics.Color
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
+import java.io.File
+import javax.swing.SwingUtilities
+
+// ------------------------------------------------------------------ model
+
+data class Track(
+    val id: String,
+    val title: String,
+    val artist: String,
+    val album: String? = null,
+    val durationMs: Long = 0,
+    val explicit: Boolean = false,
+    val art: String? = null,
+) {
+    val duration: String get() = fmtTime(durationMs)
+}
+
+fun fmtTime(ms: Long): String {
+    val totalSec = (ms / 1000).coerceAtLeast(0)
+    val m = totalSec / 60
+    val s = totalSec % 60
+    return if (m >= 60) "%d:%02d:%02d".format(m / 60, m % 60, s) else "%d:%02d".format(m, s)
+}
+
+private val fallbackStops = listOf(
+    Color(0xFF8D5EF2) to Color(0xFF1DB954),
+    Color(0xFFF2B8B5) to Color(0xFF633B48),
+    Color(0xFFF08C28) to Color(0xFF8D5EF2),
+    Color(0xFF539DF5) to Color(0xFF4A4458),
+    Color(0xFF1DB954) to Color(0xFF005321),
+    Color(0xFFE8DEF8) to Color(0xFFF08C28),
+    Color(0xFF6FFBBE) to Color(0xFF539DF5),
+    Color(0xFFF3727F) to Color(0xFF633B48),
+)
+
+fun fallbackPalette(key: String): Pair<Color, Color> =
+    fallbackStops[(key.hashCode() and 0x7fffffff) % fallbackStops.size]
+
+fun artUrlFor(id: String, thumb: String?): String? {
+    if (!thumb.isNullOrBlank()) return thumb
+    if (id.startsWith("yt:")) return "https://i.ytimg.com/vi/${id.removePrefix("yt:")}/mqdefault.jpg"
+    return null
+}
+
+data class QueueUi(val id: String, val title: String, val artist: String, val durationMs: Long) {
+    val duration: String get() = fmtTime(durationMs)
+    fun toTrack() = Track(id, title, artist, durationMs = durationMs)
+}
+
+data class ShelfItemUi(
+    val id: String,
+    val kind: String,
+    val title: String,
+    val subtitle: String?,
+    val thumb: String?,
+    val durationMs: Long?,
+    val round: Boolean,
+)
+
+data class ShelfUi(val title: String, val items: List<ShelfItemUi>)
+
+data class AlbumUi(
+    val browseId: String,
+    val title: String,
+    val artist: String?,
+    val year: String?,
+    val thumb: String?,
+    val trackCount: Long?,
+)
+
+data class ArtistUi(val browseId: String, val name: String, val subscribers: String?, val thumb: String?)
+
+data class PlaylistHitUi(
+    val browseId: String,
+    val title: String,
+    val author: String?,
+    val trackCount: Long?,
+    val thumb: String?,
+)
+
+data class SearchUi(
+    val songs: List<Track>,
+    val albums: List<AlbumUi>,
+    val artists: List<ArtistUi>,
+    val playlists: List<PlaylistHitUi>,
+    val local: Boolean,
+    val fallback: Boolean,
+)
+
+data class PlaylistUi(
+    val id: Long,
+    val title: String,
+    val description: String?,
+    val isLiked: Boolean,
+    val source: String,
+)
+
+data class DownloadUi(
+    val trackId: String,
+    val path: String,
+    val format: String,
+    val bitrate: Long?,
+    val status: String,
+    val error: String?,
+    val size: Long,
+)
+
+data class LyricLineUi(val startMs: Long?, val text: String)
+
+data class CoreSettings(
+    val audioQuality: String = "high",
+    val onlineLyrics: Boolean = true,
+    val onlineMetadata: Boolean = true,
+    val downloadFormat: String = "m4a",
+    val downloadDir: String? = null,
+    val scrobble: Boolean = true,
+    val crashReports: Boolean = true,
+)
+
+// ------------------------------------------------------------------ model
+
+class AppModel {
+    val baseDir = File(System.getProperty("user.home"), ".infi-g")
+    val client = CoreClient(baseDir)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    @Volatile private var pollRunning = false
+    private var pollThread: Thread? = null
+
+    private val known = java.util.concurrent.ConcurrentHashMap<String, Track>()
+
+    var coreReady by mutableStateOf(false)
+    var coreVersion by mutableStateOf("core…")
+    var coreError by mutableStateOf<String?>(null)
+    var toast by mutableStateOf<ToastData?>(null)
+
+    fun showToast(message: String) {
+        SwingUtilities.invokeLater { toast = ToastData(System.nanoTime(), message) }
+    }
+
+    // --- player state
+    var playing by mutableStateOf(false)
+    var playbackState by mutableStateOf("idle")
+    var positionMs by mutableStateOf(0L)
+    var durationMs by mutableStateOf(0L)
+    var volume by mutableStateOf(0.8f)
+    var preset by mutableStateOf(Preset.Default)
+    var current by mutableStateOf<Track?>(null)
+    var palette by mutableStateOf<Pair<Color, Color>?>(null)
+    var currentId by mutableStateOf<String?>(null)
+
+    // --- queue
+    val queue = mutableStateListOf<QueueUi>()
+    var shuffle by mutableStateOf(false)
+    var repeat by mutableStateOf("off")
+
+    // --- browse
+    var homeShelves by mutableStateOf<List<ShelfUi>>(emptyList())
+    var homeLoading by mutableStateOf(true)
+    var homeError by mutableStateOf<String?>(null)
+    var homeStale by mutableStateOf(false)
+    var homeOffline by mutableStateOf(false)
+
+    // --- search
+    var searchHistory by mutableStateOf<List<String>>(emptyList())
+    var searchResults by mutableStateOf<SearchUi?>(null)
+    var searchLoading by mutableStateOf(false)
+    var searchError by mutableStateOf<String?>(null)
+    private var searchSeq = 0
+
+    // --- library
+    var liked by mutableStateOf<List<Track>>(emptyList())
+    var likedIds by mutableStateOf<Set<String>>(emptySet())
+    var recent by mutableStateOf<List<Track>>(emptyList())
+    var playlists by mutableStateOf<List<PlaylistUi>>(emptyList())
+
+    // --- downloads
+    var downloads by mutableStateOf<List<DownloadUi>>(emptyList())
+
+    // --- lyrics
+    var lyrics by mutableStateOf<List<LyricLineUi>>(emptyList())
+    var lyricsState by mutableStateOf("none") // none | loading | ok | instrumental | missing | error
+    var lyricsSource by mutableStateOf<String?>(null)
+    @Volatile private var lyricsTrackId: String? = null
+
+    // --- core settings
+    var coreSettings by mutableStateOf(CoreSettings())
+    var health by mutableStateOf<String?>(null)
+
+    // ------------------------------------------------------------ lifecycle
+
+    fun start() {
+        scope.launch {
+            try {
+                client.open()
+                runCatching { File(baseDir, "last-error.log").delete() }
+                val version = client.call("core_version").str() ?: "?"
+                refreshSettingsBlocking()
+                refreshQueueBlocking()
+                val st = client.call("player_state").str() ?: "Idle"
+                val pos = client.call("player_position_ms").long() ?: 0L
+                val curPreset = client.call("player_current_preset").str() ?: "default"
+                val shuf = client.call("queue_shuffle").bool() ?: false
+                val rep = client.call("queue_repeat").str() ?: "off"
+                val cur = client.call("queue_current").obj()
+                SwingUtilities.invokeLater {
+                    coreVersion = version
+                    coreReady = true
+                    coreError = null
+                    playbackState = st.lowercase()
+                    playing = st.equals("Playing", ignoreCase = true)
+                    positionMs = pos
+                    preset = Preset.fromWire(curPreset)
+                    shuffle = shuf
+                    repeat = rep
+                    cur?.let { refreshCurrentFromQueueItem(it) }
+                }
+                // Restore the persisted volume + search history.
+                val ui = readUiSettings()
+                ui["volume"]?.toFloatOrNull()?.let { v ->
+                    val clamped = v.coerceIn(0f, 1f)
+                    SwingUtilities.invokeLater { volume = clamped }
+                    runCatching { client.call("player_set_volume", mapOf("volume" to clamped)) }
+                }
+                ui["search_history"]?.let { raw ->
+                    val hist = runCatching { parseJson(raw).strList() }.getOrDefault(emptyList())
+                    SwingUtilities.invokeLater { searchHistory = hist }
+                }
+                startPolling()
+                loadHome()
+                refreshLibrary()
+                refreshDownloads()
+            } catch (t: Throwable) {
+                runCatching {
+                    baseDir.mkdirs()
+                    File(baseDir, "last-error.log").writeText(
+                        "user.dir=" + System.getProperty("user.dir") + "\n" + t.stackTraceToString(),
+                    )
+                }
+                SwingUtilities.invokeLater {
+                    coreError = t.message ?: t.toString()
+                    coreReady = false
+                    homeLoading = false
+                }
+            }
+        }
+    }
+
+    fun shutdown() {
+        pollRunning = false
+        pollThread?.interrupt()
+        runCatching { client.close() }
+    }
+
+    private fun refreshQueueBlocking() {
+        val items = client.call("queue_items").arr()?.items ?: emptyList()
+        val list = items.mapNotNull { item ->
+            val o = item.obj() ?: return@mapNotNull null
+            QueueUi(
+                id = o["id"].str() ?: return@mapNotNull null,
+                title = o["title"].str() ?: "",
+                artist = o["artist"].str() ?: "",
+                durationMs = o["duration_ms"].long() ?: 0L,
+            )
+        }
+        val curId = client.call("queue_current").obj()?.get("id").str()
+        SwingUtilities.invokeLater {
+            queue.clear()
+            queue.addAll(list)
+            currentId = curId
+        }
+    }
+
+    private fun refreshCurrentFromQueueItem(o: J.Obj) {
+        val id = o["id"].str() ?: return
+        val t = trackForId(id) ?: Track(
+            id = id,
+            title = o["title"].str() ?: "Unknown title",
+            artist = o["artist"].str() ?: "Unknown artist",
+            durationMs = o["duration_ms"].long() ?: 0L,
+            art = artUrlFor(id, null),
+        ).also { known[id] = it }
+        current = t
+        currentId = id
+        if (t.durationMs > 0) durationMs = t.durationMs
+        loadPalette(t)
+        loadLyricsAsync(t)
+    }
+
+    private fun trackForId(id: String): Track? {
+        known[id]?.let { return it }
+        val q = queue.firstOrNull { it.id == id } ?: return null
+        val t = q.toTrack().copy(art = artUrlFor(id, null))
+        known[id] = t
+        return t
+    }
+
+    private fun loadPalette(t: Track) {
+        scope.launch {
+            val pal = runCatching { Artwork.paletteFor(t.art) }.getOrNull() ?: fallbackPalette(t.id)
+            SwingUtilities.invokeLater { if (current?.id == t.id) palette = pal }
+        }
+    }
+
+    // -------------------------------------------------------------- events
+
+    private fun startPolling() {
+        if (pollRunning) return
+        pollRunning = true
+        pollThread = Thread({
+            while (pollRunning) {
+                val events = runCatching { client.poll() }.getOrDefault(emptyList())
+                for (event in events) runCatching { handleEvent(event) }
+                try {
+                    Thread.sleep(100)
+                } catch (_: InterruptedException) {
+                    break
+                }
+            }
+        }, "core-poll").apply {
+            isDaemon = true
+            start()
+        }
+    }
+
+    private fun handleEvent(event: J) {
+        val o = event.obj() ?: return
+        o["Player"]?.obj()?.let { p ->
+            when (p["kind"].str()) {
+                "progress" -> {
+                    val pos = p["position_ms"].long()
+                    val dur = p["duration_ms"].long()?.takeIf { it > 0 }
+                    SwingUtilities.invokeLater {
+                        if (pos != null) positionMs = pos
+                        if (dur != null) durationMs = dur
+                    }
+                }
+                "loaded" -> {
+                    val dur = p["duration_ms"].long()?.takeIf { it > 0 }
+                    if (dur != null) SwingUtilities.invokeLater { durationMs = dur }
+                }
+                "state" -> {
+                    val s = (p["state"].str() ?: return@let).lowercase()
+                    SwingUtilities.invokeLater {
+                        playbackState = s
+                        playing = s == "playing"
+                    }
+                    if (s == "paused" || s == "idle" || s == "ended") {
+                        scope.launch {
+                            val pos = runCatching { client.call("player_position_ms").long() }.getOrNull()
+                            if (pos != null) SwingUtilities.invokeLater { positionMs = pos }
+                        }
+                    }
+                }
+                "ended" -> onEnded()
+                "failed" -> {
+                    val err = p["error"]
+                    val msg = err.obj()?.get("message").str() ?: err.str() ?: "see core logs"
+                    SwingUtilities.invokeLater {
+                        playing = false
+                        playbackState = "failed"
+                    }
+                    showToast("Playback failed: $msg")
+                }
+            }
+        }
+        o["DownloadFinished"]?.obj()?.let { d ->
+            refreshDownloads()
+            showToast("Download ${d["status"].str() ?: "finished"}")
+        }
+        o["HealthChanged"]?.obj()?.let { h ->
+            val overall = h["overall"].str()
+            if (overall != null) SwingUtilities.invokeLater { health = overall }
+        }
+    }
+
+    private fun onEnded() {
+        scope.launch {
+            val advance = runCatching { client.call("queue_ended") }.getOrElse {
+                showToast("Queue advance failed: ${it.message}")
+                return@launch
+            }
+            val o = advance.obj()
+            val play = o?.get("Play")?.obj()
+            val replay = o?.get("Replay")?.obj()
+            refreshQueueBlocking()
+            val item = play ?: replay
+            if (item == null) {
+                SwingUtilities.invokeLater {
+                    playing = false
+                    playbackState = "idle"
+                    positionMs = 0L
+                }
+                return@launch
+            }
+            val id = item["id"].str() ?: return@launch
+            SwingUtilities.invokeLater { refreshCurrentFromQueueItem(item) }
+            startPlayback(id, replay = replay != null)
+        }
+    }
+
+    // ------------------------------------------------------------- playback
+
+    private fun queueJson(t: Track): Map<String, Any?> =
+        mapOf("id" to t.id, "title" to t.title, "artist" to t.artist, "duration_ms" to t.durationMs)
+
+    private fun registerKnown(t: Track) {
+        if (t.id.isNotEmpty()) known[t.id] = t
+    }
+
+    private fun parseTrack(o: J.Obj): Track {
+        val id = o["id"].str() ?: ""
+        val thumb = o["thumbnail"].str() ?: o["artwork_250"].str() ?: o["art"].str()
+        val t = Track(
+            id = id,
+            title = o["title"].str() ?: "Unknown title",
+            artist = o["artist"].str() ?: "Unknown artist",
+            album = o["album"].str(),
+            durationMs = o["duration_ms"].long() ?: 0L,
+            explicit = o["explicit"].bool() ?: false,
+            art = artUrlFor(id, thumb),
+        )
+        registerKnown(t)
+        return t
+    }
+
+    /** Replace the core queue with [tracks] and start playing at [startIndex]. */
+    fun playList(tracks: List<Track>, startIndex: Int) {
+        if (tracks.isEmpty() || startIndex !in tracks.indices) return
+        tracks.forEach { registerKnown(it) }
+        val index = startIndex
+        scope.launch {
+            runCatching {
+                client.call(
+                    "queue_replace",
+                    mapOf(
+                        "items" to tracks.map { queueJson(it) },
+                        "start" to index,
+                    ),
+                )
+                val wasShuffle = shuffle
+                if (wasShuffle) client.call("queue_set_shuffle", mapOf("on" to true))
+                refreshQueueBlocking()
+                val t = tracks[index]
+                SwingUtilities.invokeLater {
+                    current = t
+                    currentId = t.id
+                    positionMs = 0
+                    if (t.durationMs > 0) durationMs = t.durationMs
+                    playbackState = "loading"
+                }
+                loadPalette(t)
+                loadLyricsAsync(t)
+                startPlayback(t.id, replay = false)
+            }.onFailure { showToast("Play failed: ${it.message}") }
+        }
+    }
+
+    fun playTrack(track: Track, context: List<Track> = listOf(track)) {
+        registerKnown(track)
+        val idx = context.indexOfFirst { it.id == track.id }.let { if (it < 0) 0 else it }
+        val list = if (context.any { it.id == track.id }) context else listOf(track)
+        playList(list, idx)
+    }
+
+    private fun startPlayback(id: String, replay: Boolean) {
+        runCatching {
+            if (replay) {
+                client.call("player_seek", mapOf("position_ms" to 0))
+                client.call("player_play")
+            } else {
+                client.call("resolve_and_load", mapOf("track_id" to id))
+                client.call("player_play")
+            }
+        }.onFailure { e ->
+            playing = false
+            playbackState = "failed"
+            showToast("Play failed: ${e.message}")
+        }
+    }
+
+    fun togglePlay() {
+        val cur = current
+        if (!playing && cur == null) {
+            showToast("Nothing playing — pick a song first")
+            return
+        }
+        val needsLoad = playbackState == "idle" || playbackState == "ended" || playbackState == "failed"
+        scope.launch {
+            runCatching {
+                if (playing) {
+                    client.call("player_pause")
+                } else {
+                    if (needsLoad && cur != null) {
+                        SwingUtilities.invokeLater { playbackState = "loading" }
+                        client.call("resolve_and_load", mapOf("track_id" to cur.id))
+                    }
+                    client.call("player_play")
+                }
+            }.onFailure { e ->
+                showToast("Play failed: ${e.message}")
+            }
+        }
+    }
+
+    fun seekTo(ms: Long) {
+        val target = ms.coerceIn(0L, if (durationMs > 0) durationMs else ms)
+        positionMs = target
+        scope.launch {
+            runCatching { client.call("player_seek", mapOf("position_ms" to target)) }
+        }
+    }
+
+    fun next() {
+        scope.launch {
+            runCatching {
+                val adv = client.call("queue_next")
+                val o = adv.obj()
+                val play = o?.get("Play")?.obj() ?: o?.get("Replay")?.obj()
+                refreshQueueBlocking()
+                if (play == null) {
+                    showToast("End of queue")
+                } else {
+                    val id = play["id"].str() ?: return@runCatching
+                    SwingUtilities.invokeLater { refreshCurrentFromQueueItem(play) }
+                    startPlayback(id, replay = false)
+                }
+            }.onFailure { showToast("Next failed: ${it.message}") }
+        }
+    }
+
+    fun previous() {
+        scope.launch {
+            runCatching {
+                val prev = client.call("queue_previous", mapOf("position_ms" to positionMs))
+                val o = prev.obj()
+                val play = o?.get("Play")?.obj()
+                val restart = prev is J.Str && prev.value == "Restart"
+                refreshQueueBlocking()
+                when {
+                    play != null -> {
+                        val id = play["id"].str() ?: return@runCatching
+                        SwingUtilities.invokeLater { refreshCurrentFromQueueItem(play) }
+                        startPlayback(id, replay = false)
+                    }
+                    restart -> {
+                        client.call("player_seek", mapOf("position_ms" to 0))
+                        positionMs = 0
+                        client.call("player_play")
+                    }
+                    else -> showToast("Start of queue")
+                }
+            }.onFailure { showToast("Previous failed: ${it.message}") }
+        }
+    }
+
+    fun playQueueIndex(index: Int) {
+        val list = queue.toList()
+        if (index !in list.indices) return
+        val wasShuffle = shuffle
+        scope.launch {
+            runCatching {
+                client.call(
+                    "queue_replace",
+                    mapOf(
+                        "items" to list.map { mapOf("id" to it.id, "title" to it.title, "artist" to it.artist, "duration_ms" to it.durationMs) },
+                        "start" to index,
+                    ),
+                )
+                if (wasShuffle) client.call("queue_set_shuffle", mapOf("on" to true))
+                refreshQueueBlocking()
+                val item = list[index]
+                val t = trackForId(item.id) ?: item.toTrack()
+                SwingUtilities.invokeLater {
+                    current = t
+                    currentId = t.id
+                    positionMs = 0
+                    if (t.durationMs > 0) durationMs = t.durationMs
+                }
+                loadPalette(t)
+                loadLyricsAsync(t)
+                startPlayback(item.id, replay = false)
+            }.onFailure { showToast("Play failed: ${it.message}") }
+        }
+    }
+
+    fun reorderQueue(newOrder: List<QueueUi>) {
+        val start = newOrder.indexOfFirst { it.id == currentId }.let { if (it < 0) 0 else it }
+        val wasShuffle = shuffle
+        scope.launch {
+            runCatching {
+                client.call(
+                    "queue_replace",
+                    mapOf(
+                        "items" to newOrder.map { mapOf("id" to it.id, "title" to it.title, "artist" to it.artist, "duration_ms" to it.durationMs) },
+                        "start" to start,
+                    ),
+                )
+                if (wasShuffle) client.call("queue_set_shuffle", mapOf("on" to true))
+                refreshQueueBlocking()
+            }.onFailure { showToast("Reorder failed: ${it.message}") }
+        }
+    }
+
+    fun addToQueue(track: Track) {
+        registerKnown(track)
+        scope.launch {
+            runCatching {
+                client.call("queue_push_back", mapOf("item" to queueJson(track)))
+                refreshQueueBlocking()
+                showToast("Added to queue: ${track.title}")
+            }.onFailure { showToast("Queue: ${it.message}") }
+        }
+    }
+
+    fun applyShuffle(on: Boolean) {
+        scope.launch {
+            runCatching {
+                client.call("queue_set_shuffle", mapOf("on" to on))
+                SwingUtilities.invokeLater { shuffle = on }
+                refreshQueueBlocking()
+            }.onFailure { showToast("Shuffle: ${it.message}") }
+        }
+    }
+
+    fun cycleRepeat() {
+        val next = when (repeat) {
+            "off" -> "all"
+            "all" -> "one"
+            else -> "off"
+        }
+        scope.launch {
+            runCatching {
+                client.call("queue_set_repeat", mapOf("mode" to next))
+                SwingUtilities.invokeLater { repeat = next }
+            }.onFailure { showToast("Repeat: ${it.message}") }
+        }
+    }
+
+    fun changeVolume(v: Float) {
+        val clamped = v.coerceIn(0f, 1f)
+        volume = clamped
+        scope.launch {
+            runCatching { client.call("player_set_volume", mapOf("volume" to clamped)) }
+        }
+    }
+
+    fun selectPreset(p: Preset) {
+        scope.launch {
+            runCatching {
+                val applied = client.call("player_set_preset", mapOf("preset" to p.wire, "force" to false))
+                val result = Preset.fromWire(applied.str() ?: p.wire)
+                SwingUtilities.invokeLater {
+                    preset = result
+                    if (result != p) {
+                        showToast("Preset ignored: Song quality is Low (Performance tier)")
+                    } else {
+                        showToast("Preset: ${result.label} applied")
+                    }
+                }
+            }.onFailure { showToast("Preset failed: ${it.message}") }
+        }
+    }
+
+    // ---------------------------------------------------------------- home
+
+    fun loadHome() {
+        homeLoading = true
+        homeError = null
+        scope.launch {
+            runCatching { client.call("browse_feed", mapOf("kind" to "home")) }
+                .onSuccess { res ->
+                    val o = res.obj()
+                    val feed = o?.get("feed")?.obj()
+                    val shelves = feed?.get("shelves").arr()?.items?.mapNotNull { s ->
+                        val so = s.obj() ?: return@mapNotNull null
+                        val kind = so["kind"].str() ?: "mixed"
+                        val items = so["items"].arr()?.items?.mapNotNull { item ->
+                            val io = item.obj() ?: return@mapNotNull null
+                            ShelfItemUi(
+                                id = io["id"].str() ?: return@mapNotNull null,
+                                kind = io["kind"].str() ?: "track",
+                                title = io["title"].str() ?: "",
+                                subtitle = io["subtitle"].str(),
+                                thumb = io["thumbnail"].str(),
+                                durationMs = io["duration_ms"].long(),
+                                round = kind == "artists" || io["kind"].str() == "artist",
+                            )
+                        } ?: emptyList()
+                        ShelfUi(so["title"].str() ?: "", items)
+                    } ?: emptyList()
+                    SwingUtilities.invokeLater {
+                        homeShelves = shelves
+                        homeLoading = false
+                        homeError = null
+                        homeStale = o?.get("stale").bool() ?: false
+                        homeOffline = o?.get("offline").bool() ?: false
+                    }
+                }
+                .onFailure { e ->
+                    SwingUtilities.invokeLater {
+                        homeLoading = false
+                        if (homeShelves.isEmpty()) homeError = e.message
+                    }
+                }
+        }
+    }
+
+    // -------------------------------------------------------------- search
+
+    fun search(query: String) {
+        val q = query.trim()
+        val seq = ++searchSeq
+        if (q.isEmpty()) {
+            searchResults = null
+            searchLoading = false
+            searchError = null
+            return
+        }
+        searchLoading = true
+        searchError = null
+        scope.launch {
+            runCatching { client.call("search_all", mapOf("query" to q)) }
+                .onSuccess { res ->
+                    val parsed = parseSearch(res)
+                    if (seq == searchSeq) SwingUtilities.invokeLater {
+                        searchResults = parsed
+                        searchLoading = false
+                        searchError = null
+                    }
+                }
+                .onFailure { e ->
+                    if (seq == searchSeq) SwingUtilities.invokeLater {
+                        searchLoading = false
+                        searchError = e.message
+                        searchResults = null
+                    }
+                }
+        }
+    }
+
+    fun addSearchHistory(q: String) {
+        val query = q.trim()
+        if (query.isEmpty() || searchHistory.firstOrNull() == query) return
+        val next = (listOf(query) + searchHistory.filter { it != query }).take(12)
+        SwingUtilities.invokeLater { searchHistory = next }
+        val map = readUiSettings().toMutableMap()
+        map["search_history"] = toJson(next)
+        writeUiSettings(map)
+    }
+
+    private fun parseSearch(res: J): SearchUi {
+        val o = res.obj() ?: return SearchUi(emptyList(), emptyList(), emptyList(), emptyList(), false, false)
+        val songs = o["songs"].arr()?.items?.mapNotNull { it.obj()?.let(::parseTrack) } ?: emptyList()
+        val albums = o["albums"].arr()?.items?.mapNotNull { a ->
+            val ao = a.obj() ?: return@mapNotNull null
+            AlbumUi(
+                browseId = ao["browse_id"].str() ?: "",
+                title = ao["title"].str() ?: "",
+                artist = ao["artist"].str(),
+                year = ao["year"].str(),
+                thumb = ao["thumbnail"].str(),
+                trackCount = ao["track_count"].long(),
+            )
+        } ?: emptyList()
+        val artists = o["artists"].arr()?.items?.mapNotNull { a ->
+            val ao = a.obj() ?: return@mapNotNull null
+            ArtistUi(
+                browseId = ao["browse_id"].str() ?: "",
+                name = ao["name"].str() ?: "",
+                subscribers = ao["subscribers"].str(),
+                thumb = ao["thumbnail"].str(),
+            )
+        } ?: emptyList()
+        val playlists = o["playlists"].arr()?.items?.mapNotNull { p ->
+            val po = p.obj() ?: return@mapNotNull null
+            PlaylistHitUi(
+                browseId = po["browse_id"].str() ?: "",
+                title = po["title"].str() ?: "",
+                author = po["author"].str(),
+                trackCount = po["track_count"].long(),
+                thumb = po["thumbnail"].str(),
+            )
+        } ?: emptyList()
+        return SearchUi(
+            songs = songs,
+            albums = albums,
+            artists = artists,
+            playlists = playlists,
+            local = o["local"].bool() ?: false,
+            fallback = o["fallback"].bool() ?: false,
+        )
+    }
+
+    // ------------------------------------------------------------- library
+
+    fun refreshLibrary() {
+        scope.launch {
+            runCatching { client.call("library_list_liked") }.onSuccess { res ->
+                val list = res.arr()?.items?.mapNotNull { it.obj()?.let(::parseTrack) } ?: emptyList()
+                SwingUtilities.invokeLater {
+                    liked = list
+                    likedIds = list.map { it.id }.toSet()
+                }
+            }
+            runCatching { client.call("library_recent", mapOf("limit" to 60)) }.onSuccess { res ->
+                val list = res.arr()?.items?.mapNotNull { item ->
+                    val o = item.obj() ?: return@mapNotNull null
+                    o["track"]?.obj()?.let(::parseTrack)
+                } ?: emptyList()
+                SwingUtilities.invokeLater { recent = list }
+            }
+            runCatching { client.call("library_list_playlists") }.onSuccess { res ->
+                val list = res.arr()?.items?.mapNotNull { item ->
+                    val o = item.obj() ?: return@mapNotNull null
+                    PlaylistUi(
+                        id = o["id"].long() ?: return@mapNotNull null,
+                        title = o["title"].str() ?: "",
+                        description = o["description"].str(),
+                        isLiked = o["is_liked"].bool() ?: false,
+                        source = o["source"].str() ?: "local",
+                    )
+                } ?: emptyList()
+                SwingUtilities.invokeLater { playlists = list }
+            }
+        }
+    }
+
+    fun playPlaylist(playlist: PlaylistUi) {
+        scope.launch {
+            runCatching { client.call("library_playlist_tracks", mapOf("playlist_id" to playlist.id)) }
+                .onSuccess { res ->
+                    val tracks = res.arr()?.items?.mapNotNull { item ->
+                        item.obj()?.get("track")?.obj()?.let(::parseTrack)
+                    } ?: emptyList()
+                    if (tracks.isEmpty()) {
+                        showToast("${playlist.title} is empty")
+                    } else {
+                        playList(tracks, 0)
+                    }
+                }
+                .onFailure { showToast("Playlist: ${it.message}") }
+        }
+    }
+
+    fun toggleLike(track: Track) {
+        registerKnown(track)
+        val like = track.id !in likedIds
+        scope.launch {
+            runCatching {
+                if (like) {
+                    client.call("library_upsert_track", mapOf("track" to libraryTrackJson(track)))
+                }
+                client.call("library_set_liked", mapOf("track_id" to track.id, "liked" to like))
+                showToast(if (like) "Added to Liked Songs" else "Removed from Liked Songs")
+                refreshLibrary()
+            }.onFailure { showToast("Like failed: ${it.message}") }
+        }
+    }
+
+    private fun libraryTrackJson(t: Track): Map<String, Any?> = mapOf(
+        "id" to t.id,
+        "title" to t.title,
+        "artist" to t.artist,
+        "album" to t.album,
+        "duration_ms" to t.durationMs,
+        "isrc" to null,
+        "video_id" to t.id.removePrefix("yt:").takeIf { t.id.startsWith("yt:") },
+        "release_year" to null,
+        "genre" to null,
+        "explicit" to t.explicit,
+        "artwork_250" to t.art,
+        "source" to if (t.id.startsWith("yt:")) "ytm" else "local",
+    )
+
+    // ----------------------------------------------------------- downloads
+
+    fun refreshDownloads() {
+        scope.launch {
+            runCatching { client.call("downloads_list") }.onSuccess { res ->
+                val list = res.arr()?.items?.mapNotNull { item ->
+                    val o = item.obj() ?: return@mapNotNull null
+                    DownloadUi(
+                        trackId = o["track_id"].str() ?: return@mapNotNull null,
+                        path = o["file_path"].str() ?: "",
+                        format = o["format"].str() ?: "",
+                        bitrate = o["bitrate"].long(),
+                        status = o["status"].str() ?: "queued",
+                        error = o["error_message"].str(),
+                        size = o["file_size"].long() ?: 0L,
+                    )
+                } ?: emptyList()
+                SwingUtilities.invokeLater { downloads = list }
+            }
+        }
+    }
+
+    fun downloadTrack(track: Track) {
+        registerKnown(track)
+        val dir = coreSettings.downloadDir?.takeIf { it.isNotBlank() }
+            ?: File(System.getProperty("user.home"), "Music/infi-G").absolutePath
+        val format = coreSettings.downloadFormat
+        showToast("Resolving for download: ${track.title}")
+        scope.launch {
+            runCatching {
+                val url = client.call("resolve_url", mapOf("track_id" to track.id)).str()
+                    ?: throw CoreCallException("no stream url")
+                File(dir).mkdirs()
+                client.call("library_upsert_track", mapOf("track" to libraryTrackJson(track)))
+                val request = mapOf(
+                    "track" to libraryTrackJson(track),
+                    "source" to mapOf("Url" to url),
+                    "dest_dir" to dir,
+                    "format" to format,
+                )
+                client.call("downloads_download", mapOf("request" to request))
+                refreshDownloads()
+                showToast("Download started: ${track.title}")
+            }.onFailure { showToast("Download failed: ${it.message}") }
+        }
+    }
+
+    // -------------------------------------------------------------- lyrics
+
+    fun loadLyricsAsync(t: Track) {
+        lyricsTrackId = t.id
+        SwingUtilities.invokeLater {
+            lyrics = emptyList()
+            lyricsState = "loading"
+            lyricsSource = null
+        }
+        scope.launch {
+            val query = mapOf(
+                "track_id" to t.id,
+                "title" to t.title,
+                "artists" to listOf(t.artist),
+                "album" to t.album,
+                "audio_ms" to null,
+                "metadata_ms" to t.durationMs.takeIf { it > 0 },
+            )
+            runCatching { client.call("lyrics_get", mapOf("query" to query)) }
+                .onSuccess { res ->
+                    if (lyricsTrackId != t.id) return@onSuccess
+                    val o = res.obj()
+                    val won = o?.get("Won")?.obj()
+                    val instrumental = o?.fields?.containsKey("Instrumental") == true
+                    val lines: List<LyricLineUi>
+                    val state: String
+                    val source: String?
+                    if (won != null) {
+                        val winner = won["winner"]?.obj()
+                        lines = winner?.get("lines").arr()?.items?.mapNotNull { l ->
+                            val lo = l.obj() ?: return@mapNotNull null
+                            LyricLineUi(lo["start_ms"].long(), lo["text"].str() ?: return@mapNotNull null)
+                        } ?: emptyList()
+                        val prov = winner?.get("provider").str()
+                            ?: winner?.get("provenance")?.obj()?.get("provider").str()
+                        source = prov
+                        state = if (lines.isEmpty()) "missing" else "ok"
+                    } else if (instrumental) {
+                        lines = emptyList()
+                        source = null
+                        state = "instrumental"
+                    } else {
+                        lines = emptyList()
+                        source = null
+                        state = "missing"
+                    }
+                    SwingUtilities.invokeLater {
+                        if (lyricsTrackId == t.id) {
+                            lyrics = lines
+                            lyricsState = state
+                            lyricsSource = source
+                        }
+                    }
+                }
+                .onFailure {
+                    if (lyricsTrackId == t.id) SwingUtilities.invokeLater { lyricsState = "error" }
+                }
+        }
+    }
+
+    fun retryLyrics() {
+        current?.let { loadLyricsAsync(it) }
+    }
+
+    // ------------------------------------------------------------ settings
+
+    private fun refreshSettingsBlocking() {
+        val o = client.call("settings_snapshot").obj() ?: return
+        val cs = CoreSettings(
+            audioQuality = o["audio_quality"].str() ?: "high",
+            onlineLyrics = o["online_lyrics"].bool() ?: true,
+            onlineMetadata = o["online_metadata"].bool() ?: true,
+            downloadFormat = o["download_format"].str() ?: "m4a",
+            downloadDir = o["download_dir"].str(),
+            scrobble = o["scrobble_enabled"].bool() ?: true,
+            crashReports = o["crash_reports_enabled"].bool() ?: true,
+        )
+        SwingUtilities.invokeLater { coreSettings = cs }
+    }
+
+    fun saveCoreSettings(cs: CoreSettings) {
+        SwingUtilities.invokeLater { coreSettings = cs }
+        scope.launch {
+            runCatching {
+                client.call(
+                    "settings_save",
+                    mapOf(
+                        "settings" to mapOf(
+                            "audio_quality" to cs.audioQuality,
+                            "online_lyrics" to cs.onlineLyrics,
+                            "online_metadata" to cs.onlineMetadata,
+                            "download_format" to cs.downloadFormat,
+                            "download_dir" to cs.downloadDir,
+                            "scrobble_enabled" to cs.scrobble,
+                            "crash_reports_enabled" to cs.crashReports,
+                        ),
+                    ),
+                )
+            }.onFailure { showToast("Settings save failed: ${it.message}") }
+        }
+    }
+
+    fun runHealthCheck() {
+        scope.launch {
+            showToast("Running source health check…")
+            runCatching { client.call("health_run") }
+                .onSuccess { res ->
+                    val overall = res.obj()?.get("overall").str() ?: "?"
+                    SwingUtilities.invokeLater { health = overall }
+                    showToast("Health: $overall")
+                }
+                .onFailure { showToast("Health check failed: ${it.message}") }
+        }
+    }
+
+    // ------------------------------------------------------- UI persistence
+
+    private val uiFile: File get() = File(baseDir, "ui-settings.json")
+
+    fun readUiSettings(): Map<String, String> = runCatching {
+        parseJson(uiFile.readText()).obj()?.fields?.mapNotNull { (k, v) ->
+            v.str()?.let { k to it }
+        }?.toMap() ?: emptyMap()
+    }.getOrDefault(emptyMap())
+
+    fun writeUiSettings(map: Map<String, String>) {
+        runCatching {
+            baseDir.mkdirs()
+            uiFile.writeText(toJson(map))
+        }
+    }
+}
