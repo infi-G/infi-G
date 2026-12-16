@@ -11,6 +11,10 @@
 # measurement and its decision are on issue #18, and #22 fixes this list at the
 # measured 15.
 #
+# 2026-12-16 (#32): `seek_is_exact_under_every_preset` added — it opens the
+# device through the same Player path (CI run 49724137697 failed on it with
+# a device error, which is the signal this file exists for). List is now 16.
+#
 # One full test name per line. Blank lines and lines starting with # are
 # ignored. Do not add a name to make a red run green: a new device test that is
 # not listed fails on the runner with a device error, which is the signal to
@@ -28,6 +32,7 @@ playback::engine::tests::play_before_the_load_finishes_starts_playback
 playback::engine::tests::play_then_pause_during_loading_ends_paused
 playback::engine::tests::seek_during_loading_positions_the_stream_before_audio
 playback::engine::tests::seek_from_a_playing_stream_reports_target_plus_elapsed_only
+playback::engine::tests::seek_is_exact_under_every_preset
 playback::engine::tests::seek_reports_the_requested_position_exactly
 playback::engine::tests::the_latest_seek_during_loading_wins
 playback::engine::tests::volume_set_during_loading_is_applied_when_the_stream_starts
