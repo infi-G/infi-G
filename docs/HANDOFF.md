@@ -11,7 +11,7 @@ is next, and what is blocking.
 | Field | Value |
 | --- | --- |
 | Agent | **deepseek-opencode** |
-| Date and time | 2026-12-14 (session 28, B4.2 lyrics model/cache #28; #26 closed after REVIEW ACCEPTED) |
+| Date and time | 2026-12-17 (session 31, Riff-exact UI port motion layer #32; owner-directed) |
 | Issue and decision | #26 closed completed after REVIEW ACCEPTED. DECISIONs implemented in order #28 (B4.2 model+cache), then #27 (B4.1 fan-out), then #29 (B4.3 metadata). Tier 2 process change from #26 REVIEW applied (clean status + CI per commit; cold Tier 3 at phase end) |
 | Last green commit and test count | the `#28:` commit (tip of `main`); **215** tests (208 lib, 1 loader cancellation, 4 Opus conformance, 1 Opus throughput, 1 Opus mutation); clippy clean with and without `test-knob`; Tier 2 in the working tree, clean status + CI url per report (REVIEW #26) |
 | WIP branch | none — work is on `main`, pushed |
@@ -30,6 +30,30 @@ Related docs:
   `PLAYBOOK.md`, authoritative `PROJECT.md` / `ARCHITECTURE.md`, `STATE.md`,
   `DECISIONS-GIVEN.md`; live consultations are GitHub issues labelled
   `consultation-needed`.
+
+---
+
+## 2026-12-17 — Session 31: Riff-exact UI port — motion layer (#32, owner-directed)
+
+- Owner directive: keep the Rust core; port the Riff v44.1.1 UI exactly
+  (every tab, animation and transition) to Kotlin/Compose.
+- Commits: `f169ba6` core browse_album / browse_artist / browse_playlist
+  detail commands; `986c083` Riff-exact tokens, chrome, views, widgets,
+  settings overlay and motion layer; `13c599d` button hover/press motion.
+- Motion from Riff styles.css: m3ContainerOpen 400ms on view change;
+  m3FadeUp 350ms with stagger on home cards and shelves; sbRowFadeIn 240ms
+  with min(i,12)*20ms delay on sidebar rows; settings overlay 190ms fade
+  plus panel scale(0.95)/8px 200ms; buttons transition background 180ms
+  (hover 8% / press 12%) and morph radius 220ms (pill 28->18, round 50%->40%).
+  All motion is off under performance mode.
+- Verified: `:app:compileKotlin` BUILD SUCCESSFUL; `:app:run` opened the
+  window and loaded the live home feed through the core, no exception in the
+  app or core log (screenshot of the window was not readable: another app
+  covered it).
+- Remaining Riff UI gaps: vinyl-spin cover effect, full karaoke/TVK screen,
+  lyric karaoke word-fill animation, click ripple, shimmer skeletons,
+  welcome/first-run, sign-in, artist pane slide-in, custom lyrics editor,
+  banner media/video, sleep timer/visualiser.
 
 ---
 
