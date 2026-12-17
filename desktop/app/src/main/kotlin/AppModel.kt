@@ -131,6 +131,23 @@ data class CoreSettings(
     val crashReports: Boolean = true,
 )
 
+
+data class AlbumDetailUi(
+    val browseId: String, val title: String, val artist: String?, val artists: List<String>,
+    val albumType: String?, val year: String?, val description: String?, val thumbnail: String?,
+    val trackCount: Long?, val duration: String?, val explicit: Boolean, val tracks: List<Track>,
+)
+data class ArtistDetailUi(
+    val browseId: String, val name: String, val description: String?, val subscribers: String?,
+    val monthlyListeners: String?, val thumbnail: String?, val topSongs: List<Track>,
+    val albums: List<AlbumUi>, val singles: List<AlbumUi>,
+)
+data class PlaylistDetailUi(
+    val browseId: String, val title: String, val description: String?, val author: String?,
+    val trackCount: Long?, val thumbnail: String?, val tracks: List<Track>,
+)
+data class PlaylistEntryUi(val position: Long, val addedAt: Long, val track: Track)
+
 // ------------------------------------------------------------------ model
 
 class AppModel {
@@ -244,6 +261,7 @@ class AppModel {
                 loadHome()
                 refreshLibrary()
                 refreshDownloads()
+                loadSavedAlbums()
             } catch (t: Throwable) {
                 runCatching {
                     baseDir.mkdirs()
@@ -1065,4 +1083,390 @@ class AppModel {
             uiFile.writeText(toJson(map))
         }
     }
+
+    // --- settings modal (Riff #view-settings overlay)
+    var settingsOpen by mutableStateOf(false)
+    var settingsCategory by mutableStateOf("interface")
+    fun openSettings(category: String? = null) {
+        if (category != null) settingsCategory = category
+        settingsOpen = true
+    }
+    fun closeSettings() { settingsOpen = false }
+
+    // --- navigation + browse detail (Riff views; Core owns all data)
+    var view by mutableStateOf("discover")
+    private val backStack = mutableStateListOf<String>()
+    fun navigate(v: String) {
+        if (v == view) return
+        backStack.add(view)
+        view = v
+    }
+    fun resetTo(v: String) {
+        backStack.clear()
+        view = v
+    }
+    fun goBack() {
+        view = if (backStack.isNotEmpty()) backStack.removeAt(backStack.lastIndex) else "discover"
+    }
+
+    var detailLoading by mutableStateOf(false)
+    var detailError by mutableStateOf<String?>(null)
+    var albumDetail by mutableStateOf<AlbumDetailUi?>(null)
+    var artistDetail by mutableStateOf<ArtistDetailUi?>(null)
+    var remotePlaylistDetail by mutableStateOf<PlaylistDetailUi?>(null)
+
+    private fun parseHit(o: J.Obj): Track? {
+        val id = o["id"].str() ?: return null
+        val t = Track(
+            id = id,
+            title = o["title"].str() ?: "Unknown title",
+            artist = o["artist"].str() ?: "Unknown artist",
+            album = o["album"].str(),
+            durationMs = o["duration_ms"].long() ?: 0L,
+            explicit = o["explicit"].bool() ?: false,
+            art = artUrlFor(id, o["thumbnail"].str()),
+        )
+        registerKnown(t)
+        return t
+    }
+    private fun parseAlbumHit(o: J.Obj) = AlbumUi(
+        browseId = o["browse_id"].str() ?: "",
+        title = o["title"].str() ?: "",
+        artist = o["artist"].str(),
+        year = o["year"].str(),
+        thumb = o["thumbnail"].str(),
+        trackCount = o["track_count"].long(),
+    )
+
+    fun openAlbum(browseId: String) {
+        if (browseId.isBlank()) return
+        detailLoading = true; detailError = null
+        navigate("album")
+        scope.launch {
+            runCatching { client.call("browse_album", mapOf("browse_id" to browseId)) }
+                .onSuccess { res ->
+                    val o = res.obj()
+                    val detail = o?.let { d ->
+                        AlbumDetailUi(
+                            browseId = d["browse_id"].str() ?: browseId,
+                            title = d["title"].str() ?: "Album",
+                            artist = d["artist"].str(),
+                            artists = d["artists"].arr()?.items?.mapNotNull { it.str() } ?: emptyList(),
+                            albumType = d["album_type"].str(),
+                            year = d["year"].str(),
+                            description = d["description"].str(),
+                            thumbnail = d["thumbnail"].str(),
+                            trackCount = d["track_count"].long(),
+                            duration = d["duration"].str(),
+                            explicit = d["explicit"].bool() ?: false,
+                            tracks = d["tracks"].arr()?.items?.mapNotNull { it.obj()?.let(::parseHit) } ?: emptyList(),
+                        )
+                    }
+                    SwingUtilities.invokeLater {
+                        albumDetail = detail; detailLoading = false
+                        detailError = if (detail == null) "Empty album reply" else null
+                        detail?.tracks?.forEach { registerKnown(it) }
+                    }
+                }
+                .onFailure { e -> SwingUtilities.invokeLater { detailLoading = false; detailError = e.message } }
+        }
+    }
+
+    fun openArtist(browseId: String) {
+        if (browseId.isBlank()) return
+        detailLoading = true; detailError = null
+        navigate("artist")
+        scope.launch {
+            runCatching { client.call("browse_artist", mapOf("browse_id" to browseId)) }
+                .onSuccess { res ->
+                    val o = res.obj()
+                    val detail = o?.let { d ->
+                        ArtistDetailUi(
+                            browseId = d["browse_id"].str() ?: browseId,
+                            name = d["name"].str() ?: "Artist",
+                            description = d["description"].str(),
+                            subscribers = d["subscribers"].str(),
+                            monthlyListeners = d["monthly_listeners"].str(),
+                            thumbnail = d["thumbnail"].str(),
+                            topSongs = d["top_songs"].arr()?.items?.mapNotNull { it.obj()?.let(::parseHit) } ?: emptyList(),
+                            albums = d["albums"].arr()?.items?.mapNotNull { it.obj()?.let(::parseAlbumHit) } ?: emptyList(),
+                            singles = d["singles"].arr()?.items?.mapNotNull { it.obj()?.let(::parseAlbumHit) } ?: emptyList(),
+                        )
+                    }
+                    SwingUtilities.invokeLater {
+                        artistDetail = detail; detailLoading = false
+                        detailError = if (detail == null) "Empty artist reply" else null
+                        detail?.topSongs?.forEach { registerKnown(it) }
+                    }
+                }
+                .onFailure { e -> SwingUtilities.invokeLater { detailLoading = false; detailError = e.message } }
+        }
+    }
+
+    fun openPlaylist(browseId: String) {
+        if (browseId.isBlank()) return
+        detailLoading = true; detailError = null
+        navigate("playlist")
+        scope.launch {
+            runCatching { client.call("browse_playlist", mapOf("browse_id" to browseId)) }
+                .onSuccess { res ->
+                    val o = res.obj()
+                    val detail = o?.let { d ->
+                        PlaylistDetailUi(
+                            browseId = d["browse_id"].str() ?: browseId,
+                            title = d["title"].str() ?: "Playlist",
+                            description = d["description"].str(),
+                            author = d["author"].str(),
+                            trackCount = d["track_count"].long(),
+                            thumbnail = d["thumbnail"].str(),
+                            tracks = d["tracks"].arr()?.items?.mapNotNull { it.obj()?.let(::parseHit) } ?: emptyList(),
+                        )
+                    }
+                    SwingUtilities.invokeLater {
+                        remotePlaylistDetail = detail; detailLoading = false
+                        detailError = if (detail == null) "Empty playlist reply" else null
+                        detail?.tracks?.forEach { registerKnown(it) }
+                    }
+                }
+                .onFailure { e -> SwingUtilities.invokeLater { detailLoading = false; detailError = e.message } }
+        }
+    }
+
+    fun openShelfItem(item: ShelfItemUi, shelf: ShelfUi) {
+        when (item.kind) {
+            "album" -> openAlbum(item.id)
+            "artist" -> openArtist(item.id)
+            "playlist" -> openPlaylist(item.id)
+            else -> {
+                val playable = shelf.items.filter { it.durationMs != null && (it.kind == "track" || it.kind == "video") }
+                    .map { Track(it.id, it.title, it.subtitle ?: "Unknown artist", durationMs = it.durationMs ?: 0L, art = artUrlFor(it.id, it.thumb)) }
+                val idx = playable.indexOfFirst { it.id == item.id }
+                if (idx >= 0) playList(playable, idx) else showToast("No playable tracks on this shelf")
+            }
+        }
+    }
+
+    // --- saved playlists (Core library)
+    var openPlaylist by mutableStateOf<PlaylistUi?>(null)
+    var playlistEntries by mutableStateOf<List<PlaylistEntryUi>>(emptyList())
+    var playlistLoading by mutableStateOf(false)
+
+    fun openSavedPlaylist(p: PlaylistUi) {
+        resetTo("playlist-detail")
+        openPlaylist = p
+        refreshOpenPlaylist()
+    }
+    fun refreshOpenPlaylist() {
+        val p = openPlaylist ?: return
+        playlistLoading = true
+        scope.launch {
+            runCatching { client.call("library_playlist_tracks", mapOf("playlist_id" to p.id)) }
+                .onSuccess { res ->
+                    val list = res.arr()?.items?.mapNotNull { item ->
+                        val o = item.obj() ?: return@mapNotNull null
+                        val t = o["track"]?.obj()?.let(::parseTrack) ?: return@mapNotNull null
+                        PlaylistEntryUi(o["position"].long() ?: 0L, o["added_at"].long() ?: 0L, t)
+                    } ?: emptyList()
+                    SwingUtilities.invokeLater { playlistEntries = list; playlistLoading = false }
+                }
+                .onFailure { e -> SwingUtilities.invokeLater { playlistLoading = false; showToast("Playlist: ${e.message}") } }
+        }
+    }
+    fun createPlaylist(title: String, description: String? = null, openAfter: Boolean = false) {
+        val t = title.trim().ifBlank { "New Playlist" }
+        scope.launch {
+            runCatching {
+                client.call("library_create_playlist", mapOf("title" to t, "description" to description?.takeIf { it.isNotBlank() }))
+            }.onSuccess { res ->
+                refreshLibrary()
+                val p = res.obj()?.let {
+                    PlaylistUi(it["id"].long() ?: 0L, it["title"].str() ?: t, it["description"].str(), it["is_liked"].bool() ?: false, it["source"].str() ?: "local")
+                }
+                showToast("Playlist created: $t")
+                if (openAfter && p != null) SwingUtilities.invokeLater { openSavedPlaylist(p) }
+            }.onFailure { showToast("Create playlist failed: ${it.message}") }
+        }
+    }
+    fun updatePlaylist(id: Long, title: String, description: String?) {
+        scope.launch {
+            runCatching { client.call("library_update_playlist", mapOf("playlist_id" to id, "title" to title, "description" to description)) }
+                .onSuccess {
+                    showToast("Playlist updated")
+                    refreshLibrary(); refreshOpenPlaylist()
+                    SwingUtilities.invokeLater { openPlaylist = openPlaylist?.takeIf { it.id == id }?.copy(title = title, description = description) }
+                }.onFailure { showToast("Rename failed: ${it.message}") }
+        }
+    }
+    fun deletePlaylist(id: Long) {
+        scope.launch {
+            runCatching { client.call("library_delete_playlist", mapOf("playlist_id" to id)) }
+                .onSuccess {
+                    showToast("Playlist deleted")
+                    SwingUtilities.invokeLater { if (openPlaylist?.id == id) { openPlaylist = null; goBack() } }
+                    refreshLibrary()
+                }.onFailure { showToast("Delete failed: ${it.message}") }
+        }
+    }
+    fun addToPlaylist(playlistId: Long, track: Track) {
+        registerKnown(track)
+        scope.launch {
+            runCatching {
+                client.call("library_upsert_track", mapOf("track" to libraryTrackJson(track)))
+                client.call("library_add_to_playlist", mapOf("playlist_id" to playlistId, "track_id" to track.id))
+            }.onSuccess {
+                showToast("Added to playlist: ${track.title}")
+                if (openPlaylist?.id == playlistId) refreshOpenPlaylist()
+            }.onFailure { showToast("Add to playlist failed: ${it.message}") }
+        }
+    }
+    fun removeFromPlaylist(playlistId: Long, position: Long) {
+        scope.launch {
+            runCatching { client.call("library_remove_from_playlist", mapOf("playlist_id" to playlistId, "position" to position)) }
+                .onSuccess { refreshOpenPlaylist() }
+                .onFailure { showToast("Remove failed: ${it.message}") }
+        }
+    }
+    fun playPlaylistEntries(entries: List<PlaylistEntryUi>, start: Int) = playList(entries.map { it.track }, start)
+
+    fun exportPlaylistJson(title: String, description: String?, tracks: List<Track>) {
+        val dialog = java.awt.FileDialog(null as java.awt.Frame?, "Export playlist as JSON", java.awt.FileDialog.SAVE)
+        dialog.file = (title.replace(Regex("[^A-Za-z0-9 _-]"), "").trim().ifBlank { "playlist" }) + ".json"
+        dialog.isVisible = true
+        val file = dialog.file ?: return
+        val dir = dialog.directory ?: return
+        runCatching {
+            File(dir, file).writeText(
+                toJson(mapOf(
+                    "title" to title, "description" to description,
+                    "tracks" to tracks.map { mapOf("id" to it.id, "title" to it.title, "artist" to it.artist, "album" to it.album, "duration_ms" to it.durationMs) },
+                )),
+            )
+            showToast("Exported: $file")
+        }.onFailure { showToast("Export failed: ${it.message}") }
+    }
+    fun importPlaylistJson() {
+        val dialog = java.awt.FileDialog(null as java.awt.Frame?, "Import playlist JSON", java.awt.FileDialog.LOAD)
+        dialog.isVisible = true
+        val file = dialog.file ?: return
+        val dir = dialog.directory ?: return
+        val o = runCatching { parseJson(File(dir, file).readText()).obj() }.getOrNull()
+        if (o == null) { showToast("Invalid playlist JSON"); return }
+        val title = o["title"].str() ?: "Imported playlist"
+        val desc = o["description"].str()
+        val tracks = o["tracks"].arr()?.items?.mapNotNull { item ->
+            val t = item.obj() ?: return@mapNotNull null
+            val id = t["id"].str() ?: return@mapNotNull null
+            Track(id, t["title"].str() ?: "Unknown title", t["artist"].str() ?: "Unknown artist", t["album"].str(), t["duration_ms"].long() ?: 0L, art = artUrlFor(id, null))
+        } ?: emptyList()
+        scope.launch {
+            runCatching {
+                val created = client.call("library_create_playlist", mapOf("title" to title, "description" to desc))
+                val pid = created.obj()?.get("id").long() ?: throw CoreCallException("no playlist id")
+                for (t in tracks) {
+                    client.call("library_upsert_track", mapOf("track" to libraryTrackJson(t)))
+                    client.call("library_add_to_playlist", mapOf("playlist_id" to pid, "track_id" to t.id))
+                }
+                showToast("Imported $title (${tracks.size} tracks)")
+                refreshLibrary()
+            }.onFailure { showToast("Import failed: ${it.message}") }
+        }
+    }
+    fun addTrackByLink(url: String, playlistId: Long?) {
+        val u = url.trim()
+        if (u.isBlank()) return
+        scope.launch {
+            runCatching {
+                val tid = if (u.startsWith("yt:")) u else if (u.length == 11 && !u.contains('/')) "yt:$u" else null
+                val real = if (tid != null) {
+                    val r = runCatching { client.call("resolve_url", mapOf("track_id" to tid)).obj() }.getOrNull()
+                    Track(tid, r?.get("title").str() ?: "Track ${tid.takeLast(6)}", r?.get("artist").str() ?: "YouTube",
+                        durationMs = r?.get("duration_ms").long() ?: 0L, art = artUrlFor(tid, r?.get("thumbnail").str()))
+                } else {
+                    val r = client.call("resolve_url", mapOf("track_id" to "url:$u")).obj()
+                        ?: throw CoreCallException("unsupported link")
+                    Track(r["id"].str() ?: u, r["title"].str() ?: u.take(60), r["artist"].str() ?: "Unknown artist",
+                        durationMs = r["duration_ms"].long() ?: 0L, art = r["thumbnail"].str())
+                }
+                registerKnown(real)
+                client.call("library_upsert_track", mapOf("track" to libraryTrackJson(real)))
+                if (playlistId != null) client.call("library_add_to_playlist", mapOf("playlist_id" to playlistId, "track_id" to real.id))
+                showToast("Added: ${real.title}")
+                if (playlistId != null && openPlaylist?.id == playlistId) refreshOpenPlaylist()
+            }.onFailure { showToast("Add by link failed: ${it.message}") }
+        }
+    }
+
+    // --- local files (My files)
+    var localTracks by mutableStateOf<List<Track>>(emptyList())
+    fun addLocalFiles() {
+        val dialog = java.awt.FileDialog(null as java.awt.Frame?, "Add audio files", java.awt.FileDialog.LOAD)
+        dialog.isMultipleMode = true
+        dialog.isVisible = true
+        val files = dialog.files?.toList() ?: return
+        if (files.isEmpty()) return
+        scope.launch {
+            val added = mutableListOf<Track>()
+            for (f in files) {
+                val clean = f.nameWithoutExtension
+                val guessArtist = if (clean.contains(" - ")) clean.substringBefore(" - ").trim() else "Local file"
+                val guessTitle = if (clean.contains(" - ")) clean.substringAfter(" - ").trim() else clean
+                val t = Track("local:" + f.absolutePath, guessTitle, guessArtist)
+                runCatching {
+                    client.call("library_upsert_track", mapOf("track" to libraryTrackJson(t)))
+                    added.add(t)
+                }
+            }
+            SwingUtilities.invokeLater {
+                localTracks = (localTracks + added).distinctBy { it.id }
+                showToast("Added ${added.size} local file(s)")
+            }
+        }
+    }
+    fun searchLocalFiles(query: String) {
+        val q = query.trim()
+        if (q.isEmpty()) return
+        scope.launch {
+            runCatching { client.call("search_local", mapOf("query" to q)) }.onSuccess { res ->
+                val found = res.arr()?.items?.mapNotNull { it.obj()?.let(::parseTrack) } ?: emptyList()
+                if (found.isNotEmpty()) SwingUtilities.invokeLater { localTracks = (localTracks + found).distinctBy { it.id } }
+            }
+        }
+    }
+
+    // --- queue editing through queue_replace
+    fun removeFromQueue(index: Int) {
+        if (index !in queue.indices) return
+        val next = queue.toList().toMutableList().also { it.removeAt(index) }
+        if (next.isEmpty()) clearQueue() else reorderQueue(next)
+    }
+    fun clearQueue() {
+        scope.launch {
+            runCatching { client.call("queue_clear") }
+            refreshQueueBlocking()
+            SwingUtilities.invokeLater { current = null; currentId = null; playing = false; playbackState = "idle"; positionMs = 0; durationMs = 0 }
+        }
+    }
+
+    // --- saved albums (UI-local, persisted in ui-settings.json)
+    var savedAlbums by mutableStateOf<List<AlbumUi>>(emptyList())
+    fun loadSavedAlbums() {
+        val raw = readUiSettings()["saved_albums"] ?: return
+        runCatching {
+            val list = parseJson(raw).arr()?.items?.mapNotNull { it.obj()?.let(::parseAlbumHitObj) } ?: emptyList()
+            SwingUtilities.invokeLater { savedAlbums = list }
+        }
+    }
+    private fun parseAlbumHitObj(o: J.Obj) = AlbumUi(
+        o["browse_id"].str() ?: "", o["title"].str() ?: "", o["artist"].str(), o["year"].str(), o["thumb"].str(), o["track_count"].long(),
+    )
+    fun toggleSavedAlbum(a: AlbumUi) {
+        val exists = savedAlbums.any { it.browseId == a.browseId }
+        val next = if (exists) savedAlbums.filter { it.browseId != a.browseId } else savedAlbums + a
+        savedAlbums = next
+        val map = readUiSettings().toMutableMap()
+        map["saved_albums"] = toJson(next.map { mapOf("browse_id" to it.browseId, "title" to it.title, "artist" to it.artist, "year" to it.year, "thumb" to it.thumb, "track_count" to it.trackCount) })
+        writeUiSettings(map)
+        showToast(if (exists) "Removed from albums" else "Saved to albums")
+    }
+
 }

@@ -1,12 +1,8 @@
-// infi-G desktop shell — Riff-exact design tokens (Tier A+B UI copy).
-//
-// Values transcribed from Riff's renderer CSS custom properties
-// (`styles.css` :root, Material 3 token ladder) and reimplemented in
-// Compose. Riff is MIT-licensed; no code is copied — measurements and
-// colour values are data, recorded here as the provenance note.
-// Font: Inter (SIL OFL 1.1, see resources/fonts/OFL.txt), substituted
-// for Riff's proprietary Google Sans per owner decision; a font
-// picker lands in Settings later.
+// Riff-exact design tokens, transcribed from Riff v44.1.1 styles.css
+// (MIT, rootscripts) and its computed 1280x800 reference. Riff renders
+// with body zoom 0.945 and font-scale 1.1875; ScaleProvider applies the
+// same 0.945 base density so every measurement below is the literal CSS
+// value from Riff. Font: Inter (SIL OFL), substituted for Google Sans.
 
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.tween
@@ -16,37 +12,35 @@ import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 
 object Tokens {
-    // Material 3 surface ladder (Riff :root, exact hex).
-    val BgSolid = Color(0xFF121214)
-    val Lowest = Color(0xFF0D0E0F)
-    val Low = Color(0xFF1A1B1E)
-    val Container = Color(0xFF1E1F22)
-    val High = Color(0xFF28292C)
-    val Highest = Color(0xFF333438)
-    val Bright = Color(0xFF38383A)
+    // Riff "obsidian lavender" Material 3 ladder (computed 2026-12-16).
+    val BgSolid = Color(0xFF0A0A0A)
+    val Lowest = Color(0xFF080808)
+    val Low = Color(0xFF0D0D0D)          // main content card
+    val Container = Color(0xFF121212)     // sidebar / cards
+    val High = Color(0xFF171717)
+    val Highest = Color(0xFF1C1C1C)
+    val Bright = Color(0xFF2A2A2A)
 
-    val Primary = Color(0xFF1DB954)
-    val OnPrimary = Color(0xFF003915)
-    val PrimaryContainer = Color(0xFF005321)
-    val OnPrimaryContainer = Color(0xFF6FFBBE)
-    val SecondaryContainer = Color(0xFF4A4458)
-    val OnSecondaryContainer = Color(0xFFE8DEF8)
-    val Error = Color(0xFFF2B8B5)
-    val OnError = Color(0xFF601410)
+    val Primary = Color(0xFFA49FE0)
+    val OnPrimary = Color(0xFF211D49)
+    val PrimaryContainer = Color(0x2EA49FE0) // rgba(164,159,224,.18)
+    val OnPrimaryContainer = Color(0xFFA49FE0)
+    val SecondaryContainer = Color(0xFF32313F)
+    val OnSecondaryContainer = Color(0xFFD0CFE3)
+    val Error = Color(0xFFFFB4AB)
+    val OnError = Color(0xFF690005)
 
-    val OnSurface = Color(0xFFE6E6E8)
-    val OnSurfaceVariant = Color(0xFFCAC4D0)
-    val Outline = Color(0xFF938F99)
-    val OutlineVariant = Color(0xFF49454F)
+    val OnSurface = Color(0xFFE2E2E9)
+    val OnSurfaceVariant = Color(0xFFC4C6D0)
+    val Outline = Color(0xFF8E8E99)
+    val OutlineVariant = Color(0xFF3A3A42)
 
-    // Legacy aliases (previous spike names) mapped onto the ladder.
+    // Aliases kept for shared components.
     val Canvas = BgSolid
     val Surface = Low
     val Card = Container
@@ -54,36 +48,51 @@ object Tokens {
     val Hairline = OutlineVariant
     val TextPrimary = OnSurface
     val TextSecondary = OnSurfaceVariant
-    val TextMuted = Color(0xFF938F99)
+    val TextMuted = Outline
     val Negative = Error
     val Warning = Color(0xFFFFA42B)
     val Info = Color(0xFF539DF5)
     val AccentDefault = Primary
 
-    // Geometry (Riff measurements).
-    val PagePad = 24.dp
-    val SidebarDefault = 288.dp
+    // Riff geometry (CSS px, unzoomed).
+    val TitleBarHeight = 40.dp
+    val TopNavHeight = 64.dp
+    val SidebarWidth = 288.dp
+    val SidebarRail = 80.dp
     val SidebarMin = 200.dp
     val SidebarMax = 420.dp
+    val RightPanelWidth = 340.dp
+    val PlaybarHeight = 96.dp
+    val AppGap = 8.dp
+    val PagePad = 20.dp
+    val CardRadius = 28.dp
+    val RightPanelRadius = 28.dp
+    val MiniPlayerHeight = 96.dp
+
+    // Legacy geometry names used by older shared code.
+    val SidebarDefault = SidebarWidth
     val EngineWidth = 435.dp
-    val EngineGap = 16.dp
-    val ShelfArt = 168.dp
+    val EngineGap = AppGap
+    val ShelfArt = 180.dp
     val Gap = 16.dp
-    val CardRadius = 16.dp
-    val MiniPlayerHeight = 84.dp
-    val TitleBarHeight = 52.dp
-    val RailWidth = SidebarDefault
-    val RailCollapsed = 76.dp
+    val RailWidth = SidebarWidth
+    val RailCollapsed = SidebarRail
+
+    // Type sizes after Riff's 1.1875 font scale.
+    val FsRoot = 19f
+    val FsH2 = 26.125f
+    val FsCardTitle = 15.5f
+    val FsBody = 15.44f
+    val FsTrackTitle = 16.625f
+    val FsTrackSub = 14.25f
+    val FsSmall = 14.25f
 }
 
-// Corner-radius scale from Settings (Riff "Corner radius" option:
-// Default / Sharp / Extra round). Multiplies every shaped surface.
 val LocalRadiusScale = staticCompositionLocalOf { 1f }
 
 @Composable
 fun R(dp: Dp): Dp = dp * LocalRadiusScale.current
 
-// Material 3 motion tokens (Riff :root --transition-*).
 object Motion {
     val Emphasized = CubicBezierEasing(0.2f, 0f, 0f, 1f)
     val HoverInEasing = CubicBezierEasing(0.1f, 0.9f, 0.2f, 1f)
@@ -97,8 +106,6 @@ object Motion {
     fun <T> hoverOut() = tween<T>(100, easing = Emphasized)
 }
 
-// Inter (OFL): Compose Desktop loads every font file in the
-// classpath resource directory "fonts" (src/main/resources/fonts).
 @OptIn(androidx.compose.ui.text.ExperimentalTextApi::class)
 private fun loadInterFamily(): FontFamily = FontFamily("fonts")
 
@@ -121,13 +128,16 @@ fun interTypography(): androidx.compose.material3.Typography {
     )
 }
 
-/** Applies Settings → Interface scale options (UI scale + font scale). */
+/** Riff body zoom 0.945 plus Settings → UI scale and Font scale. */
 @Composable
 fun ScaleProvider(uiScale: Float, fontScale: Float, radiusScale: Float, content: @Composable () -> Unit) {
     val base = LocalDensity.current
     val scaled = androidx.compose.ui.unit.Density(
-        density = base.density * uiScale,
-        fontScale = base.fontScale * fontScale,
+        // Riff default UI scale is 105% (body zoom = 0.9 * uiScale).
+        density = base.density * 0.9f * uiScale,
+        // Riff's body has font-scale 1.1875; CSS rules sized in em/rem or with
+        // calc(px * var(--font-scale)) render at that factor inside the zoomed body.
+        fontScale = fontScale * 1.1875f,
     )
     CompositionLocalProvider(
         LocalDensity provides scaled,
