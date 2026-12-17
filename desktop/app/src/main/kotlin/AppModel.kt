@@ -1086,6 +1086,9 @@ class AppModel {
 
     // --- settings modal (Riff #view-settings overlay)
     var settingsOpen by mutableStateOf(false)
+    var karaokeOpen by mutableStateOf(false)
+    fun openKaraoke() { karaokeOpen = true }
+    fun closeKaraoke() { karaokeOpen = false }
     var settingsCategory by mutableStateOf("interface")
     fun openSettings(category: String? = null) {
         if (category != null) settingsCategory = category

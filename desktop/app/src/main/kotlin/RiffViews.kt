@@ -103,7 +103,7 @@ fun RiffDiscoverView(
                 Spacer(Modifier.height(22.dp))
             }
         }
-        if (model.homeLoading && model.homeShelves.isEmpty()) RiffLoading()
+        if (model.homeLoading && model.homeShelves.isEmpty()) HomeSkeleton()
         model.homeError?.let { err ->
             Spacer(Modifier.height(12.dp))
             Text(err, color = Tokens.Error, fontSize = 12.sp)
@@ -257,7 +257,7 @@ private fun SearchResultsView(model: AppModel, settings: UiSettings, query: Stri
 
         val res = model.searchResults
         if (model.searchLoading && res == null) {
-            RiffLoading()
+            DetailSkeleton()
             return@Column
         }
         model.searchError?.let {
@@ -599,7 +599,7 @@ fun RiffSavedPlaylistView(model: AppModel) {
         )
         Spacer(Modifier.height(14.dp))
         if (model.playlistLoading && model.playlistEntries.isEmpty()) {
-            RiffLoading()
+            DetailSkeleton()
         } else if (shown.isEmpty()) {
             RiffEmpty(if (model.playlistEntries.isEmpty()) "This playlist is empty. Add tracks by link or from any song's options." else "No matches in playlist")
         } else {
@@ -669,7 +669,7 @@ fun RiffRemotePlaylistView(model: AppModel) {
         RiffIconButton(RiffIcons.back, onClick = { model.goBack() }, size = 36.dp, iconSize = 18.dp, bg = Tokens.Container)
         Spacer(Modifier.height(12.dp))
         if (model.detailLoading) {
-            RiffLoading()
+            DetailSkeleton()
             return@Column
         }
         if (detail == null) {
@@ -727,7 +727,7 @@ fun RiffAlbumView(model: AppModel) {
         RiffIconButton(RiffIcons.back, onClick = { model.goBack() }, size = 36.dp, iconSize = 18.dp, bg = Tokens.Container)
         Spacer(Modifier.height(12.dp))
         if (model.detailLoading) {
-            RiffLoading()
+            DetailSkeleton()
             return@Column
         }
         if (detail == null) {
@@ -804,7 +804,7 @@ fun RiffArtistView(model: AppModel) {
     var tab by remember { mutableStateOf("tracks") }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(bottom = 32.dp)) {
         if (model.detailLoading) {
-            RiffLoading()
+            DetailSkeleton()
             return@Column
         }
         if (detail == null) {
@@ -854,6 +854,7 @@ fun RiffArtistView(model: AppModel) {
             ArtistTab("Albums", tab == "albums", RiffIcons.disc) { tab = "albums" }
         }
         Spacer(Modifier.height(16.dp))
+        RiffPaneEnter(tab) {
         if (tab == "tracks") {
             Text("Popular Songs", color = Tokens.OnSurface, fontSize = 20.sp, fontWeight = FontWeight.Bold)
             Spacer(Modifier.height(10.dp))
@@ -886,6 +887,7 @@ fun RiffArtistView(model: AppModel) {
                 RiffEmpty("No albums")
             }
         }
+        }
     }
 }
 
@@ -903,5 +905,53 @@ private fun ArtistTab(label: String, active: Boolean, icon: ImageVector, onClick
     ) {
         Icon(icon, null, Modifier.size(16.dp), tint = if (active) Tokens.OnSecondaryContainer else Tokens.OnSurfaceVariant)
         Text(label, color = if (active) Tokens.OnSecondaryContainer else Tokens.OnSurfaceVariant, fontSize = 14.sp, fontWeight = if (active) FontWeight.Bold else FontWeight.Medium)
+    }
+}
+
+@Composable
+private fun HomeSkeleton() {
+    Column(Modifier.fillMaxWidth()) {
+        repeat(2) {
+            RiffSkeleton(Modifier.width(180.dp).height(26.dp), RoundedCornerShape(8.dp))
+            Spacer(Modifier.height(16.dp))
+            Row(
+                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(16.dp),
+            ) {
+                repeat(6) {
+                    Column(Modifier.width(148.dp)) {
+                        RiffSkeleton(Modifier.size(148.dp), RoundedCornerShape(16.dp))
+                        Spacer(Modifier.height(10.dp))
+                        RiffSkeleton(Modifier.width(112.dp).height(14.dp), RoundedCornerShape(6.dp))
+                        Spacer(Modifier.height(6.dp))
+                        RiffSkeleton(Modifier.width(80.dp).height(12.dp), RoundedCornerShape(6.dp))
+                    }
+                }
+            }
+            Spacer(Modifier.height(28.dp))
+        }
+    }
+}
+
+@Composable
+private fun DetailSkeleton() {
+    Column(Modifier.fillMaxWidth()) {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(22.dp)) {
+            RiffSkeleton(Modifier.size(180.dp), RoundedCornerShape(18.dp))
+            Column(Modifier.weight(1f)) {
+                RiffSkeleton(Modifier.width(84.dp).height(22.dp), RoundedCornerShape(11.dp))
+                Spacer(Modifier.height(12.dp))
+                RiffSkeleton(Modifier.width(280.dp).height(30.dp), RoundedCornerShape(8.dp))
+                Spacer(Modifier.height(12.dp))
+                RiffSkeleton(Modifier.width(160.dp).height(14.dp), RoundedCornerShape(6.dp))
+                Spacer(Modifier.height(18.dp))
+                RiffSkeleton(Modifier.width(120.dp).height(40.dp), RoundedCornerShape(28.dp))
+            }
+        }
+        Spacer(Modifier.height(24.dp))
+        repeat(7) {
+            RiffSkeleton(Modifier.fillMaxWidth().height(58.dp), RoundedCornerShape(10.dp))
+            Spacer(Modifier.height(8.dp))
+        }
     }
 }

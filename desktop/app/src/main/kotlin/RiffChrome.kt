@@ -3,6 +3,12 @@
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -55,6 +61,7 @@ import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -615,6 +622,9 @@ fun RiffRightPanel(
     onKaraoke: () -> Unit,
 ) {
     val current = model.current
+    val settings = LocalRiffSettings.current
+    val perf = settings?.performanceMode == true
+    var modeWord by remember { mutableStateOf((settings?.value("lyricsMode", "word") ?: "word") != "line") }
     Box(
         Modifier
             .width(width)
@@ -629,18 +639,19 @@ fun RiffRightPanel(
             ) {
                 Spacer(Modifier.weight(1.95f))
                 Box(
-                    Modifier.fillMaxWidth().aspectRatio(1f).clip(RoundedCornerShape(20.dp)).background(Tokens.Container),
+                    Modifier.size(220.dp).clip(RoundedCornerShape(20.dp)).background(Tokens.Container),
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(RiffIcons.playCircle, null, Modifier.size(40.dp), tint = Color(0xFF8E9099))
                 }
-                Spacer(Modifier.height(6.dp))
+                Spacer(Modifier.height(22.dp))
                 Text(
-                    "No track playing", color = Tokens.OnSurface, fontSize = 25.sp,
-                    fontWeight = FontWeight.Bold, textAlign = TextAlign.Center,
+                    "No track playing", color = Tokens.OnSurface, fontSize = 16.sp,
+                    fontWeight = FontWeight.Medium, textAlign = TextAlign.Center,
                 )
+                Spacer(Modifier.height(4.dp))
                 Text(
-                    "Select a track to listen", color = Tokens.OnSurfaceVariant, fontSize = 15.sp,
+                    "Select a track to listen", color = Tokens.OnSurfaceVariant, fontSize = 12.sp,
                     textAlign = TextAlign.Center,
                 )
                 Spacer(Modifier.weight(1f))
@@ -658,37 +669,72 @@ fun RiffRightPanel(
                     Spacer(Modifier.width(6.dp))
                     RiffIconButton(RiffIcons.expand, onClick = onKaraoke, size = 32.dp, iconSize = 16.dp, tint = Tokens.OnSurface)
                     Spacer(Modifier.width(6.dp))
+                    val pillSrc = remember { MutableInteractionSource() }
+                    val pillHover by pillSrc.collectIsHoveredAsState()
                     Box(
                         Modifier
                             .height(28.dp)
                             .clip(RoundedCornerShape(percent = 50))
-                            .background(Tokens.Container)
+                            .background(if (pillHover) Tokens.Highest else Tokens.Container)
+                            .hoverable(pillSrc)
+                            .clickable(interactionSource = pillSrc, indication = null) {
+                                modeWord = !modeWord
+                                settings?.setValue("lyricsMode", if (modeWord) "word" else "line")
+                            }
                             .padding(horizontal = 12.dp),
                         contentAlignment = Alignment.Center,
                     ) {
-                        Text("Word", color = Tokens.OnSurfaceVariant, fontSize = 11.sp, fontWeight = FontWeight.Medium)
+                        Text(
+                            if (modeWord) "Word" else "Line",
+                            color = if (pillHover) Tokens.OnSurface else Tokens.OnSurfaceVariant,
+                            fontSize = 11.sp, fontWeight = FontWeight.Medium,
+                        )
                     }
                     Spacer(Modifier.width(6.dp))
                     RiffIconButton(RiffIcons.x, onClick = onClose, size = 32.dp, iconSize = 16.dp, tint = Tokens.OnSurface)
                 }
                 Spacer(Modifier.height(14.dp))
-                RiffArtwork(
-                    url = current.art, fallbackKey = current.id,
-                    modifier = Modifier.fillMaxWidth().aspectRatio(1f),
-                    radius = 20.dp, iconSize = 48.dp,
+                // Riff right-panel-artwork-box: 220px cover-container + meta,
+                // centered, gap 16px. vinylSpin turns the cover into a circle
+                // (border-radius transition --transition-m3) that rotates once
+                // every 3s while playing (.cover-container.spinning).
+                val vinyl = settings?.flag("vinylSpin", false) == true
+                val coverRadius by animateDpAsState(
+                    targetValue = if (vinyl) 110.dp else 20.dp,
+                    animationSpec = if (perf) tween(0) else tween(400, easing = Motion.Emphasized),
+                    label = "coverRadius",
                 )
-                Spacer(Modifier.height(14.dp))
-                Text(
-                    current.title, color = Tokens.OnSurface, fontSize = 17.sp, fontWeight = FontWeight.SemiBold,
-                    maxLines = 1, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center,
-                    modifier = Modifier.fillMaxWidth(),
+                val spinTr = rememberInfiniteTransition(label = "vinylSpin")
+                val angle by spinTr.animateFloat(
+                    initialValue = 0f, targetValue = 360f,
+                    animationSpec = infiniteRepeatable(tween(3000, easing = LinearEasing)),
+                    label = "vinylAngle",
                 )
-                Spacer(Modifier.height(4.dp))
-                Text(
-                    current.artist, color = Tokens.OnSurfaceVariant, fontSize = 12.5.sp,
-                    maxLines = 1, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center,
-                    modifier = Modifier.fillMaxWidth(),
-                )
+                val rotation = if (vinyl && model.playing && !perf) angle else 0f
+                Column(
+                    Modifier.fillMaxWidth(),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    Box(Modifier.size(220.dp), contentAlignment = Alignment.Center) {
+                        RiffArtwork(
+                            url = current.art, fallbackKey = current.id,
+                            modifier = Modifier.size(220.dp).graphicsLayer { rotationZ = rotation },
+                            radius = coverRadius, iconSize = 48.dp,
+                        )
+                    }
+                    Spacer(Modifier.height(16.dp))
+                    Text(
+                        current.title, color = Tokens.OnSurface, fontSize = 16.sp, fontWeight = FontWeight.Medium,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        current.artist, color = Tokens.OnSurfaceVariant, fontSize = 12.sp,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
                 Spacer(Modifier.height(14.dp))
                 LyricsPane(model)
             }
@@ -716,15 +762,7 @@ private fun MiniActionPill(text: String, onClick: () -> Unit) {
 
 @Composable
 private fun ColumnScope.LyricsPane(model: AppModel) {
-    val scroll = rememberScrollState()
-    val density = LocalDensity.current
     val lines = model.lyrics
-    val activeIndex = if (lines.isEmpty()) -1 else lines.indexOfLast { (it.startMs ?: 0L) <= model.positionMs }.coerceAtLeast(0)
-    LaunchedEffect(activeIndex) {
-        if (activeIndex > 0) {
-            runCatching { scroll.animateScrollTo((activeIndex * 44 * density.density).toInt()) }
-        }
-    }
     when (model.lyricsState) {
         "loading" -> RiffLoading()
         "instrumental" -> Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
@@ -741,28 +779,10 @@ private fun ColumnScope.LyricsPane(model: AppModel) {
             Spacer(Modifier.height(10.dp))
             RiffOutlineButton("Retry", onClick = { model.retryLyrics() })
         }
-        "ok" -> Column(
-            Modifier.fillMaxWidth().weight(1f).verticalScroll(scroll).padding(top = 4.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-        ) {
-            lines.forEachIndexed { i, line ->
-                val active = i == activeIndex
-                Text(
-                    line.text.ifBlank { "♪" },
-                    color = if (active) Tokens.Primary else Tokens.OnSurfaceVariant,
-                    fontSize = if (active) 18.sp else 16.sp,
-                    fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
-                    textAlign = TextAlign.Center,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable(
-                            interactionSource = remember { MutableInteractionSource() },
-                            indication = null,
-                        ) { line.startMs?.let { model.seekTo(it) } }
-                        .padding(vertical = 7.dp, horizontal = 4.dp),
-                )
-            }
-            Spacer(Modifier.height(16.dp))
+        "ok" -> if (lines.isEmpty()) {
+            Box(Modifier.fillMaxWidth().weight(1f))
+        } else {
+            RiffLyricsLines(model, Modifier.fillMaxWidth().weight(1f))
         }
         else -> Box(Modifier.fillMaxWidth().weight(1f))
     }
@@ -971,26 +991,69 @@ fun RiffPlaybar(
 
 // ------------------------------------------------------------ overlays/dialogs
 
+// Riff .riff-toast droplet: enter 340ms cubic-bezier(0.22, 1.35, 0.36, 1)
+// from opacity 0, translateY(-100%) scaleY(.4) scaleX(.75) through 65%
+// overshoot scaleY(1.06) scaleX(.97) to rest; exit 200ms cubic-bezier(0.4,0,1,1)
+// back up to -100% scaleY(.5) scaleX(.8) opacity 0.
 @Composable
 fun RiffToastHost(toast: ToastData?) {
-    Box(Modifier.fillMaxSize().padding(bottom = 116.dp), contentAlignment = Alignment.BottomCenter) {
-        AnimatedVisibility(
-            visible = toast != null,
-            enter = fadeIn() + slideInVertically { it / 2 },
-            exit = fadeOut() + slideOutVertically { it / 2 },
-        ) {
-            if (toast != null) {
-                Box(
-                    Modifier
-                        .clip(RoundedCornerShape(percent = 50))
-                        .background(Color(0xFF202024))
-                        .padding(horizontal = 20.dp, vertical = 12.dp),
-                ) {
-                    Text(toast.message, color = Tokens.OnSurface, fontSize = 13.sp, fontWeight = FontWeight.Medium)
-                }
+    val perf = LocalRiffSettings.current?.performanceMode == true
+    var shown by remember { mutableStateOf<ToastData?>(toast) }
+    var boxH by remember { mutableStateOf(0) }
+    val enter = remember { Animatable(if (toast != null) 1f else 0f) }
+    var closing by remember { mutableStateOf(false) }
+    LaunchedEffect(toast?.id) {
+        if (toast != null) {
+            shown = toast
+            closing = false
+            if (perf) enter.snapTo(1f)
+            else {
+                enter.snapTo(0f)
+                enter.animateTo(1f, tween(340, easing = LinearEasing))
             }
+        } else if (shown != null) {
+            closing = true
+            if (perf) enter.snapTo(0f)
+            else enter.animateTo(0f, tween(200, easing = androidx.compose.animation.core.CubicBezierEasing(0.4f, 0f, 1f, 1f)))
+            shown = null
+            closing = false
         }
     }
+    val current = shown ?: return
+    Box(Modifier.fillMaxSize().padding(bottom = 116.dp), contentAlignment = Alignment.BottomCenter) {
+        if (closing) {
+            val e = 1f - enter.value
+            Box(
+                Modifier.onSizeChanged { boxH = it.height }.graphicsLayer {
+                    alpha = 1f - e
+                    translationY = -boxH * e
+                    scaleY = 1f - 0.5f * e
+                    scaleX = 1f - 0.2f * e
+                }.clip(RoundedCornerShape(percent = 50)).background(Color(0xFF202024))
+                    .padding(horizontal = 20.dp, vertical = 12.dp),
+            ) { ToastText(current) }
+        } else {
+            val f = enter.value
+            val a = (f / 0.65f).coerceAtMost(1f)
+            val sY = if (f < 0.65f) 0.4f + 0.66f * (f / 0.65f) else 1.06f - 0.06f * ((f - 0.65f) / 0.35f)
+            val sX = if (f < 0.65f) 0.75f + 0.22f * (f / 0.65f) else 0.97f + 0.03f * ((f - 0.65f) / 0.35f)
+            Box(
+                Modifier.onSizeChanged { boxH = it.height }.graphicsLayer {
+                    alpha = a
+                    translationY = -boxH * (1f - a)
+                    scaleY = sY
+                    scaleX = sX
+                    transformOrigin = androidx.compose.ui.graphics.TransformOrigin(0.5f, 0f)
+                }.clip(RoundedCornerShape(percent = 50)).background(Color(0xFF202024))
+                    .padding(horizontal = 20.dp, vertical = 12.dp),
+            ) { ToastText(current) }
+        }
+    }
+}
+
+@Composable
+private fun ToastText(toast: ToastData) {
+    Text(toast.message, color = Tokens.OnSurface, fontSize = 13.sp, fontWeight = FontWeight.Medium)
 }
 
 @Composable

@@ -275,7 +275,7 @@ fun App(model: AppModel, awtWindow: java.awt.Frame, onClose: () -> Unit) {
                                                 onClose = { rightPanelOpen = false },
                                                 onEditLyrics = { model.showToast("Lyrics editing is not available in Core yet") },
                                                 onSyncLyrics = { model.retryLyrics() },
-                                                onKaraoke = { rightPanelOpen = !rightPanelOpen },
+                                                onKaraoke = { model.openKaraoke() },
                                             )
                                         }
                                     }
@@ -305,7 +305,7 @@ fun App(model: AppModel, awtWindow: java.awt.Frame, onClose: () -> Unit) {
                     }
 
                     // ---- overlays
-                    RiffLoadingOverlay(model.detailLoading || (model.homeLoading && model.homeShelves.isEmpty()))
+                    RiffLoadingOverlay(false)
                     RiffSettingsOverlay(
                         visible = model.settingsOpen,
                         model = model,
@@ -317,6 +317,7 @@ fun App(model: AppModel, awtWindow: java.awt.Frame, onClose: () -> Unit) {
                         onAccent = { model.showToast("Accent: $it") },
                         onConfigureMesh = { showMeshConfig = true },
                     )
+                    RiffTvKaraoke(model, settings, model.karaokeOpen) { model.closeKaraoke() }
                     RiffToastHost(model.toast)
                     RiffPresetDialog(model, showPresets) { showPresets = false }
                     RiffShortcutsDialog(false) {}
@@ -389,7 +390,10 @@ fun main() = application {
         undecorated = true,
         onKeyEvent = { e ->
             if (e.type == KeyEventType.KeyDown) {
-                if (e.key == Key.Escape && model.settingsOpen) {
+                if (e.key == Key.Escape && model.karaokeOpen) {
+                    model.closeKaraoke()
+                    true
+                } else if (e.key == Key.Escape && model.settingsOpen) {
                     model.closeSettings()
                     true
                 } else if (e.isCtrlPressed) {

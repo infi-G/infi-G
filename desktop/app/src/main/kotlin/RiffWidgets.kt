@@ -3,6 +3,11 @@
 // pill range sliders, search boxes, artwork, track rows and cover cards.
 
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.tween
@@ -14,6 +19,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.drag
+import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
@@ -41,11 +47,14 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -53,6 +62,7 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.PathFillType
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -75,7 +85,9 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Popup
 import androidx.compose.ui.window.PopupProperties
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import androidx.compose.ui.input.pointer.pointerInput
+import kotlin.math.hypot
 import kotlin.math.roundToInt
 
 /** Riff's `body.sidebar-expanded` uses --panel-bg #111111; right panel #0f0f0f. */
@@ -123,6 +135,7 @@ fun RiffIconButton(
             .size(size)
             .clip(RoundedCornerShape(radius))
             .background(fill)
+            .riffRipple(tint, enabled)
             .hoverable(src, enabled)
             .clickable(interactionSource = src, indication = null, enabled = enabled, onClick = onClick),
         contentAlignment = Alignment.Center,
@@ -182,6 +195,7 @@ fun RiffPrimaryButton(
             .height(if (compact) 32.dp else 40.dp)
             .clip(RoundedCornerShape(radius))
             .background(bg)
+            .riffRipple(fg, enabled)
             .hoverable(src)
             .clickable(interactionSource = src, indication = null, enabled = enabled, onClick = onClick)
             .padding(horizontal = if (compact) 14.dp else 24.dp),
@@ -230,6 +244,7 @@ fun RiffOutlineButton(
             .height(if (compact) 32.dp else 40.dp)
             .clip(RoundedCornerShape(radius))
             .background(bg)
+            .riffRipple(Tokens.OnSurfaceVariant, enabled)
             .hoverable(src)
             .clickable(interactionSource = src, indication = null, enabled = enabled, onClick = onClick)
             .padding(horizontal = if (compact) 14.dp else 20.dp),
@@ -662,6 +677,7 @@ fun RiffTrackRow(
                     else -> Color.Transparent
                 },
             )
+            .riffRipple(Tokens.OnSurface)
             .hoverable(src)
             .clickable(interactionSource = src, indication = null, onClick = onClick)
             .padding(horizontal = 18.dp, vertical = 10.dp),
@@ -912,5 +928,97 @@ fun RiffViewEnter(key: Any, content: @Composable () -> Unit) {
         scaleX = sc
         scaleY = sc
         transformOrigin = TransformOrigin(0.5f, 0f)
+    }) { content() }
+}
+
+// ------------------------------------------------------------ ripple/shimmer
+
+// Riff click ripple: .ripple 550ms cubic-bezier(.2, 0, 0, 1), scale(0) -> 1,
+// opacity .16 -> 0, blur 2px, spawned at the pointer inside the clipped host.
+@Composable
+fun Modifier.riffRipple(color: Color = Tokens.OnSurface, enabled: Boolean = true): Modifier {
+    val perf = LocalRiffSettings.current?.performanceMode == true
+    if (perf || !enabled) return this
+    val scope = rememberCoroutineScope()
+    val progress = remember { Animatable(0f) }
+    var center by remember { mutableStateOf(Offset.Zero) }
+    return this
+        .pointerInput(enabled) {
+            awaitEachGesture {
+                val down = awaitFirstDown(requireUnconsumed = false)
+                center = down.position
+                scope.launch {
+                    progress.snapTo(0f)
+                    progress.animateTo(1f, tween(550, easing = Motion.Emphasized))
+                }
+                waitForUpOrCancellation()
+            }
+        }
+        .drawBehind {
+            val p = progress.value
+            if (p <= 0f || p >= 1f) return@drawBehind
+            val c = center
+            val dx = maxOf(c.x, size.width - c.x)
+            val dy = maxOf(c.y, size.height - c.y)
+            val maxR = hypot(dx.toDouble(), dy.toDouble()).toFloat()
+            val radius = (maxR * p).coerceAtLeast(1f)
+            val a = 0.16f * (1f - p)
+            drawCircle(
+                brush = Brush.radialGradient(
+                    colors = listOf(color.copy(alpha = a), color.copy(alpha = a * 0.9f), Color.Transparent),
+                    center = c,
+                    radius = radius,
+                ),
+                radius = radius,
+                center = c,
+            )
+        }
+}
+
+// Riff .skeleton-shimmer: container-high base with a white 8% gradient band
+// sweeping left to right over 1.4s (shimmerWave). Off in performance mode.
+@Composable
+fun Modifier.riffShimmer(): Modifier {
+    val perf = LocalRiffSettings.current?.performanceMode == true
+    val tr = rememberInfiniteTransition(label = "shimmer")
+    val phase by tr.animateFloat(
+        initialValue = -1f, targetValue = 1f,
+        animationSpec = infiniteRepeatable(tween(1400, easing = LinearEasing)),
+        label = "shimmerPhase",
+    )
+    return drawWithContent {
+        drawContent()
+        if (perf) return@drawWithContent
+        val w = size.width.coerceAtLeast(1f)
+        val x = phase * w
+        drawRect(
+            brush = Brush.linearGradient(
+                colors = listOf(Color.Transparent, Color.White.copy(alpha = 0.08f), Color.Transparent),
+                start = Offset(x - w * 0.5f, 0f),
+                end = Offset(x + w * 0.5f, 0f),
+            ),
+        )
+    }
+}
+
+@Composable
+fun RiffSkeleton(modifier: Modifier = Modifier, shape: Shape = RoundedCornerShape(12.dp)) {
+    Box(modifier.clip(shape).background(Tokens.Highest).riffShimmer())
+}
+
+// Riff artistPaneSlideIn: 260ms cubic-bezier(0.2, 0, 0, 1) both, from
+// opacity 0, translateY(10px), scale(0.99) to rest.
+@Composable
+fun RiffPaneEnter(key: Any, modifier: Modifier = Modifier, content: @Composable () -> Unit) {
+    val perf = LocalRiffSettings.current?.performanceMode == true
+    val progress = remember(key) { Animatable(if (perf) 1f else 0f) }
+    LaunchedEffect(key) { if (!perf) progress.animateTo(1f, tween(260, easing = Motion.Emphasized)) }
+    Box(modifier.graphicsLayer {
+        val p = progress.value
+        alpha = p
+        translationY = (1f - p) * 10.dp.toPx()
+        val sc = 0.99f + 0.01f * p
+        scaleX = sc
+        scaleY = sc
     }) { content() }
 }
