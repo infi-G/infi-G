@@ -17,6 +17,7 @@ import androidx.compose.foundation.gestures.drag
 import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
@@ -57,6 +58,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
@@ -98,11 +100,29 @@ fun RiffIconButton(
 ) {
     val src = remember { MutableInteractionSource() }
     val hovered by src.collectIsHoveredAsState()
+    val pressed by src.collectIsPressedAsState()
+    val perf = LocalRiffSettings.current?.performanceMode == true
+    // Riff: --hl .18s ease (hover 8%, pressed 12%), border-radius .22s
+    // cubic-bezier(.2, 0, 0, 1): round buttons go 50% -> 40% on hover.
+    val fill by animateColorAsState(
+        targetValue = when {
+            !enabled -> bg
+            pressed -> Tokens.OnSurface.copy(alpha = 0.12f)
+            hovered -> hoverBg
+            else -> bg
+        },
+        animationSpec = Motion.fast(), label = "iconFill",
+    )
+    val radius by animateDpAsState(
+        targetValue = size * if (hovered && enabled && !perf) 0.40f else 0.50f,
+        animationSpec = tween(if (perf) 0 else 220, easing = Motion.Emphasized),
+        label = "iconRadius",
+    )
     Box(
         modifier
             .size(size)
-            .clip(shape)
-            .background(if (hovered && enabled) hoverBg else bg)
+            .clip(RoundedCornerShape(radius))
+            .background(fill)
             .hoverable(src, enabled)
             .clickable(interactionSource = src, indication = null, enabled = enabled, onClick = onClick),
         contentAlignment = Alignment.Center,
@@ -135,16 +155,32 @@ fun RiffPrimaryButton(
 ) {
     val src = remember { MutableInteractionSource() }
     val hovered by src.collectIsHoveredAsState()
-    val bg = when {
-        !filled -> if (hovered) Tokens.OnSurface.copy(alpha = 0.10f) else Color.Transparent
-        hovered -> Tokens.Primary.copy(alpha = 0.9f)
-        else -> Tokens.Primary
-    }
+    val pressed by src.collectIsPressedAsState()
+    val perf = LocalRiffSettings.current?.performanceMode == true
+    val bg by animateColorAsState(
+        targetValue = when {
+            !filled -> when {
+                pressed -> Tokens.OnSurface.copy(alpha = 0.12f)
+                hovered -> Tokens.OnSurface.copy(alpha = 0.10f)
+                else -> Color.Transparent
+            }
+            pressed -> lerp(Tokens.Primary, Tokens.OnSurface, 0.12f)
+            hovered -> Tokens.Primary.copy(alpha = 0.9f)
+            else -> Tokens.Primary
+        },
+        animationSpec = Motion.fast(), label = "pillBg",
+    )
+    // Riff pill buttons morph 28px -> 18px radius on hover (.22s).
+    val radius by animateDpAsState(
+        if (hovered && enabled && !perf) 18.dp else 28.dp,
+        tween(if (perf) 0 else 220, easing = Motion.Emphasized),
+        label = "pillRadius",
+    )
     val fg = if (filled) Tokens.OnPrimary else Tokens.Primary
     Row(
         modifier
             .height(if (compact) 32.dp else 40.dp)
-            .clip(RoundedCornerShape(percent = 50))
+            .clip(RoundedCornerShape(radius))
             .background(bg)
             .hoverable(src)
             .clickable(interactionSource = src, indication = null, enabled = enabled, onClick = onClick)
@@ -174,11 +210,26 @@ fun RiffOutlineButton(
 ) {
     val src = remember { MutableInteractionSource() }
     val hovered by src.collectIsHoveredAsState()
+    val pressed by src.collectIsPressedAsState()
+    val perf = LocalRiffSettings.current?.performanceMode == true
+    val bg by animateColorAsState(
+        targetValue = when {
+            pressed -> lerp(Tokens.Highest, Tokens.OnSurface, 0.12f)
+            hovered -> Tokens.Highest
+            else -> Tokens.High
+        },
+        animationSpec = Motion.fast(), label = "outlineBg",
+    )
+    val radius by animateDpAsState(
+        if (hovered && enabled && !perf) 18.dp else 28.dp,
+        tween(if (perf) 0 else 220, easing = Motion.Emphasized),
+        label = "outlineRadius",
+    )
     Row(
         modifier
             .height(if (compact) 32.dp else 40.dp)
-            .clip(RoundedCornerShape(percent = 50))
-            .background(if (hovered) Tokens.Highest else Tokens.High)
+            .clip(RoundedCornerShape(radius))
+            .background(bg)
             .hoverable(src)
             .clickable(interactionSource = src, indication = null, enabled = enabled, onClick = onClick)
             .padding(horizontal = if (compact) 14.dp else 20.dp),
