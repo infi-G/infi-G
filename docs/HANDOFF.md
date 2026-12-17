@@ -11,7 +11,7 @@ is next, and what is blocking.
 | Field | Value |
 | --- | --- |
 | Agent | **deepseek-opencode** |
-| Date and time | 2026-12-17 (session 31, Riff-exact UI port motion layer #32; owner-directed) |
+| Date and time | 2026-12-17 (session 32, Riff UI port karaoke/lyrics/vinyl/ripple/shimmer #32; owner-directed) |
 | Issue and decision | #26 closed completed after REVIEW ACCEPTED. DECISIONs implemented in order #28 (B4.2 model+cache), then #27 (B4.1 fan-out), then #29 (B4.3 metadata). Tier 2 process change from #26 REVIEW applied (clean status + CI per commit; cold Tier 3 at phase end) |
 | Last green commit and test count | the `#28:` commit (tip of `main`); **215** tests (208 lib, 1 loader cancellation, 4 Opus conformance, 1 Opus throughput, 1 Opus mutation); clippy clean with and without `test-knob`; Tier 2 in the working tree, clean status + CI url per report (REVIEW #26) |
 | WIP branch | none — work is on `main`, pushed |
@@ -30,6 +30,32 @@ Related docs:
   `PLAYBOOK.md`, authoritative `PROJECT.md` / `ARCHITECTURE.md`, `STATE.md`,
   `DECISIONS-GIVEN.md`; live consultations are GitHub issues labelled
   `consultation-needed`.
+
+---
+
+## 2026-12-17 — Session 32: Riff UI port — karaoke, lyrics, vinyl, ripple, shimmer (#32, owner-directed)
+
+- Ported the remaining Riff motion/features in Kotlin/Compose over the same
+  Rust core: `RiffKaraoke.kt` adds the fullscreen TV karaoke overlay
+  (tvk-in 400ms / tvk-out 300ms cubic-bezier(0.4,0,1,1), tvkOrbit1..4 ambient
+  blobs, cover side, word-fill lyrics, play/prev/next, seek bar, cover-mode
+  toggle, lyric visualizer; Esc closes) and the shared word-fill lyric list
+  (active word primary, past words on-surface, .72em paren words, 450ms
+  cubic-bezier(0.786,0.648,0,0.935) line fade, auto-centre scroll).
+- Right panel now matches Riff: 220px cover container, centered meta, Word/Line
+  toggle pill, vinyl-spin mode (`vfx.vinylSpin` setting under Interface:
+  radius 20 -> 50% over 400ms, 3s linear rotation while playing).
+- Added `riffRipple` on buttons and track rows (550ms, 16% -> 0, soft edge),
+  `riffShimmer` + `RiffSkeleton` for home and detail loading instead of the
+  fullscreen spinner, `RiffPaneEnter` artist tab slide-in (260ms, 10px,
+  scale 0.99), droplet toast enter/exit (340ms jelly / 200ms ease-in).
+- Verified: `:app:compileKotlin` BUILD SUCCESSFUL; `:app:run` opened the
+  infi-G window and ran the home feed through the core with no app exception;
+  window was not visually reviewed (no clean foreground capture).
+- Remaining Riff UI gaps: custom lyrics editor, custom lyrics sync editor,
+  right-panel banner media, audio drawer (tempo/effects/EQ/sleep timer tabs),
+  visualizer on the playbar, YouTube sign-in window, custom sidebar/home
+  layout editor, karaoke styling panel, plugins runtime.
 
 ---
 
