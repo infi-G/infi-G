@@ -234,6 +234,19 @@ fn dispatch(core: Arc<Core>, cmd: &str, args: &Value) -> Result<Value, String> {
             let query = arg_typed(args, "query")?;
             run_async(&runner, async move { core.lyrics_get(query).await })
         }
+        "youtube_import_library" => {
+            let runner = Arc::clone(&core);
+            run_async(&runner, async move { core.youtube_import_library().await })
+        }
+        "banner_video_frames" => {
+            let path = args
+                .get("path")
+                .and_then(Value::as_str)
+                .ok_or_else(|| "banner_video_frames: arg 'path' must be a string".to_owned())?
+                .to_owned();
+            let runner = Arc::clone(&core);
+            run_async(&runner, async move { core.banner_video_frames(path).await })
+        }
         "youtube_auth_status" => Ok(serde_json::to_value(core.youtube_auth_status())
             .map_err(|error| error.to_string())?),
         "youtube_auth_cancel" => {

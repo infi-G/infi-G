@@ -33,6 +33,27 @@ Related docs:
 
 ---
 
+## 2026-12-17 — Session 35: Riff UI port — YouTube library import, video banner media (#32)
+
+- Core: `youtube_import_library` uses the stored OAuth access token to read
+  the user's YouTube playlists and items (YouTube Data API v3, read-only),
+  then imports them into the library with `import_candidate_list` (playlist
+  per YouTube playlist). The sign-in dialog starts this import on success,
+  and Settings → Integrations shows "Import library" once signed in.
+- Core: `banner_video_frames` extracts looping video-banner frames with the
+  configured ffmpeg (10 fps, first 10 s, max width 360 px) into
+  `<data_dir>/banner-video/<hash>` and returns the frame paths.
+- Kotlin: `RiffBannerBackdrop` plays those frames at the returned fps for
+  mp4/webm/mov/mkv/m4v files; the Settings banner picker accepts video files
+  and reports "first 10 seconds loop".
+- Verified: clippy clean, 330 tests pass, DLL rebuilt, `:app:compileKotlin`
+  passed, `:app:run` smoke-tested. Neither the video banner playback nor the
+  YouTube import was visually/end-to-end checked (needs a real video file and
+  Google OAuth credentials).
+- Remaining: plugin runtime is skipped by owner decision.
+
+---
+
 ## 2026-12-17 — Session 34: Riff UI port — HQ enhancer, YouTube sign-in, sidebar/home layout (#32, owner-directed; plugins skipped)
 
 - Core: `AudioSettings` gained `hq_enabled`, `hq_engine` (0 hqmusic-3,

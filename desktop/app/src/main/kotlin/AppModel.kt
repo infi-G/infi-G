@@ -182,6 +182,40 @@ class AppModel {
         SwingUtilities.invokeLater { showToast("Signed in to YouTube") }
     }
 
+    var youtubeImporting by mutableStateOf(false)
+    var youtubeImportMessage by mutableStateOf<String?>(null)
+
+    fun importYoutubeLibrary() {
+        if (youtubeImporting) return
+        if (youtubeAccessToken == null) { showYoutubeSignIn = true; return }
+        youtubeImporting = true
+        youtubeImportMessage = "Importing your YouTube playlists..."
+        SwingUtilities.invokeLater { showToast("Importing your YouTube playlists...") }
+        scope.launch {
+            runCatching { client.call("youtube_import_library") }.onSuccess { res ->
+                val o = res.obj()
+                val imported = o?.get("imported")?.long()?.toInt() ?: 0
+                val status = o?.get("status")?.str() ?: "connected"
+                SwingUtilities.invokeLater {
+                    youtubeImporting = false
+                    youtubeImportMessage = if (status == "connected") {
+                        "Imported $imported tracks from YouTube"
+                    } else {
+                        "YouTube import failed ($status)"
+                    }
+                    showToast(youtubeImportMessage ?: "YouTube import done")
+                    refreshLibrary()
+                }
+            }.onFailure { error ->
+                SwingUtilities.invokeLater {
+                    youtubeImporting = false
+                    youtubeImportMessage = "YouTube import failed: ${error.message}"
+                    showToast(youtubeImportMessage ?: "YouTube import failed")
+                }
+            }
+        }
+    }
+
     // --- player state
     var playing by mutableStateOf(false)
     var playbackState by mutableStateOf("idle")

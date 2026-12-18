@@ -194,6 +194,11 @@ impl DownloadService {
         )
     }
 
+    /// Configured ffmpeg binary (env/default discovery or explicit path).
+    pub fn ffmpeg_path(&self) -> &str {
+        &self.ffmpeg
+    }
+
     pub fn with_tools(db: Database, ffmpeg: String, ffprobe: String) -> Self {
         Self { db, ffmpeg, ffprobe }
     }

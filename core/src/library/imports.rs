@@ -282,45 +282,7 @@ pub async fn import_tracks(
     let capabilities = source.capabilities();
     match source.import(credentials, target).await {
         Ok(candidates) => {
-            let mut playlist_id = None;
-            if let Some(title) = playlist_title {
-                playlist_id = Some(create_playlist(db, title, None, now).await?);
-            }
-            for candidate in &candidates {
-                let track = candidate.to_library_track(kind);
-                let track_id = track.id.clone();
-                upsert_track(db, &track, now).await?;
-                let matched = i64::from(candidate.video_id.is_some());
-                sqlx::query(
-                    "INSERT INTO imported_tracks \
-                     (source, source_id, title, artist, album, duration_ms, isrc, \
-                      artwork_url, video_id, matched, imported_at) \
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11) \
-                     ON CONFLICT(source, source_id) DO UPDATE SET \
-                         title = excluded.title, artist = excluded.artist, \
-                         album = excluded.album, duration_ms = excluded.duration_ms, \
-                         isrc = excluded.isrc, artwork_url = excluded.artwork_url, \
-                         video_id = excluded.video_id, matched = excluded.matched, \
-                         imported_at = excluded.imported_at",
-                )
-                .bind(kind.as_str())
-                .bind(&candidate.source_id)
-                .bind(&candidate.title)
-                .bind(&candidate.artist)
-                .bind(&candidate.album)
-                .bind(candidate.duration_ms)
-                .bind(&candidate.isrc)
-                .bind(&candidate.artwork_url)
-                .bind(&candidate.video_id)
-                .bind(matched)
-                .bind(now)
-                .execute(db.writer())
-                .await
-                .map_err(|error| storage_error("imported track write failed", error))?;
-                if let Some(playlist_id) = playlist_id {
-                    add_to_playlist(db, playlist_id, &track_id, now).await?;
-                }
-            }
+            let playlist_id = import_candidate_list(db, kind, &candidates, playlist_title, now).await?;
             upsert_account(db, kind, AccountStatus::Connected, &capabilities, now, true).await?;
             Ok(ImportReport {
                 kind,
@@ -348,6 +310,48 @@ pub async fn import_tracks(
             })
         }
     }
+}
+
+/// Upsert imported candidates into the library and, when `playlist_title`
+/// is given, create a playlist and add them to it. Returns the new playlist id.
+pub async fn import_candidate_list(
+    db: &Database,
+    kind: AccountKind,
+    candidates: &[ImportedCandidate],
+    playlist_title: Option<&str>,
+    now: i64,
+) -> Result<Option<i64>, AppError> {
+    let mut playlist_id = None;
+    if let Some(title) = playlist_title {
+        playlist_id = Some(create_playlist(db, title, None, now).await?);
+    }
+    for candidate in candidates {
+        let track = candidate.to_library_track(kind);
+        let track_id = track.id.clone();
+        upsert_track(db, &track, now).await?;
+        let matched = i64::from(candidate.video_id.is_some());
+        sqlx::query(
+            "INSERT INTO imported_tracks              (source, source_id, title, artist, album, duration_ms, isrc,               artwork_url, video_id, matched, imported_at)              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)              ON CONFLICT(source, source_id) DO UPDATE SET                  title = excluded.title, artist = excluded.artist,                  album = excluded.album, duration_ms = excluded.duration_ms,                  isrc = excluded.isrc, artwork_url = excluded.artwork_url,                  video_id = excluded.video_id, matched = excluded.matched,                  imported_at = excluded.imported_at",
+        )
+        .bind(kind.as_str())
+        .bind(&candidate.source_id)
+        .bind(&candidate.title)
+        .bind(&candidate.artist)
+        .bind(&candidate.album)
+        .bind(candidate.duration_ms)
+        .bind(candidate.isrc.as_deref())
+        .bind(&candidate.artwork_url)
+        .bind(&candidate.video_id)
+        .bind(matched)
+        .bind(now)
+        .execute(db.writer())
+        .await
+        .map_err(|error| storage_error("imported track write failed", error))?;
+        if let Some(playlist_id) = playlist_id {
+            add_to_playlist(db, playlist_id, &track_id, now).await?;
+        }
+    }
+    Ok(playlist_id)
 }
 
 async fn get_json(

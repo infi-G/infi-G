@@ -226,6 +226,129 @@ impl GoogleOAuthClient {
     }
 }
 
+
+/// One YouTube playlist with its importable items.
+#[derive(Debug, Clone)]
+pub struct YoutubeLibraryPlaylist {
+    pub title: String,
+    pub candidates: Vec<crate::library::imports::ImportedCandidate>,
+}
+
+async fn get_library_json(
+    client: &reqwest::Client,
+    url: &str,
+    access_token: &str,
+) -> Result<serde_json::Value, AppError> {
+    let response = client
+        .get(url)
+        .bearer_auth(access_token)
+        .send()
+        .await
+        .map_err(|_| auth_error("youtube library request failed"))?;
+    let status = response.status();
+    if status.as_u16() == 401 || status.as_u16() == 403 {
+        return Err(auth_error(&format!("youtube access denied (http {})", status.as_u16())));
+    }
+    if !status.is_success() {
+        return Err(auth_error(&format!("youtube library http {}", status.as_u16())));
+    }
+    response
+        .json()
+        .await
+        .map_err(|_| auth_error("youtube library response unreadable"))
+}
+
+async fn fetch_playlist_items(
+    client: &reqwest::Client,
+    access_token: &str,
+    playlist_id: &str,
+) -> Result<Vec<crate::library::imports::ImportedCandidate>, AppError> {
+    let mut out = Vec::new();
+    let mut page: Option<String> = None;
+    for _ in 0..40 {
+        let mut url = format!(
+            "https://www.googleapis.com/youtube/v3/playlistItems?part=snippet&maxResults=50&playlistId={playlist_id}"
+        );
+        if let Some(token) = &page {
+            url.push_str("&pageToken=");
+            url.push_str(token);
+        }
+        let value = get_library_json(client, &url, access_token).await?;
+        if let Some(items) = value.get("items").and_then(|v| v.as_array()) {
+            for item in items {
+                let snippet = &item["snippet"];
+                let video_id = snippet["resourceId"]["videoId"]
+                    .as_str()
+                    .or_else(|| snippet["videoId"].as_str())
+                    .unwrap_or("");
+                let title = snippet["title"].as_str().unwrap_or("").trim();
+                if video_id.is_empty() || title.is_empty() || title == "Private video" || title == "Deleted video" {
+                    continue;
+                }
+                let artist = snippet["videoOwnerChannelTitle"]
+                    .as_str()
+                    .or_else(|| snippet["channelTitle"].as_str())
+                    .unwrap_or("YouTube")
+                    .trim_end_matches(" - Topic")
+                    .to_owned();
+                let artwork = ["high", "medium", "default"]
+                    .iter()
+                    .find_map(|size| snippet["thumbnails"][size]["url"].as_str())
+                    .map(str::to_owned);
+                out.push(crate::library::imports::ImportedCandidate {
+                    source_id: video_id.to_owned(),
+                    title: title.to_owned(),
+                    artist,
+                    album: None,
+                    duration_ms: 0,
+                    isrc: None,
+                    artwork_url: artwork,
+                    video_id: Some(video_id.to_owned()),
+                });
+            }
+        }
+        page = value.get("nextPageToken").and_then(|v| v.as_str()).map(str::to_owned);
+        if page.is_none() {
+            break;
+        }
+    }
+    Ok(out)
+}
+
+/// List the signed-in user's YouTube playlists and their items using the
+/// OAuth access token. Read-only (`youtube.readonly` scope).
+pub async fn fetch_library_playlists(
+    access_token: &str,
+) -> Result<Vec<YoutubeLibraryPlaylist>, AppError> {
+    let client = http_client();
+    let mut playlists = Vec::new();
+    let mut page: Option<String> = None;
+    for _ in 0..20 {
+        let mut url = "https://www.googleapis.com/youtube/v3/playlists?part=snippet&mine=true&maxResults=50".to_owned();
+        if let Some(token) = &page {
+            url.push_str("&pageToken=");
+            url.push_str(token);
+        }
+        let value = get_library_json(&client, &url, access_token).await?;
+        if let Some(items) = value.get("items").and_then(|v| v.as_array()) {
+            for item in items {
+                let playlist_id = item["id"].as_str().unwrap_or("");
+                if playlist_id.is_empty() {
+                    continue;
+                }
+                let title = item["snippet"]["title"].as_str().unwrap_or("YouTube playlist").to_owned();
+                let candidates = fetch_playlist_items(&client, access_token, playlist_id).await?;
+                playlists.push(YoutubeLibraryPlaylist { title, candidates });
+            }
+        }
+        page = value.get("nextPageToken").and_then(|v| v.as_str()).map(str::to_owned);
+        if page.is_none() {
+            break;
+        }
+    }
+    Ok(playlists)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

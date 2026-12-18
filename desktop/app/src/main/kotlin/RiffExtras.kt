@@ -522,8 +522,40 @@ fun RiffSyncLyricsDialog(model: AppModel, visible: Boolean, onDismiss: () -> Uni
 // -------------------------------------------------------- right panel banner
 
 @Composable
-fun RiffBannerBackdrop(url: String, s: UiSettings, modifier: Modifier = Modifier) {
-    val bitmap = rememberArtwork(url)
+fun RiffBannerBackdrop(url: String, s: UiSettings, model: AppModel? = null, modifier: Modifier = Modifier) {
+    val ext = remember(url) { url.substringAfterLast('.', "").lowercase() }
+    val isVideo = ext in setOf("mp4", "webm", "mov", "mkv", "m4v")
+    var frames by remember(url) { mutableStateOf<List<String>>(emptyList()) }
+    var videoFps by remember(url) { mutableStateOf(0) }
+    var frameIndex by remember(url) { mutableStateOf(0) }
+    LaunchedEffect(url, isVideo) {
+        if (!isVideo) return@LaunchedEffect
+        frames = emptyList()
+        videoFps = 0
+        frameIndex = 0
+        val res = withContext(Dispatchers.IO) {
+            runCatching { model?.client?.call("banner_video_frames", mapOf("path" to url)) }
+        }.getOrNull()
+        val o = res?.obj()
+        val fps = o?.get("fps")?.long()?.toInt() ?: 0
+        val list = o?.get("frames")?.arr()?.items?.mapNotNull { it?.str() } ?: emptyList()
+        if (fps > 0 && list.isNotEmpty()) {
+            videoFps = fps
+            frames = list
+        }
+    }
+    LaunchedEffect(frames, videoFps) {
+        if (frames.isEmpty() || videoFps <= 0) return@LaunchedEffect
+        while (true) {
+            delay((1000L / videoFps).coerceAtLeast(16L))
+            frameIndex = (frameIndex + 1) % frames.size
+        }
+    }
+    val frameUrl = when {
+        isVideo -> frames.getOrNull(frameIndex)
+        else -> url
+    }
+    val bitmap = rememberArtwork(frameUrl)
     val fit = s.bannerFit
     val scale = when (fit) {
         "Fit" -> ContentScale.Fit
@@ -648,7 +680,10 @@ fun RiffYoutubeSignInDialog(model: AppModel, visible: Boolean, onDismiss: () -> 
             val st = p["status"]?.str() ?: continue
             status = st
             error = p["error"]?.str()
-            if (st == "ok") model.acceptYoutubeTokens(p["access_token"]?.str(), p["refresh_token"]?.str())
+            if (st == "ok") {
+                model.acceptYoutubeTokens(p["access_token"]?.str(), p["refresh_token"]?.str())
+                model.importYoutubeLibrary()
+            }
         }
     }
     DisposableEffect(visible) {
@@ -685,7 +720,10 @@ fun RiffYoutubeSignInDialog(model: AppModel, visible: Boolean, onDismiss: () -> 
         }
         if (status == "ok") {
             Spacer(Modifier.height(8.dp))
-            Text("Tokens are kept in memory for this session only. The YouTube import still needs the Core import flow.", color = Tokens.OnSurfaceVariant, fontSize = 12.sp)
+            Text(
+                model.youtubeImportMessage ?: "Signed in. Your YouTube playlists will be imported into your library.",
+                color = Tokens.OnSurfaceVariant, fontSize = 12.sp, lineHeight = 18.sp,
+            )
         }
         Spacer(Modifier.height(14.dp))
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {

@@ -672,7 +672,7 @@ fun RiffRightPanel(
     ) {
         if (current != null && settings != null) {
             val bannerUrl = bannerUrlFor(current, settings)
-            if (bannerUrl != null) RiffBannerBackdrop(bannerUrl, settings, Modifier.matchParentSize())
+            if (bannerUrl != null) RiffBannerBackdrop(bannerUrl, settings, model, Modifier.matchParentSize())
         }
         if (current == null) {
             Column(

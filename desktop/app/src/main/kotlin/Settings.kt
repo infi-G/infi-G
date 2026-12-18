@@ -1021,16 +1021,16 @@ private fun BannersSettings(s: UiSettings, toast: (String) -> Unit) {
             val chooser = JFileChooser(File(System.getProperty("user.home")))
             chooser.dialogTitle = "Choose banner media"
             chooser.fileFilter = javax.swing.filechooser.FileNameExtensionFilter(
-                "Images (video banners need a video renderer that Core does not expose yet)",
-                "png", "jpg", "jpeg", "webp", "gif", "bmp", "mp4", "webm",
+                "Images and videos (mp4, webm, mov, mkv)",
+                "png", "jpg", "jpeg", "webp", "gif", "bmp", "mp4", "webm", "mov", "mkv", "m4v",
             )
             if (chooser.showOpenDialog(null) == JFileChooser.APPROVE_OPTION) {
                 val picked = chooser.selectedFile
                 val ext = picked.extension.lowercase()
-                if (ext == "mp4" || ext == "webm") {
-                    toast("Video banner media is not supported by the desktop renderer yet")
+                s.setValue("bannerMedia", picked.absolutePath)
+                if (ext == "mp4" || ext == "webm" || ext == "mov" || ext == "mkv" || ext == "m4v") {
+                    toast("Video banner set: ${picked.name} (first 10 seconds loop)")
                 } else {
-                    s.setValue("bannerMedia", picked.absolutePath)
                     toast("Banner media set: ${picked.name}")
                 }
             }
@@ -1117,8 +1117,12 @@ private fun IntegrationsSettings(s: UiSettings, model: AppModel, toast: (String)
         }
     }
     importRow("Spotify") { toast("Spotify import needs developer credentials configured in Core (not configured)") }
-    importRow("YouTube") { model.showYoutubeSignIn = true }
-    importRow("YouTube Music") { model.showYoutubeSignIn = true }
+    importRow("YouTube") {
+        if (model.youtubeAccessToken != null) model.importYoutubeLibrary() else model.showYoutubeSignIn = true
+    }
+    importRow("YouTube Music") {
+        if (model.youtubeAccessToken != null) model.importYoutubeLibrary() else model.showYoutubeSignIn = true
+    }
     importRow("SoundCloud") { toast("SoundCloud import is disabled in this build (set INFI_G_SOUNDCLOUD to enable)") }
     importRow("Apple Music") { toast("Apple Music import needs an Apple Music developer token (not configured)") }
     importRow("Deezer") { toast("Deezer import is not configured in Core") }
@@ -1190,7 +1194,11 @@ private fun AdvancedSettings(s: UiSettings, model: AppModel, mesh: MeshState, to
         RiffOutlineButton("Create shortcut", onClick = { toast("Desktop shortcut creation is not available in this build") })
     }
     SettingAction("YouTube Account", "Sign in to import your YouTube library") {
-        RiffPrimaryButton("Sign in", onClick = { model.showYoutubeSignIn = true })
+        if (model.youtubeAccessToken != null) {
+            RiffPrimaryButton(if (model.youtubeImporting) "Importing..." else "Import library", onClick = { model.importYoutubeLibrary() })
+        } else {
+            RiffPrimaryButton("Sign in", onClick = { model.showYoutubeSignIn = true })
+        }
     }
     SettingAction("In-app proxy (YouTube / SoundCloud bypass)", "Route Riff audio and stream extraction through a proxy without slowing down your connection") {
         RiffOutlineButton("+", onClick = { toast("Proxy configuration is not available in Core yet") })

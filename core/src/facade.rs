@@ -99,6 +99,69 @@ fn permanent(detail: String) -> AppError {
     AppError::permanent(ErrorSource::Storage, detail, None)
 }
 
+/// Extracted video-banner frames on disk (looping playback in the UI).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BannerVideo {
+    pub fps: u32,
+    pub frames: Vec<String>,
+}
+
+fn banner_frame_paths(dir: &std::path::Path) -> Vec<PathBuf> {
+    let mut list: Vec<PathBuf> = std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| path.extension().and_then(|ext| ext.to_str()) == Some("jpg"))
+        .collect();
+    list.sort();
+    list
+}
+
+fn extract_banner_frames(
+    ffmpeg: &str,
+    source: &std::path::Path,
+    dir: &std::path::Path,
+) -> Result<BannerVideo, AppError> {
+    const FPS: u32 = 10;
+    std::fs::create_dir_all(dir).map_err(|error| permanent(format!("banner cache failed: {error}")))?;
+    if banner_frame_paths(dir).is_empty() {
+        for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+            let _ = std::fs::remove_file(entry.path());
+        }
+        let mut command = std::process::Command::new(ffmpeg);
+        command
+            .args(["-y", "-loglevel", "error", "-i"])
+            .arg(source)
+            .args(["-t", "10", "-vf", "fps=10,scale='min(360,iw)':-2", "-q:v", "5"])
+            .arg(dir.join("frame_%04d.jpg"));
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            command.creation_flags(0x0800_0000);
+        }
+        let output = command
+            .output()
+            .map_err(|error| permanent(format!("ffmpeg could not start: {error}")))?;
+        if !output.status.success() {
+            let tail = String::from_utf8_lossy(&output.stderr);
+            let line = tail.lines().last().unwrap_or("unknown error");
+            return Err(permanent(format!("ffmpeg failed: {line}")));
+        }
+    }
+    let frames = banner_frame_paths(dir);
+    if frames.is_empty() {
+        return Err(permanent("video has no decodable frames".to_owned()));
+    }
+    Ok(BannerVideo {
+        fps: FPS,
+        frames: frames
+            .iter()
+            .map(|path| path.to_string_lossy().into_owned())
+            .collect(),
+    })
+}
+
 /// Progress of the YouTube OAuth loopback flow (polled by the UI).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct YoutubeAuthProgress {
@@ -527,6 +590,111 @@ impl Core {
             }
         });
         Ok(self.youtube_auth_status())
+    }
+
+    /// Import the signed-in user's YouTube playlists and tracks into the
+    /// local library using the OAuth access token from the sign-in flow.
+    pub async fn youtube_import_library(&self) -> Result<crate::library::ImportReport, AppError> {
+        let token = {
+            let state = self.youtube_auth.lock().expect("oauth lock");
+            if state.status != "ok" {
+                return Err(AppError::auth(
+                    ErrorSource::Account,
+                    "Sign in to YouTube first".to_owned(),
+                    crate::error::AuthAction::EnableProxy,
+                ));
+            }
+            state.access_token.clone().ok_or_else(|| {
+                AppError::auth(
+                    ErrorSource::Account,
+                    "YouTube access token is missing".to_owned(),
+                    crate::error::AuthAction::EnableProxy,
+                )
+            })?
+        };
+        let playlists = crate::library::google::fetch_library_playlists(&token).await?;
+        let db = self.db.clone();
+        let events = Arc::clone(&self.events);
+        let now = self.now();
+        let report = self
+            .run(async move {
+                let kind = crate::library::AccountKind::Ytm;
+                let mut imported = 0usize;
+                let mut first_playlist = None;
+                for playlist in &playlists {
+                    if playlist.candidates.is_empty() {
+                        continue;
+                    }
+                    let pid = crate::library::imports::import_candidate_list(
+                        &db,
+                        kind,
+                        &playlist.candidates,
+                        Some(&playlist.title),
+                        now,
+                    )
+                    .await?;
+                    if first_playlist.is_none() {
+                        first_playlist = pid;
+                    }
+                    imported += playlist.candidates.len();
+                }
+                crate::library::imports::upsert_account(
+                    &db,
+                    kind,
+                    crate::library::AccountStatus::Connected,
+                    &["playlists".to_owned()],
+                    now,
+                    true,
+                )
+                .await?;
+                Ok::<_, AppError>(crate::library::ImportReport {
+                    kind,
+                    status: crate::library::AccountStatus::Connected,
+                    imported,
+                    playlist_id: first_playlist,
+                })
+            })
+            .await?;
+        push_event(
+            &events,
+            CoreEvent::ImportFinished {
+                kind: report.kind.as_str().to_owned(),
+                status: report.status.as_str().to_owned(),
+                imported: report.imported,
+            },
+        );
+        Ok(report)
+    }
+
+    /// Extract looping video-banner frames with ffmpeg into the data dir
+    /// (10 fps, first 10 seconds, max width 360 px) and return their paths.
+    pub async fn banner_video_frames(&self, path: String) -> Result<BannerVideo, AppError> {
+        let source = PathBuf::from(&path);
+        if !source.is_file() {
+            return Err(permanent(format!("banner video not found: {path}")));
+        }
+        use std::hash::{Hash, Hasher};
+        let stamp = std::fs::metadata(&source)
+            .ok()
+            .and_then(|meta| meta.modified().ok())
+            .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|duration| duration.as_secs())
+            .unwrap_or(0);
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        path.hash(&mut hasher);
+        stamp.hash(&mut hasher);
+        let dir = self
+            .config
+            .data_dir
+            .join("banner-video")
+            .join(format!("{:x}", hasher.finish()));
+        let ffmpeg = self.downloads.ffmpeg_path().to_owned();
+        self.run(async move {
+            tokio::task::spawn_blocking(move || extract_banner_frames(&ffmpeg, &source, &dir))
+                .await
+                .map_err(|error| permanent(format!("banner video task failed: {error}")))?
+        })
+        .await
     }
 
     /// Apply arbitrary audio settings (audio drawer speed, pitch, FX, EQ).
