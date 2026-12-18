@@ -33,6 +33,37 @@ Related docs:
 
 ---
 
+## 2026-12-17 — Session 33: Riff UI port — karaoke styling, lyrics editors, audio drawer, banner, playbar visualizer (#32, owner-directed)
+
+- Core: `LyricsService` now uses `<data_dir>/custom-lyrics` so user LRC/plain
+  overrides win over cache/providers; new facade + FFI `lyrics_save_custom`
+  (title, artist, text; empty removes the file). `AudioSettings` gained
+  `eq_low` (200 Hz shelf), `eq_mid` (1 kHz Q0.9 peak), `eq_high` (4 kHz shelf)
+  and `eq_bands` (10 peaking bands Q1.1 at 32 Hz..16 kHz), implemented as RBJ
+  biquads in `FxChain`; new facade + FFI `player_set_audio` applies arbitrary
+  audio settings. Core DLL rebuilt; clippy + tests run.
+- Kotlin: `RiffKaraoke.kt` karaoke styling panel (font, alignment, size,
+  weight, line spacing, animation style/speed, visualizer toggles, connected
+  wave, opacity, background blur, reset) applied live to TV karaoke and
+  persisted in ui-settings; blurred cover backdrop; connected wave visualizer.
+- `RiffExtras.kt` adds: custom lyrics editor modal and sync mode overlay
+  (Space/click timestamping, LRC save through `lyrics_save_custom`), audio
+  drawer (Tempo: pitch-preserved speed, pitch-coupled speed, pitch, gain;
+  Effects: reverb/distortion/echo; Equalizer: 3-band + 10-band; Sleep: 15/30/
+  45/60 min fade-out-pause, end of track, turn off), playbar visualizer
+  (compact icon or behind-bar wave, opacity/sensitivity/smoothness, liquid
+  wave), and right-panel banner backdrop (Fit/Zoom/Stretch, blur, opacity,
+  fade; local image file via Settings → Banners → Banner media).
+- Wired right panel Edit/Sync to the new editors, playbar Audio icon to the
+  audio drawer, and audio settings restore/apply on Core ready.
+- Remaining honest gaps: audio drawer "Enhance" tab (HQ compressor/saturation
+  engine not in Core), video (mp4/webm) banner media needs a video renderer,
+  YouTube sign-in window (OAuth helpers exist in core but no facade/FFI flow),
+  custom sidebar/home layout editor (our sidebar does not yet render Riff's
+  nav-item list), plugins runtime (requires JS engine dependency).
+
+---
+
 ## 2026-12-17 — Session 32: Riff UI port — karaoke, lyrics, vinyl, ripple, shimmer (#32, owner-directed)
 
 - Ported the remaining Riff motion/features in Kotlin/Compose over the same

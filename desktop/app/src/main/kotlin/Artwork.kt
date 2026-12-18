@@ -30,11 +30,16 @@ object Artwork {
         if (failed.contains(url)) return null
         return withContext(Dispatchers.IO) {
             runCatching {
-                val conn = URI(url).toURL().openConnection() as HttpURLConnection
-                conn.connectTimeout = 8000
-                conn.readTimeout = 8000
-                conn.setRequestProperty("User-Agent", "Mozilla/5.0 (infi-G desktop)")
-                val bytes = conn.inputStream.use { it.readBytes() }
+                val bytes = if (url.startsWith("http://") || url.startsWith("https://")) {
+                    val conn = URI(url).toURL().openConnection() as HttpURLConnection
+                    conn.connectTimeout = 8000
+                    conn.readTimeout = 8000
+                    conn.setRequestProperty("User-Agent", "Mozilla/5.0 (infi-G desktop)")
+                    conn.inputStream.use { it.readBytes() }
+                } else {
+                    val file = if (url.startsWith("file:")) java.io.File(java.net.URI(url)) else java.io.File(url)
+                    file.readBytes()
+                }
                 val img = javax.imageio.ImageIO.read(bytes.inputStream()) ?: error("decode failed")
                 val bmp = img.toComposeImageBitmap()
                 cache[url] = bmp

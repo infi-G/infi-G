@@ -632,6 +632,10 @@ fun RiffRightPanel(
             .clip(RoundedCornerShape(28.dp))
             .background(RiffRightBg),
     ) {
+        if (current != null && settings != null) {
+            val bannerUrl = bannerUrlFor(current, settings)
+            if (bannerUrl != null) RiffBannerBackdrop(bannerUrl, settings, Modifier.matchParentSize())
+        }
         if (current == null) {
             Column(
                 Modifier.fillMaxSize().padding(start = 13.dp, end = 13.dp, top = 14.dp, bottom = 18.dp),
@@ -823,6 +827,7 @@ fun RiffPlaybar(
     val playBg = settings.flag("playButtonBg", true)
 
     BoxWithConstraints(Modifier.fillMaxWidth().height(96.dp).background(RiffPanelBg)) {
+        PlaybarVisualizer(model, settings, compact = false, modifier = Modifier.matchParentSize())
         val centerW = (maxWidth * 0.40f).coerceIn(340.dp, 580.dp)
         Row(
             Modifier.fillMaxSize().padding(start = 18.dp, end = 18.dp, top = 6.dp, bottom = 10.dp),
@@ -954,6 +959,7 @@ fun RiffPlaybar(
                     horizontalArrangement = Arrangement.spacedBy(2.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
+                    PlaybarVisualizer(model, settings, compact = true, modifier = Modifier.size(60.dp, 24.dp))
                     RiffIconButton(
                         RiffIcons.queue, onClick = onToggleQueue, size = 36.dp, iconSize = 18.dp,
                         tint = if (queueOpen) accent else Tokens.OnSurfaceVariant,

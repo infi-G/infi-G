@@ -928,7 +928,7 @@ private fun InterfaceSettings(s: UiSettings, model: AppModel, toast: (String) ->
     SettingSwitch("Play/Pause button background", "Show or hide the rounded background behind the main play/pause button", s.flag("playButtonBg", true)) { s.setFlag("playButtonBg", it) }
     SettingSwitch("No-Hand cursor", "Replaces the hand and grab cursors with the normal arrow", s.noHandCursor) { s.noHandCursor = it }
     SettingSwitch("Show wave visualizer in bottom bar", null, s.showVisualizer) { s.showVisualizer = it }
-    SettingSegmented("Playbar visualizer position", "Show visualizer as a small icon on the right or wide behind the playbar", listOf("Compact", "Behind bar"), s.value("vizPos", "Compact")) { s.setValue("vizPos", it) }
+    SettingSegmented("Playbar visualizer position", "Show visualizer as a small icon on the right or wide behind the playbar", listOf("Compact", "Behind bar"), s.value("vizPos", "Behind bar")) { s.setValue("vizPos", it) }
     SettingSlider("Playbar visualizer opacity", pct(s.floatValue("vizOpacity", 22f)), s.floatValue("vizOpacity", 22f), 5f..85f, { s.setValue("vizOpacity", it.toString()) }, step = 1f, defaultValue = 22f)
     SettingSlider("Playbar visualizer sensitivity", pct(s.floatValue("vizSensitivity", 100f)), s.floatValue("vizSensitivity", 100f), 20f..250f, { s.setValue("vizSensitivity", it.toString()) }, step = 5f, defaultValue = 100f)
     SettingSlider("Playbar visualizer smoothness", pct(s.floatValue("vizSmoothness", 55f)), s.floatValue("vizSmoothness", 55f), 0f..90f, { s.setValue("vizSmoothness", it.toString()) }, step = 5f, defaultValue = 55f)
@@ -1017,8 +1017,28 @@ private fun BannersSettings(s: UiSettings, toast: (String) -> Unit) {
     SettingSwitch("Enable banners", "Show artwork backdrop banners in Now playing and playlists", s.bannersEnabled) { s.bannersEnabled = it }
     SettingSwitch("Track banners", "Show artwork backdrop banner for the currently playing track", s.flag("trackBanners", false)) { s.setFlag("trackBanners", it) }
     SettingAction("Banner media", null) {
-        RiffPrimaryButton("Choose file", onClick = { toast("Custom banner media is not exposed by Core yet") })
-        RiffOutlineButton("Reset to track art", onClick = { toast("Banner media reset to track artwork") })
+        RiffPrimaryButton("Choose file", onClick = {
+            val chooser = JFileChooser(File(System.getProperty("user.home")))
+            chooser.dialogTitle = "Choose banner media"
+            chooser.fileFilter = javax.swing.filechooser.FileNameExtensionFilter(
+                "Images (video banners need a video renderer that Core does not expose yet)",
+                "png", "jpg", "jpeg", "webp", "gif", "bmp", "mp4", "webm",
+            )
+            if (chooser.showOpenDialog(null) == JFileChooser.APPROVE_OPTION) {
+                val picked = chooser.selectedFile
+                val ext = picked.extension.lowercase()
+                if (ext == "mp4" || ext == "webm") {
+                    toast("Video banner media is not supported by the desktop renderer yet")
+                } else {
+                    s.setValue("bannerMedia", picked.absolutePath)
+                    toast("Banner media set: ${picked.name}")
+                }
+            }
+        })
+        RiffOutlineButton("Reset to track art", onClick = {
+            s.setValue("bannerMedia", "")
+            toast("Banner media reset to track artwork")
+        })
     }
     SettingDropdown("Banner fit", null, listOf("Fit", "Zoom", "Stretch"), s.bannerFit) { s.bannerFit = it }
     SettingSlider("Banner blur", "${s.floatValue("bannerBlur", 3f).roundToInt()}px", s.floatValue("bannerBlur", 3f), 0f..12f, { s.setValue("bannerBlur", it.toString()) }, hints = listOf("0px", "3px", "12px"))

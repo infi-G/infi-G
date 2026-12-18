@@ -140,6 +140,11 @@ fn dispatch(core: Arc<Core>, cmd: &str, args: &Value) -> Result<Value, String> {
         }
         "player_current_preset" => Ok(serde_json::to_value(core.player_current_preset())
             .map_err(|error| error.to_string())?),
+        "player_set_audio" => {
+            let settings: crate::playback::presets::AudioSettings = arg_typed(args, "settings")?;
+            core.player_set_audio_settings(settings);
+            Ok(Value::Null)
+        }
         "player_position_ms" => Ok(json!(core.player_position_ms())),
         "player_state" => Ok(serde_json::to_value(core.player_state())
             .map_err(|error| error.to_string())?),
@@ -228,6 +233,14 @@ fn dispatch(core: Arc<Core>, cmd: &str, args: &Value) -> Result<Value, String> {
             let runner = Arc::clone(&core);
             let query = arg_typed(args, "query")?;
             run_async(&runner, async move { core.lyrics_get(query).await })
+        }
+        "lyrics_save_custom" => {
+            let title = arg_string(args, "title")?;
+            let artist = arg_string(args, "artist")?;
+            let text = arg_string(args, "text")?;
+            core.lyrics_save_custom(&title, &artist, &text)
+                .map_err(|error| error.to_string())?;
+            Ok(Value::Null)
         }
         "metadata_get" => {
             let runner = Arc::clone(&core);

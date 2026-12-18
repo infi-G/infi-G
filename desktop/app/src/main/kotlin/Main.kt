@@ -99,6 +99,9 @@ fun App(model: AppModel, awtWindow: java.awt.Frame, onClose: () -> Unit) {
     var showPresets by remember { mutableStateOf(false) }
     var showMeshConfig by remember { mutableStateOf(false) }
     var showNewPlaylist by remember { mutableStateOf(false) }
+    var showLyricsEditor by remember { mutableStateOf(false) }
+    var showSyncLyrics by remember { mutableStateOf(false) }
+    var showAudio by remember { mutableStateOf(false) }
 
     // Restore shell-only settings; Core owns library, queue, lyrics and playback.
     LaunchedEffect(Unit) {
@@ -112,6 +115,10 @@ fun App(model: AppModel, awtWindow: java.awt.Frame, onClose: () -> Unit) {
             runCatching { model.searchHistory = parseJson(raw).strList() }
         }
         restored = true
+    }
+
+    LaunchedEffect(restored, model.coreReady) {
+        if (restored && model.coreReady) pushAudioSettings(model, settings)
     }
 
     // Persist shell-only settings + volume + search history (debounced).
@@ -273,8 +280,12 @@ fun App(model: AppModel, awtWindow: java.awt.Frame, onClose: () -> Unit) {
                                                 model = model,
                                                 width = 340.dp,
                                                 onClose = { rightPanelOpen = false },
-                                                onEditLyrics = { model.showToast("Lyrics editing is not available in Core yet") },
-                                                onSyncLyrics = { model.retryLyrics() },
+                                                onEditLyrics = {
+                                                    if (model.current == null) model.showToast("Nothing playing") else showLyricsEditor = true
+                                                },
+                                                onSyncLyrics = {
+                                                    if (model.current == null) model.showToast("Nothing playing") else showSyncLyrics = true
+                                                },
                                                 onKaraoke = { model.openKaraoke() },
                                             )
                                         }
@@ -295,7 +306,7 @@ fun App(model: AppModel, awtWindow: java.awt.Frame, onClose: () -> Unit) {
                                 if (model.view == "queue") model.goBack() else model.navigate("queue")
                             },
                             onToggleLyrics = { rightPanelOpen = !rightPanelOpen },
-                            onOpenSettings = { model.openSettings() },
+                            onOpenSettings = { showAudio = true },
                             onEditTrack = {
                                 if (model.current == null) model.showToast("Nothing playing")
                                 else model.showToast("Track metadata editing is not available in Core yet")
@@ -320,6 +331,9 @@ fun App(model: AppModel, awtWindow: java.awt.Frame, onClose: () -> Unit) {
                     RiffTvKaraoke(model, settings, model.karaokeOpen) { model.closeKaraoke() }
                     RiffToastHost(model.toast)
                     RiffPresetDialog(model, showPresets) { showPresets = false }
+                    RiffAudioDialog(model, settings, showAudio) { showAudio = false }
+                    RiffCustomLyricsDialog(model, showLyricsEditor) { showLyricsEditor = false }
+                    RiffSyncLyricsDialog(model, showSyncLyrics) { showSyncLyrics = false }
                     RiffShortcutsDialog(false) {}
                     RiffNewPlaylistDialog(showNewPlaylist, { showNewPlaylist = false }) { title, desc ->
                         model.createPlaylist(title, desc, openAfter = true)

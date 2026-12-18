@@ -10,7 +10,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.Color
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.io.File
 import javax.swing.SwingUtilities
@@ -175,6 +177,9 @@ class AppModel {
     var positionMs by mutableStateOf(0L)
     var durationMs by mutableStateOf(0L)
     var volume by mutableStateOf(0.8f)
+    var sleepTimerMode by mutableStateOf("off")
+    var sleepTimerEndsAt by mutableStateOf(0L)
+    private var sleepJob: Job? = null
     var preset by mutableStateOf(Preset.Default)
     var current by mutableStateOf<Track?>(null)
     var palette by mutableStateOf<Pair<Color, Color>?>(null)
@@ -407,6 +412,19 @@ class AppModel {
     }
 
     private fun onEnded() {
+        if (sleepTimerMode == "end") {
+            scope.launch {
+                runCatching { client.call("player_pause") }
+                SwingUtilities.invokeLater {
+                    playing = false
+                    playbackState = "idle"
+                    sleepTimerMode = "off"
+                    sleepTimerEndsAt = 0L
+                }
+                showToast("Sleep timer: paused at end of track")
+            }
+            return
+        }
         scope.launch {
             val advance = runCatching { client.call("queue_ended") }.getOrElse {
                 showToast("Queue advance failed: ${it.message}")
@@ -540,6 +558,56 @@ class AppModel {
         positionMs = target
         scope.launch {
             runCatching { client.call("player_seek", mapOf("position_ms" to target)) }
+        }
+    }
+
+    // ---------------------------------------------------------- sleep timer
+
+    fun setSleepTimer(minutes: Int) {
+        sleepJob?.cancel()
+        sleepTimerMode = "minutes"
+        sleepTimerEndsAt = System.currentTimeMillis() + minutes * 60_000L
+        sleepJob = scope.launch {
+            delay(minutes * 60_000L)
+            fadeOutAndPause()
+        }
+        showToast("Sleep timer: $minutes min")
+    }
+
+    fun sleepAtEndOfTrack() {
+        sleepJob?.cancel()
+        sleepTimerMode = "end"
+        sleepTimerEndsAt = 0L
+        showToast("Sleep timer: end of track")
+    }
+
+    fun turnOffSleepTimer() {
+        sleepJob?.cancel()
+        sleepTimerMode = "off"
+        sleepTimerEndsAt = 0L
+        showToast("Sleep timer turned off")
+    }
+
+    private suspend fun fadeOutAndPause() {
+        val start = volume
+        for (i in 1..20) {
+            val v = start * (1f - i / 20f)
+            runCatching { client.call("player_set_volume", mapOf("volume" to v)) }
+            delay(150)
+        }
+        runCatching { client.call("player_pause") }
+        runCatching { client.call("player_set_volume", mapOf("volume" to start)) }
+        SwingUtilities.invokeLater {
+            sleepTimerMode = "off"
+            sleepTimerEndsAt = 0L
+        }
+        showToast("Sleep timer: paused")
+    }
+
+    fun applyAudioPayload(payload: Map<String, Any?>) {
+        scope.launch {
+            runCatching { client.call("player_set_audio", mapOf("settings" to payload)) }
+                .onFailure { showToast("Audio settings failed: ${it.message}") }
         }
     }
 
@@ -1014,6 +1082,21 @@ class AppModel {
 
     fun retryLyrics() {
         current?.let { loadLyricsAsync(it) }
+    }
+
+    fun saveCustomLyrics(text: String) {
+        val t = current ?: run { showToast("Nothing playing"); return }
+        scope.launch {
+            runCatching {
+                client.call(
+                    "lyrics_save_custom",
+                    mapOf("title" to t.title, "artist" to t.artist, "text" to text),
+                )
+            }.onSuccess {
+                showToast(if (text.isBlank()) "Lyrics removed" else "Custom lyrics saved")
+                loadLyricsAsync(t)
+            }.onFailure { showToast("Save lyrics failed: ${it.message}") }
+        }
     }
 
     // ------------------------------------------------------------ settings

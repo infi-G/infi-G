@@ -33,6 +33,18 @@ pub struct AudioSettings {
     pub echo: f32,
     /// Extra gain multiplier (preset volume).
     pub volume: f32,
+    /// Low-shelf EQ gain in dB (200 Hz, Riff audio drawer).
+    #[serde(default)]
+    pub eq_low: f32,
+    /// Presence peaking EQ gain in dB (1 kHz, Q 0.9).
+    #[serde(default)]
+    pub eq_mid: f32,
+    /// High-shelf EQ gain in dB (4 kHz).
+    #[serde(default)]
+    pub eq_high: f32,
+    /// 10-band peaking EQ gains in dB (Q 1.1): 32 Hz .. 16 kHz.
+    #[serde(default)]
+    pub eq_bands: [f32; 10],
 }
 
 impl Default for AudioSettings {
@@ -45,6 +57,10 @@ impl Default for AudioSettings {
             distortion: 0.0,
             echo: 0.0,
             volume: 1.0,
+            eq_low: 0.0,
+            eq_mid: 0.0,
+            eq_high: 0.0,
+            eq_bands: [0.0; 10],
         }
     }
 }
@@ -58,6 +74,10 @@ impl AudioSettings {
             && self.distortion == 0.0
             && self.echo == 0.0
             && self.volume == 1.0
+            && self.eq_low == 0.0
+            && self.eq_mid == 0.0
+            && self.eq_high == 0.0
+            && self.eq_bands.iter().all(|band| *band == 0.0)
     }
 
     /// True when pitch-coupled mode is active (Riff: speedPitch or
@@ -407,12 +427,104 @@ impl Echo {
     }
 }
 
+/// RBJ biquad filter with per-channel transposed direct form II state.
+#[derive(Clone)]
+struct Biquad {
+    b0: f32,
+    b1: f32,
+    b2: f32,
+    a1: f32,
+    a2: f32,
+    z1: [f32; 2],
+    z2: [f32; 2],
+}
+
+impl Biquad {
+    fn normalized(b0: f64, b1: f64, b2: f64, a0: f64, a1: f64, a2: f64) -> Self {
+        let a0 = if a0.abs() < 1e-12 { 1.0 } else { a0 };
+        Self {
+            b0: (b0 / a0) as f32,
+            b1: (b1 / a0) as f32,
+            b2: (b2 / a0) as f32,
+            a1: (a1 / a0) as f32,
+            a2: (a2 / a0) as f32,
+            z1: [0.0; 2],
+            z2: [0.0; 2],
+        }
+    }
+
+    fn peaking(sample_rate: f64, freq: f64, q: f64, gain_db: f64) -> Self {
+        let a = 10f64.powf(gain_db / 40.0);
+        let w0 = 2.0 * std::f64::consts::PI * freq / sample_rate;
+        let (sin, cos) = w0.sin_cos();
+        let alpha = sin / (2.0 * q.max(0.01));
+        Self::normalized(
+            1.0 + alpha * a,
+            -2.0 * cos,
+            1.0 - alpha * a,
+            1.0 + alpha / a,
+            -2.0 * cos,
+            1.0 - alpha / a,
+        )
+    }
+
+    fn lowshelf(sample_rate: f64, freq: f64, gain_db: f64) -> Self {
+        let a = 10f64.powf(gain_db / 40.0);
+        let w0 = 2.0 * std::f64::consts::PI * freq / sample_rate;
+        let (sin, cos) = w0.sin_cos();
+        let alpha = sin / 2.0 * std::f64::consts::SQRT_2;
+        let beta = 2.0 * a.sqrt() * alpha;
+        Self::normalized(
+            a * ((a + 1.0) - (a - 1.0) * cos + beta),
+            2.0 * a * ((a - 1.0) - (a + 1.0) * cos),
+            a * ((a + 1.0) - (a - 1.0) * cos - beta),
+            (a + 1.0) + (a - 1.0) * cos + beta,
+            -2.0 * ((a - 1.0) + (a + 1.0) * cos),
+            (a + 1.0) + (a - 1.0) * cos - beta,
+        )
+    }
+
+    fn highshelf(sample_rate: f64, freq: f64, gain_db: f64) -> Self {
+        let a = 10f64.powf(gain_db / 40.0);
+        let w0 = 2.0 * std::f64::consts::PI * freq / sample_rate;
+        let (sin, cos) = w0.sin_cos();
+        let alpha = sin / 2.0 * std::f64::consts::SQRT_2;
+        let beta = 2.0 * a.sqrt() * alpha;
+        Self::normalized(
+            a * ((a + 1.0) + (a - 1.0) * cos + beta),
+            -2.0 * a * ((a - 1.0) + (a + 1.0) * cos),
+            a * ((a + 1.0) + (a - 1.0) * cos - beta),
+            (a + 1.0) - (a - 1.0) * cos + beta,
+            2.0 * ((a - 1.0) - (a + 1.0) * cos),
+            (a + 1.0) - (a - 1.0) * cos - beta,
+        )
+    }
+
+    fn reset(&mut self) {
+        self.z1 = [0.0; 2];
+        self.z2 = [0.0; 2];
+    }
+
+    fn process(&mut self, stereo: &mut [f32]) {
+        for frame in stereo.chunks_exact_mut(2) {
+            for (channel, sample) in frame.iter_mut().enumerate() {
+                let x = *sample;
+                let y = self.b0 * x + self.z1[channel];
+                self.z1[channel] = self.b1 * x - self.a1 * y + self.z2[channel];
+                self.z2[channel] = self.b2 * x - self.a2 * y;
+                *sample = y;
+            }
+        }
+    }
+}
+
 /// The full preset effect chain over interleaved stereo at the
 /// device rate. Pitch-coupled speed is handled by the resampler
 /// ratio (engine), not here.
 pub struct FxChain {
     settings: AudioSettings,
     stretch: Option<OlaStretch>,
+    eq: Vec<Biquad>,
     reverb: Option<Reverb>,
     echo: Option<Echo>,
 }
@@ -434,7 +546,27 @@ impl FxChain {
         } else {
             None
         };
-        Self { settings: *settings, stretch, reverb, echo }
+        let sr = f64::from(sample_rate.max(1));
+        let mut eq = Vec::new();
+        if settings.eq_low != 0.0 {
+            eq.push(Biquad::lowshelf(sr, 200.0, f64::from(settings.eq_low)));
+        }
+        if settings.eq_mid != 0.0 {
+            eq.push(Biquad::peaking(sr, 1000.0, 0.9, f64::from(settings.eq_mid)));
+        }
+        if settings.eq_high != 0.0 {
+            eq.push(Biquad::highshelf(sr, 4000.0, f64::from(settings.eq_high)));
+        }
+        const BAND_FREQS: [f64; 10] = [
+            32.0, 64.0, 125.0, 250.0, 500.0, 1000.0, 2000.0, 4000.0, 8000.0, 16000.0,
+        ];
+        for (index, freq) in BAND_FREQS.iter().enumerate() {
+            let gain = settings.eq_bands[index];
+            if gain != 0.0 {
+                eq.push(Biquad::peaking(sr, freq.min(sr * 0.45), 1.1, f64::from(gain)));
+            }
+        }
+        Self { settings: *settings, stretch, eq, reverb, echo }
     }
 
     pub fn reset(&mut self) {
@@ -446,6 +578,9 @@ impl FxChain {
         }
         if let Some(echo) = &mut self.echo {
             echo.reset();
+        }
+        for filter in &mut self.eq {
+            filter.reset();
         }
     }
 
@@ -462,6 +597,9 @@ impl FxChain {
             Some(stretch) => stretch.process(stereo),
             None => stereo.to_vec(),
         };
+        for filter in &mut self.eq {
+            filter.process(&mut signal);
+        }
         let amount = (self.settings.distortion / 100.0).clamp(0.0, 1.0);
         if amount > 0.0 {
             let k = amount * 24.0;

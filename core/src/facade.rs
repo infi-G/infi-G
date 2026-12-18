@@ -219,10 +219,13 @@ impl Core {
             Arc::clone(&session),
             Some(Arc::clone(&log_writer)),
         ));
-        let lyrics = Arc::new(crate::lyrics::LyricsService::new(
-            db.clone(),
-            crate::lyrics::providers::default_providers(Arc::clone(&session)),
-        ));
+        let lyrics = Arc::new(
+            crate::lyrics::LyricsService::new(
+                db.clone(),
+                crate::lyrics::providers::default_providers(Arc::clone(&session)),
+            )
+            .with_custom_lyrics_dir(config.data_dir.join("custom-lyrics")),
+        );
         let metadata = Arc::new(crate::metadata::MetadataService::new(
             db.clone(),
             vec![
@@ -418,6 +421,17 @@ impl Core {
 
     pub fn player_set_volume(&self, volume: f32) {
         self.player.lock().expect("player lock").set_volume(volume);
+    }
+
+    /// Apply arbitrary audio settings (audio drawer speed, pitch, FX, EQ).
+    pub fn player_set_audio_settings(
+        &self,
+        settings: crate::playback::presets::AudioSettings,
+    ) {
+        self.player
+            .lock()
+            .expect("player lock")
+            .set_audio_settings(settings);
     }
 
     /// Apply a preset, gated by quality tier (DECISION #32 ruling):
@@ -723,6 +737,32 @@ impl Core {
         // The cancel flag lives for the call; Core has no per-call
         // cancellation surface yet (host-supersede is UI-layer).
         self.run(async move { Ok(service.get(&query, &cancelled).await) }).await
+    }
+
+    /// Save a custom lyrics override for a track (`<artist> - <title>.lrc`
+    /// in the Core data directory). Empty `lyrics` removes the override.
+    pub fn lyrics_save_custom(
+        &self,
+        title: &str,
+        artist: &str,
+        lyrics: &str,
+    ) -> Result<(), AppError> {
+        let dir = self.config.data_dir.join("custom-lyrics");
+        let stem = crate::downloads::sanitize_filename(&format!("{artist} - {title}"));
+        let path = dir.join(format!("{stem}.lrc"));
+        let trimmed = lyrics.trim();
+        if trimmed.is_empty() {
+            return match std::fs::remove_file(&path) {
+                Ok(()) => Ok(()),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+                Err(error) => Err(permanent(format!("remove custom lyrics: {error}"))),
+            };
+        }
+        std::fs::create_dir_all(&dir)
+            .map_err(|error| permanent(format!("create custom lyrics dir: {error}")))?;
+        std::fs::write(&path, trimmed)
+            .map_err(|error| permanent(format!("write custom lyrics: {error}")))?;
+        Ok(())
     }
 
     // ------------------------------------------------------------ metadata

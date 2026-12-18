@@ -16,6 +16,7 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -33,6 +34,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -53,6 +55,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.CornerRadius
@@ -63,11 +66,13 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -128,6 +133,24 @@ fun RiffLyricsLines(
     val wordEnabled = settings?.flag("karaokeWords", true) ?: true
     val wordMode = wordEnabled && (settings?.value("lyricsMode", "word") ?: "word") != "line"
     val textBase = if (karaoke) Color.White else Tokens.OnSurface
+    val styleFont = settings?.value("tvkFont", "Default") ?: "Default"
+    val karaokeFont = when (styleFont) {
+        "Serif" -> FontFamily.Serif
+        "Mono" -> FontFamily.Monospace
+        else -> InterFont.family
+    }
+    val alignName = settings?.value("tvkAlign", "Center") ?: "Center"
+    val karaokeAlign = when (alignName) {
+        "Left" -> TextAlign.Start
+        "Right" -> TextAlign.End
+        else -> TextAlign.Center
+    }
+    val karaokeWeight = FontWeight((settings?.floatValue("tvkWeight", 700f) ?: 700f).roundToInt().coerceIn(100, 900))
+    val sizeScale = if (karaoke) ((settings?.floatValue("tvkSize", 100f) ?: 100f) / 100f) else 1f
+    val karaokeLineSize = fontSizeSp * sizeScale
+    val karaokeGap = if (karaoke) ((settings?.floatValue("tvkGap", 16f) ?: 16f) / 2f).coerceIn(2f, 32f).dp else 6.dp
+    val karaokeAnim = settings?.value("tvkAnim", "Slide") ?: "Slide"
+    val karaokeAnimMs = (settings?.floatValue("tvkSpeed", 900f) ?: 900f).roundToInt().coerceIn(50, 1500)
     val now = model.positionMs
     val activeIndex = lines.indexOfLast { (it.startMs ?: 0L) <= now }.coerceAtLeast(0)
     val scroll = rememberScrollState()
@@ -161,9 +184,15 @@ fun RiffLyricsLines(
                     progress = progress,
                     wordMode = wordMode,
                     karaoke = karaoke,
-                    fontSizeSp = fontSizeSp,
+                    fontSizeSp = karaokeLineSize,
                     textBase = textBase,
                     perf = perf,
+                    fontFamily = karaokeFont,
+                    textAlign = karaokeAlign,
+                    weight = karaokeWeight,
+                    gapDp = karaokeGap,
+                    anim = karaokeAnim,
+                    animMs = karaokeAnimMs,
                     onClick = { line.startMs?.let { model.seekTo(it) } },
                     modifier = Modifier.onGloballyPositioned { c ->
                         tops[i] = c.positionInParent().y.roundToInt()
@@ -187,6 +216,12 @@ private fun RiffLyricLine(
     fontSizeSp: Float,
     textBase: Color,
     perf: Boolean,
+    fontFamily: FontFamily = InterFont.family,
+    textAlign: TextAlign = TextAlign.Center,
+    weight: FontWeight = FontWeight.SemiBold,
+    gapDp: Dp = 6.dp,
+    anim: String = "Slide",
+    animMs: Int = 900,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -194,14 +229,14 @@ private fun RiffLyricLine(
     val hovered by src.collectIsHoveredAsState()
     val alpha by animateFloatAsState(
         targetValue = if (active || hovered) 1f else 0.48f,
-        animationSpec = if (perf) tween(0) else tween(450, easing = LyricEase),
+        animationSpec = if (perf || anim == "None") tween(0) else tween(animMs.coerceIn(50, 1500), easing = LyricEase),
         label = "lyricAlpha",
     )
     val primary = androidx.compose.material3.MaterialTheme.colorScheme.primary
     val tokens = remember(text) { text.trim().split(Regex("\\s+")).filter { it.isNotEmpty() } }
     val weights = remember(tokens) { wordWeights(tokens) }
     val currentWord = if (active && wordMode) estimatedWordIndex(weights, progress) else -1
-    val annotated = remember(tokens, active, past, currentWord, wordMode, fontSizeSp, primary, textBase) {
+    val annotated = remember(tokens, active, past, currentWord, wordMode, fontSizeSp, primary, textBase, weight) {
         buildAnnotatedString {
             var inParen = false
             tokens.forEachIndexed { idx, tok ->
@@ -209,7 +244,6 @@ private fun RiffLyricLine(
                 val paren = inParen
                 var color = textBase
                 if (active && wordMode && idx == currentWord) color = primary
-                val weight = FontWeight.SemiBold
                 val base = if (paren) SpanStyle(
                     color = color.copy(alpha = if (active) 0.82f else 0.6f),
                     fontSize = (fontSizeSp * 0.72f).sp,
@@ -224,18 +258,22 @@ private fun RiffLyricLine(
     Text(
         annotated,
         fontSize = fontSizeSp.sp,
-        fontWeight = FontWeight.SemiBold,
+        fontFamily = fontFamily,
+        fontWeight = weight,
         lineHeight = (fontSizeSp * 1.45f).sp,
-        textAlign = TextAlign.Center,
+        textAlign = textAlign,
         modifier = modifier
             .fillMaxWidth()
             .graphicsLayer {
                 this.alpha = alpha
-                translationY = if (active || perf) 0f else 4.dp.toPx()
+                translationY = if (anim == "Slide" && !active && !perf) 6.dp.toPx() else 0f
+                val sc = if (anim == "Pop" && active && !perf) 1.05f else 1f
+                scaleX = sc
+                scaleY = sc
             }
             .hoverable(src)
             .clickable(interactionSource = src, indication = null, onClick = onClick)
-            .padding(horizontal = 12.dp, vertical = if (karaoke) 12.dp else 6.dp),
+            .padding(horizontal = 12.dp, vertical = gapDp),
     )
 }
 
@@ -260,6 +298,7 @@ fun RiffTvKaraoke(model: AppModel, settings: UiSettings, visible: Boolean, onClo
     val pal = model.palette ?: current?.let { fallbackPalette(it.id) } ?: (Tokens.Primary to Tokens.PrimaryContainer)
     val accent = androidx.compose.material3.MaterialTheme.colorScheme.primary
     var coverMode by remember { mutableStateOf(settings.flag("tvkCoverMode", false)) }
+    var stylePanel by remember { mutableStateOf(false) }
     val linesOk = model.lyricsState == "ok" && model.lyrics.isNotEmpty()
     val showContent = linesOk && !coverMode
     Box(
@@ -272,6 +311,18 @@ fun RiffTvKaraoke(model: AppModel, settings: UiSettings, visible: Boolean, onClo
             translationY = (1f - p) * 32.dp.toPx()
         }.background(Color(0xFF0A0A0E)),
     ) {
+        val bgArt = rememberArtwork(current?.art)
+        val bgBlur = settings.floatValue("karaokeBgBlur", 22f)
+        if (bgArt != null) {
+            Image(
+                bitmap = bgArt,
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize().clipToBounds()
+                    .then(if (bgBlur > 0f) Modifier.blur(bgBlur.dp) else Modifier)
+                    .graphicsLayer { alpha = 0.30f; scaleX = 1.15f; scaleY = 1.15f },
+            )
+        }
         TvAmbient(pal, perf)
         Canvas(Modifier.fillMaxSize()) {
             drawRect(
@@ -288,7 +339,7 @@ fun RiffTvKaraoke(model: AppModel, settings: UiSettings, visible: Boolean, onClo
                 Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(start = 64.dp, end = 64.dp, bottom = 20.dp)
                     .graphicsLayer { alpha = (settings.floatValue("karaokeVizOpacity", 85f) / 100f).coerceIn(0f, 1f) },
                 contentAlignment = Alignment.BottomCenter,
-            ) { TvVisualizer(model.playing, perf) }
+            ) { TvVisualizer(model.playing, perf, settings.flag("liquidVisualizer", false)) }
         }
         BoxWithConstraints(Modifier.fillMaxSize()) {
             val screenH = maxHeight
@@ -344,12 +395,17 @@ fun RiffTvKaraoke(model: AppModel, settings: UiSettings, visible: Boolean, onClo
                 Modifier.align(Alignment.TopEnd).padding(top = 28.dp, end = 28.dp),
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                TvCircleButton(RiffIcons.sliders, "Lyrics settings") { model.showToast("Karaoke styling uses the Riff defaults") }
+                TvCircleButton(RiffIcons.sliders, "Lyrics settings") { stylePanel = !stylePanel }
                 TvCircleButton(RiffIcons.image, "Toggle album cover") {
                     coverMode = !coverMode
                     settings.setFlag("tvkCoverMode", coverMode)
                 }
                 TvCircleButton(RiffIcons.chevronDown, "Close") { onClose() }
+            }
+            if (stylePanel) {
+                KaraokeStylePanel(settings, Modifier.align(Alignment.TopEnd).padding(top = 84.dp, end = 28.dp)) {
+                    stylePanel = false
+                }
             }
         }
     }
@@ -486,25 +542,129 @@ private fun TvAmbient(pal: Pair<Color, Color>, perf: Boolean) {
 }
 
 @Composable
-private fun TvVisualizer(playing: Boolean, perf: Boolean) {
+private fun TvVisualizer(playing: Boolean, perf: Boolean, connected: Boolean = false) {
     val tr = rememberInfiniteTransition(label = "tvkViz")
     val t by tr.animateFloat(0f, 1f, infiniteRepeatable(tween(1400, easing = LinearEasing)), label = "tvkT")
     Canvas(Modifier.fillMaxWidth().height(52.dp)) {
-        val count = 56
-        val gap = 4.dp.toPx()
-        val bw = ((size.width - gap * (count - 1)) / count).coerceAtLeast(1f)
         val amp = if (playing) 1f else 0.15f
         val phase = (if (perf) 0.25f else t) * 2f * Math.PI.toFloat()
-        for (i in 0 until count) {
-            val wave = abs(sin((phase * 2f + i * 0.45f).toDouble()).toFloat()) * 0.7f +
-                abs(sin((phase * 3f + i * 0.19f).toDouble()).toFloat()) * 0.3f
-            val bh = (0.12f + 0.88f * wave) * amp * size.height
-            drawRoundRect(
-                color = Color.White,
-                topLeft = Offset(i * (bw + gap), size.height - bh),
-                size = Size(bw, bh),
-                cornerRadius = CornerRadius(min(bw / 2f, 3.dp.toPx())),
+        if (connected) {
+            val path = androidx.compose.ui.graphics.Path()
+            val steps = 64
+            for (i in 0..steps) {
+                val x = size.width * i / steps
+                val p = i.toFloat() / steps * 2f * Math.PI.toFloat()
+                val wave = sin((p * 2f + phase * 2f).toDouble()).toFloat() * 0.4f +
+                    sin((p * 3f + phase * 3f).toDouble()).toFloat() * 0.25f +
+                    sin((p * 5f - phase).toDouble()).toFloat() * 0.12f
+                val y = size.height / 2f + wave * amp * size.height * 0.42f
+                if (i == 0) path.moveTo(x, y) else path.lineTo(x, y)
+            }
+            drawPath(
+                path,
+                Color.White,
+                style = androidx.compose.ui.graphics.drawscope.Stroke(width = 2.dp.toPx()),
             )
+        } else {
+            val count = 56
+            val gap = 4.dp.toPx()
+            val bw = ((size.width - gap * (count - 1)) / count).coerceAtLeast(1f)
+            for (i in 0 until count) {
+                val wave = abs(sin((phase * 2f + i * 0.45f).toDouble()).toFloat()) * 0.7f +
+                    abs(sin((phase * 3f + i * 0.19f).toDouble()).toFloat()) * 0.3f
+                val bh = (0.12f + 0.88f * wave) * amp * size.height
+                drawRoundRect(
+                    color = Color.White,
+                    topLeft = Offset(i * (bw + gap), size.height - bh),
+                    size = Size(bw, bh),
+                    cornerRadius = CornerRadius(min(bw / 2f, 3.dp.toPx())),
+                )
+            }
         }
+    }
+}
+
+@Composable
+private fun PanelSliderRow(
+    label: String,
+    valueText: String,
+    value: Float,
+    range: ClosedFloatingPointRange<Float>,
+    step: Float,
+    onChange: (Float) -> Unit,
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+            Text(label, color = Color.White.copy(alpha = 0.86f), fontSize = 12.sp, fontWeight = FontWeight.Medium)
+            Text(valueText, color = Color.White.copy(alpha = 0.62f), fontSize = 11.sp)
+        }
+        RiffSlider(value = value, range = range, onChange = onChange, modifier = Modifier.fillMaxWidth(), step = step)
+    }
+}
+
+@Composable
+private fun PanelToggleRow(label: String, checked: Boolean, onChange: (Boolean) -> Unit) {
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+        Text(label, color = Color.White.copy(alpha = 0.86f), fontSize = 12.sp, fontWeight = FontWeight.Medium)
+        RiffSwitch(checked, onCheckedChange = onChange)
+    }
+}
+
+@Composable
+private fun KaraokeStylePanel(s: UiSettings, modifier: Modifier = Modifier, onClose: () -> Unit) {
+    val font = s.value("tvkFont", "Default")
+    val align = s.value("tvkAlign", "Center")
+    val anim = s.value("tvkAnim", "Slide")
+    val size = s.floatValue("tvkSize", 100f)
+    val weight = s.floatValue("tvkWeight", 700f)
+    val gap = s.floatValue("tvkGap", 16f)
+    val speed = s.floatValue("tvkSpeed", 900f)
+    val vizOpacity = s.floatValue("karaokeVizOpacity", 85f)
+    val bgBlur = s.floatValue("karaokeBgBlur", 22f)
+    Column(
+        modifier.width(330.dp).heightIn(max = 600.dp)
+            .clip(RoundedCornerShape(24.dp))
+            .background(Color(0xF21C1C22))
+            .border(1.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(24.dp))
+            .verticalScroll(rememberScrollState())
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text("Karaoke style", color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+            RiffIconButton(RiffIcons.x, onClick = onClose, size = 30.dp, iconSize = 14.dp, tint = Color.White)
+        }
+        Text("Font", color = Color.White.copy(alpha = 0.75f), fontSize = 11.sp)
+        RiffDropdown(
+            listOf("Default", "SF Pro", "Serif", "Rounded", "Mono", "Condensed"), font,
+            onSelect = { s.setValue("tvkFont", it) }, modifier = Modifier.fillMaxWidth(),
+        )
+        Text("Alignment", color = Color.White.copy(alpha = 0.75f), fontSize = 11.sp)
+        RiffSegmented(listOf("Left", "Center", "Right"), align, onSelect = { s.setValue("tvkAlign", it) })
+        PanelSliderRow("Size", "${size.roundToInt()}%", size, 60f..160f, 5f) { s.setValue("tvkSize", it.toString()) }
+        PanelSliderRow("Weight", weight.roundToInt().toString(), weight, 400f..900f, 100f) { s.setValue("tvkWeight", it.toString()) }
+        PanelSliderRow("Line spacing", gap.roundToInt().toString(), gap, 4f..40f, 2f) { s.setValue("tvkGap", it.toString()) }
+        PanelSliderRow("Animation speed", "${speed.roundToInt()}ms", speed, 150f..900f, 25f) { s.setValue("tvkSpeed", it.toString()) }
+        Text("Animation", color = Color.White.copy(alpha = 0.75f), fontSize = 11.sp)
+        RiffSegmented(listOf("Smooth", "Slide", "Fade", "Pop", "None"), anim, onSelect = { s.setValue("tvkAnim", it) })
+        PanelToggleRow("No-lyrics visualizer", s.flag("vizKaraoke", true)) { s.setFlag("vizKaraoke", it) }
+        PanelToggleRow("Visualizer with lyrics", s.flag("vizWithLyrics", true)) { s.setFlag("vizWithLyrics", it) }
+        PanelToggleRow("Connected wave style", s.flag("liquidVisualizer", false)) { s.setFlag("liquidVisualizer", it) }
+        PanelSliderRow("Visualizer opacity", "${vizOpacity.roundToInt()}%", vizOpacity, 10f..100f, 5f) { s.setValue("karaokeVizOpacity", it.toString()) }
+        PanelSliderRow("Background blur", "${bgBlur.roundToInt()}px", bgBlur, 0f..60f, 2f) { s.setValue("karaokeBgBlur", it.toString()) }
+        RiffOutlineButton("Reset", onClick = {
+            s.setValue("tvkFont", "Default")
+            s.setValue("tvkAlign", "Center")
+            s.setValue("tvkSize", "100")
+            s.setValue("tvkWeight", "700")
+            s.setValue("tvkGap", "16")
+            s.setValue("tvkAnim", "Slide")
+            s.setValue("tvkSpeed", "900")
+            s.setValue("karaokeVizOpacity", "85")
+            s.setValue("karaokeBgBlur", "22")
+            s.setFlag("vizKaraoke", true)
+            s.setFlag("vizWithLyrics", true)
+            s.setFlag("liquidVisualizer", false)
+        }, modifier = Modifier.fillMaxWidth())
     }
 }
