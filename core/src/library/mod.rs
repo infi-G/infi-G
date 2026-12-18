@@ -3,9 +3,8 @@
 //! guest mode; imports sit behind their own account status and never
 //! break the local library.
 
-// Manual-login surface used only by the `youtube_login` example:
-// compiled only in test-knob builds (DECISION #32 demotion).
-#[cfg(feature = "test-knob")]
+// Google OAuth loopback helpers, used by the YouTube sign-in flow in the
+// facade and by the `youtube_login` example.
 pub mod google;
 pub mod imports;
 // Keyless import paths are unit-tested but not dispatched yet: wiring

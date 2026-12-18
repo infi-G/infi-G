@@ -334,6 +334,8 @@ fun App(model: AppModel, awtWindow: java.awt.Frame, onClose: () -> Unit) {
                     RiffAudioDialog(model, settings, showAudio) { showAudio = false }
                     RiffCustomLyricsDialog(model, showLyricsEditor) { showLyricsEditor = false }
                     RiffSyncLyricsDialog(model, showSyncLyrics) { showSyncLyrics = false }
+                    RiffLayoutCustomizerDialog(model, settings, model.showLayoutCustomizer) { model.showLayoutCustomizer = false }
+                    RiffYoutubeSignInDialog(model, model.showYoutubeSignIn) { model.showYoutubeSignIn = false }
                     RiffShortcutsDialog(false) {}
                     RiffNewPlaylistDialog(showNewPlaylist, { showNewPlaylist = false }) { title, desc ->
                         model.createPlaylist(title, desc, openAfter = true)

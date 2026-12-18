@@ -197,6 +197,7 @@ impl GoogleOAuthClient {
     }
 
     /// Mint a fresh access token from a refresh token.
+    #[allow(dead_code)] // exposed for the upcoming token-refresh facade call
     pub async fn refresh(&self, refresh_token: &str) -> Result<GoogleTokenResponse, AppError> {
         self.post_token(&[
             ("client_id", self.config.client_id.as_str()),

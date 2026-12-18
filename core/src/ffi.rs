@@ -234,6 +234,16 @@ fn dispatch(core: Arc<Core>, cmd: &str, args: &Value) -> Result<Value, String> {
             let query = arg_typed(args, "query")?;
             run_async(&runner, async move { core.lyrics_get(query).await })
         }
+        "youtube_auth_status" => Ok(serde_json::to_value(core.youtube_auth_status())
+            .map_err(|error| error.to_string())?),
+        "youtube_auth_cancel" => {
+            core.youtube_auth_cancel();
+            Ok(Value::Null)
+        }
+        "youtube_auth_start" => {
+            let runner = Arc::clone(&core);
+            run_async(&runner, async move { core.youtube_auth_start().await })
+        }
         "lyrics_save_custom" => {
             let title = arg_string(args, "title")?;
             let artist = arg_string(args, "artist")?;

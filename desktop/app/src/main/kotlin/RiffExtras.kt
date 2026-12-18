@@ -32,6 +32,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -61,7 +62,11 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
+import java.awt.Desktop
+import java.net.URI
 import kotlin.math.abs
 import kotlin.math.roundToInt
 import kotlin.math.sin
@@ -86,6 +91,16 @@ fun audioSettingsPayload(s: UiSettings): Map<String, Any?> = mapOf(
     "eq_mid" to s.floatValue("eqMid", 0f).coerceIn(-12f, 12f),
     "eq_high" to s.floatValue("eqHigh", 0f).coerceIn(-12f, 12f),
     "eq_bands" to eqBands(s),
+    "hq_enabled" to s.flag("hqEnabled", false),
+    "hq_engine" to when (s.value("hqEngine", "hqmusic-3")) {
+        "glyphs-7B" -> 1
+        "fyro1.1" -> 2
+        else -> 0
+    },
+    "hq_vocal" to s.floatValue("hqVocal", 0f).coerceIn(-50f, 50f),
+    "hq_air" to s.floatValue("hqAir", 0f).coerceIn(-50f, 50f),
+    "hq_bass" to s.floatValue("hqBass", 0f).coerceIn(-50f, 50f),
+    "normalize" to s.flag("audioNormalize", false),
 )
 
 /** Push the saved audio drawer values to Core (`player_set_audio`). */
@@ -194,11 +209,29 @@ fun RiffAudioDialog(model: AppModel, s: UiSettings, visible: Boolean, onDismiss:
             ) {
                 when (tab) {
                     "Enhance" -> {
-                        Text("High Quality enhancer", color = Tokens.OnSurface, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                        AudioToggleRow("High Quality (beta)", s.flag("hqEnabled", false)) { s.setFlag("hqEnabled", it); applyNow() }
                         Text(
-                            "The beta HQ enhancer engine (compressor, vocal clarity, air, bass and normalization) is not exposed by Core yet. Tempo, FX, equalizer and the sleep timer below run through Core.",
+                            "Adds compression, bass depth, vocal clarity, high-end air, harmonic saturation and a limiter in Core.",
                             color = Tokens.OnSurfaceVariant, fontSize = 12.sp, lineHeight = 18.sp,
                         )
+                        Text("Engine", color = Tokens.OnSurface, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                        RiffDropdown(
+                            listOf("hqmusic-3", "glyphs-7B", "fyro1.1"), s.value("hqEngine", "hqmusic-3"),
+                            onSelect = { s.setValue("hqEngine", it); applyNow() }, modifier = Modifier.fillMaxWidth(),
+                        )
+                        AudioSliderRow(
+                            "Vocal Clarity", "%+d".format(s.floatValue("hqVocal", 0f).roundToInt()),
+                            s.floatValue("hqVocal", 0f), -50f..50f, 1f, listOf("-50", "0", "+50"),
+                        ) { v -> s.setValue("hqVocal", v.toString()); applyNow() }
+                        AudioSliderRow(
+                            "High-End Air", "%+d".format(s.floatValue("hqAir", 0f).roundToInt()),
+                            s.floatValue("hqAir", 0f), -50f..50f, 1f, listOf("-50", "0", "+50"),
+                        ) { v -> s.setValue("hqAir", v.toString()); applyNow() }
+                        AudioSliderRow(
+                            "Bass Depth", "%+d".format(s.floatValue("hqBass", 0f).roundToInt()),
+                            s.floatValue("hqBass", 0f), -50f..50f, 1f, listOf("-50", "0", "+50"),
+                        ) { v -> s.setValue("hqBass", v.toString()); applyNow() }
+                        AudioToggleRow("Normalize", s.flag("audioNormalize", false)) { s.setFlag("audioNormalize", it); applyNow() }
                     }
                     "Tempo" -> {
                         AudioSliderRow(
@@ -297,7 +330,11 @@ fun RiffAudioDialog(model: AppModel, s: UiSettings, visible: Boolean, onDismiss:
                     listOf(
                         "audioSpeed", "audioSpeedPitch", "audioPitch", "audioReverb",
                         "audioDistortion", "audioEcho", "audioGain", "eqLow", "eqMid", "eqHigh",
+                        "hqVocal", "hqAir", "hqBass",
                     ).forEach { s.extra.remove(it) }
+                    s.setFlag("hqEnabled", false)
+                    s.setFlag("audioNormalize", false)
+                    s.setValue("hqEngine", "hqmusic-3")
                     s.setValue("eqBands", "0,0,0,0,0,0,0,0,0,0")
                     applyNow()
                     model.showToast("Audio settings reset")
@@ -575,6 +612,174 @@ fun PlaybarVisualizer(model: AppModel, s: UiSettings, compact: Boolean, modifier
                     cornerRadius = androidx.compose.ui.geometry.CornerRadius(bw / 2f),
                 )
             }
+        }
+    }
+}
+
+// ------------------------------------------------------- YouTube sign-in
+
+@Composable
+fun RiffYoutubeSignInDialog(model: AppModel, visible: Boolean, onDismiss: () -> Unit) {
+    if (!visible) return
+    var status by remember { mutableStateOf(if (model.youtubeAccessToken != null) "ok" else "starting") }
+    var url by remember { mutableStateOf<String?>(null) }
+    var error by remember { mutableStateOf<String?>(null) }
+    var refresh by remember { mutableStateOf(0) }
+    LaunchedEffect(visible, refresh) {
+        if (!visible || model.youtubeAccessToken != null) return@LaunchedEffect
+        status = "starting"
+        val res = withContext(Dispatchers.IO) {
+            runCatching { model.client.call("youtube_auth_start") }
+        }
+        res.onSuccess { r ->
+            val o = r.obj()
+            status = o?.get("status")?.str() ?: "waiting"
+            url = o?.get("url")?.str()
+            error = o?.get("error")?.str()
+            if (status == "waiting" && url != null) {
+                runCatching { Desktop.getDesktop().browse(URI(url)) }.onFailure { error = "Could not open the browser" }
+            }
+        }.onFailure { status = "error"; error = it.message }
+        while (status == "waiting") {
+            delay(600)
+            val p = withContext(Dispatchers.IO) {
+                runCatching { model.client.call("youtube_auth_status") }
+            }.getOrNull()?.obj() ?: continue
+            val st = p["status"]?.str() ?: continue
+            status = st
+            error = p["error"]?.str()
+            if (st == "ok") model.acceptYoutubeTokens(p["access_token"]?.str(), p["refresh_token"]?.str())
+        }
+    }
+    DisposableEffect(visible) {
+        onDispose {
+            if (model.youtubeAccessToken == null) {
+                Thread { runCatching { model.client.call("youtube_auth_cancel") } }.start()
+            }
+        }
+    }
+    RiffDialog(visible = true, title = "YouTube sign-in", onDismiss = onDismiss, width = 500.dp) {
+        val statusText = when (status) {
+            "starting" -> "Starting the Google sign-in flow…"
+            "waiting" -> "Waiting for you to approve access in the browser…"
+            "ok" -> "Signed in to YouTube."
+            "cancelled" -> "Sign-in cancelled."
+            "error" -> error ?: "Sign-in failed."
+            else -> status
+        }
+        Text(statusText, color = if (status == "error") Tokens.Error else Tokens.OnSurface, fontSize = 13.sp, lineHeight = 19.sp)
+        if (status == "waiting") {
+            Spacer(Modifier.height(8.dp))
+            Text(
+                "Sign in with a Google account that has YouTube access. The loopback listener runs on 127.0.0.1 and closes after one approval.",
+                color = Tokens.OnSurfaceVariant, fontSize = 12.sp, lineHeight = 18.sp,
+            )
+            if (url != null) {
+                Spacer(Modifier.height(8.dp))
+                url?.let { link -> Text(link, color = Tokens.Outline, fontSize = 10.sp, maxLines = 3) }
+            }
+        }
+        if (status == "error" && (error == null || !error!!.contains("INFI_G_GOOGLE"))) {
+            Spacer(Modifier.height(8.dp))
+            Text("If the browser did not open, check the loopback port is not blocked by a firewall.", color = Tokens.Outline, fontSize = 11.sp)
+        }
+        if (status == "ok") {
+            Spacer(Modifier.height(8.dp))
+            Text("Tokens are kept in memory for this session only. The YouTube import still needs the Core import flow.", color = Tokens.OnSurfaceVariant, fontSize = 12.sp)
+        }
+        Spacer(Modifier.height(14.dp))
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+            if (status == "waiting" || status == "starting") {
+                RiffOutlineButton("Cancel", onClick = { onDismiss() })
+                Spacer(Modifier.width(8.dp))
+                if (url != null) {
+                    RiffOutlineButton("Open browser again", onClick = {
+                        val target = url
+                        if (target != null) runCatching { Desktop.getDesktop().browse(URI(target)) }
+                    })
+                    Spacer(Modifier.width(8.dp))
+                }
+            }
+            if (status == "error") {
+                RiffOutlineButton("Retry", onClick = { refresh += 1 })
+                Spacer(Modifier.width(8.dp))
+            }
+            RiffPrimaryButton(if (status == "ok") "Done" else "Close", onClick = onDismiss)
+        }
+    }
+}
+
+// ------------------------------------------------- sidebar / home customizer
+
+@Composable
+fun RiffLayoutCustomizerDialog(model: AppModel, s: UiSettings, visible: Boolean, onDismiss: () -> Unit) {
+    if (!visible) return
+    val sidebarNames = listOf(
+        "discover" to "Home", "favorites" to "Favorites", "albums" to "Albums",
+        "local" to "My files", "history" to "History", "queue" to "Queue",
+    )
+    val homeNames = listOf(
+        "made" to "For you", "quick" to "Home / Quick picks",
+        "trend" to "Trending now", "artists" to "Favorite artists",
+    )
+    fun readOrder(key: String, names: List<Pair<String, String>>): List<String> {
+        val valid = names.map { it.first }
+        val saved = s.value(key, valid.joinToString(",")).split(",").map { it.trim() }
+        return (saved.filter { it in valid && saved.indexOf(it) == saved.lastIndexOf(it) } + valid.filter { it !in saved })
+    }
+    fun move(list: List<String>, index: Int, delta: Int): List<String> {
+        val m = list.toMutableList()
+        val j = index + delta
+        if (j !in m.indices) return list
+        val t = m[index]; m[index] = m[j]; m[j] = t
+        return m
+    }
+    var sidebar by remember { mutableStateOf(readOrder("sidebarOrder", sidebarNames)) }
+    var home by remember { mutableStateOf(readOrder("homeOrder", homeNames)) }
+    fun save() {
+        s.setValue("sidebarOrder", sidebar.joinToString(","))
+        s.setValue("homeOrder", home.joinToString(","))
+    }
+    RiffDialog(visible = true, title = "Sidebar & home layout", onDismiss = onDismiss, width = 460.dp) {
+        Text("Sidebar navigation", color = Tokens.OnSurface, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+        Spacer(Modifier.height(6.dp))
+        sidebar.forEachIndexed { index, id ->
+            val label = sidebarNames.firstOrNull { it.first == id }?.second ?: id
+            Row(
+                Modifier.fillMaxWidth().padding(vertical = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Text(label, color = Tokens.OnSurface, fontSize = 13.sp, modifier = Modifier.weight(1f))
+                RiffOutlineButton("↑", onClick = { sidebar = move(sidebar, index, -1); save() }, compact = true)
+                RiffOutlineButton("↓", onClick = { sidebar = move(sidebar, index, 1); save() }, compact = true)
+            }
+        }
+        Spacer(Modifier.height(12.dp))
+        Text("Home sections", color = Tokens.OnSurface, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+        Spacer(Modifier.height(6.dp))
+        home.forEachIndexed { index, id ->
+            val label = homeNames.firstOrNull { it.first == id }?.second ?: id
+            Row(
+                Modifier.fillMaxWidth().padding(vertical = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Text(label, color = Tokens.OnSurface, fontSize = 13.sp, modifier = Modifier.weight(1f))
+                RiffOutlineButton("↑", onClick = { home = move(home, index, -1); save() }, compact = true)
+                RiffOutlineButton("↓", onClick = { home = move(home, index, 1); save() }, compact = true)
+            }
+        }
+        Spacer(Modifier.height(14.dp))
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            RiffOutlineButton("Reset", onClick = {
+                sidebar = sidebarNames.map { it.first }
+                home = homeNames.map { it.first }
+                save()
+                model.showToast("Sidebar & home layout reset to default")
+            })
+            Spacer(Modifier.weight(1f))
+            RiffPrimaryButton("Done", onClick = onDismiss)
         }
     }
 }

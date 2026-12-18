@@ -944,8 +944,8 @@ private fun InterfaceSettings(s: UiSettings, model: AppModel, toast: (String) ->
     SettingSlider("Visualizer sensitivity", pct(s.floatValue("karaokeVizSensitivity", 100f)), s.floatValue("karaokeVizSensitivity", 100f), 0f..300f, { s.setValue("karaokeVizSensitivity", it.toString()) }, step = 5f, defaultValue = 100f)
     SettingSwitch("Performance mode", "Disables visualizers, animated gradient and blur effects, limits animations to 30 fps", s.performanceMode) { s.performanceMode = it }
     SettingSwitch("Vinyl spin cover", "Spin the right-panel cover like a vinyl record while playing (vfx.vinylSpin)", s.flag("vinylSpin", false)) { s.setFlag("vinylSpin", it) }
-    SettingButton("Customize sidebar & home layout", "Drag and drop to reorder sidebar navigation items and home page sections", "Customize", primary = false) {
-        toast("Layout customization is fixed to the Riff default in this build")
+    SettingButton("Customize sidebar & home layout", "Reorder sidebar navigation items and home page sections", "Customize", primary = false) {
+        model.showLayoutCustomizer = true
     }
 }
 
@@ -1117,8 +1117,8 @@ private fun IntegrationsSettings(s: UiSettings, model: AppModel, toast: (String)
         }
     }
     importRow("Spotify") { toast("Spotify import needs developer credentials configured in Core (not configured)") }
-    importRow("YouTube") { toast("YouTube import needs a signed-in Google session in Core (not configured)") }
-    importRow("YouTube Music") { toast("YouTube Music import needs a signed-in Google session in Core (not configured)") }
+    importRow("YouTube") { model.showYoutubeSignIn = true }
+    importRow("YouTube Music") { model.showYoutubeSignIn = true }
     importRow("SoundCloud") { toast("SoundCloud import is disabled in this build (set INFI_G_SOUNDCLOUD to enable)") }
     importRow("Apple Music") { toast("Apple Music import needs an Apple Music developer token (not configured)") }
     importRow("Deezer") { toast("Deezer import is not configured in Core") }
@@ -1190,7 +1190,7 @@ private fun AdvancedSettings(s: UiSettings, model: AppModel, mesh: MeshState, to
         RiffOutlineButton("Create shortcut", onClick = { toast("Desktop shortcut creation is not available in this build") })
     }
     SettingAction("YouTube Account", "Sign in to import your YouTube library") {
-        RiffPrimaryButton("Sign in", onClick = { toast("YouTube sign-in needs the B5.3 browser OAuth run after secret rotation; not configured") })
+        RiffPrimaryButton("Sign in", onClick = { model.showYoutubeSignIn = true })
     }
     SettingAction("In-app proxy (YouTube / SoundCloud bypass)", "Route Riff audio and stream extraction through a proxy without slowing down your connection") {
         RiffOutlineButton("+", onClick = { toast("Proxy configuration is not available in Core yet") })

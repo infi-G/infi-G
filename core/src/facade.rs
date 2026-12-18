@@ -99,6 +99,31 @@ fn permanent(detail: String) -> AppError {
     AppError::permanent(ErrorSource::Storage, detail, None)
 }
 
+/// Progress of the YouTube OAuth loopback flow (polled by the UI).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct YoutubeAuthProgress {
+    /// idle | waiting | ok | error | cancelled
+    pub status: String,
+    pub url: Option<String>,
+    pub error: Option<String>,
+    pub access_token: Option<String>,
+    pub refresh_token: Option<String>,
+    pub expires_in: Option<i64>,
+}
+
+impl Default for YoutubeAuthProgress {
+    fn default() -> Self {
+        Self {
+            status: "idle".to_owned(),
+            url: None,
+            error: None,
+            access_token: None,
+            refresh_token: None,
+            expires_in: None,
+        }
+    }
+}
+
 /// The composition root. Open with [`Core::open`], close with
 /// [`Core::close`] (or drop).
 pub struct Core {
@@ -122,6 +147,7 @@ pub struct Core {
     health_cache: Arc<Mutex<Option<HealthReport>>>,
     scheduler: Option<tokio::task::JoinHandle<()>>,
     session: Arc<innertube_rs::Innertube>,
+    youtube_auth: Arc<Mutex<YoutubeAuthProgress>>,
 }
 
 impl Core {
@@ -323,6 +349,7 @@ impl Core {
             health_cache,
             scheduler: Some(scheduler),
             session,
+            youtube_auth: Arc::new(Mutex::new(YoutubeAuthProgress::default())),
         })
     }
 
@@ -421,6 +448,85 @@ impl Core {
 
     pub fn player_set_volume(&self, volume: f32) {
         self.player.lock().expect("player lock").set_volume(volume);
+    }
+
+    pub fn youtube_auth_status(&self) -> YoutubeAuthProgress {
+        self.youtube_auth.lock().expect("oauth lock").clone()
+    }
+
+    pub fn youtube_auth_cancel(&self) {
+        let mut state = self.youtube_auth.lock().expect("oauth lock");
+        if state.status == "waiting" {
+            state.status = "cancelled".to_owned();
+            state.url = None;
+        }
+    }
+
+    /// Start the Desktop-app loopback OAuth flow. Returns the consent URL
+    /// in `url`; the UI opens it in a browser and polls `youtube_auth_status`.
+    pub async fn youtube_auth_start(&self) -> Result<YoutubeAuthProgress, AppError> {
+        self.youtube_auth_cancel();
+        let config = crate::library::google::GoogleOAuthConfig::from_env().ok_or_else(|| {
+            AppError::auth(
+                ErrorSource::Account,
+                "Set INFI_G_GOOGLE_CLIENT_ID and INFI_G_GOOGLE_CLIENT_SECRET first".to_owned(),
+                crate::error::AuthAction::EnableProxy,
+            )
+        })?;
+        let listener = crate::library::google::LoopbackListener::bind()?;
+        let redirect_uri = listener.redirect_uri();
+        let state = format!(
+            "{:x}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        );
+        let url = crate::library::google::authorization_url(&config, &redirect_uri, &state);
+        {
+            let mut progress = self.youtube_auth.lock().expect("oauth lock");
+            *progress = YoutubeAuthProgress {
+                status: "waiting".to_owned(),
+                url: Some(url),
+                ..YoutubeAuthProgress::default()
+            };
+        }
+        let progress = Arc::clone(&self.youtube_auth);
+        self.runtime.spawn(async move {
+            let outcome = async {
+                let (code, redirect) = listener.wait_for_code().await?;
+                let client = crate::library::google::GoogleOAuthClient::new(config);
+                client.exchange_code(&code, &redirect).await
+            }
+            .await;
+            let mut state = progress.lock().expect("oauth lock");
+            if state.status != "waiting" {
+                return;
+            }
+            match outcome {
+                Ok(tokens) => {
+                    *state = YoutubeAuthProgress {
+                        status: "ok".to_owned(),
+                        url: None,
+                        error: None,
+                        access_token: Some(tokens.access_token),
+                        refresh_token: tokens.refresh_token,
+                        expires_in: tokens.expires_in,
+                    };
+                }
+                Err(error) => {
+                    *state = YoutubeAuthProgress {
+                        status: "error".to_owned(),
+                        url: None,
+                        error: Some(error.to_string()),
+                        access_token: None,
+                        refresh_token: None,
+                        expires_in: None,
+                    };
+                }
+            }
+        });
+        Ok(self.youtube_auth_status())
     }
 
     /// Apply arbitrary audio settings (audio drawer speed, pitch, FX, EQ).

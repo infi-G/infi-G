@@ -63,44 +63,56 @@ fun RiffDiscoverView(
     Column(
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(top = 8.dp, bottom = 32.dp),
     ) {
-        if (!promoDismissed) {
-            RiffFadeUp(Modifier.fillMaxWidth()) {
-                PromoCard(
-                    onOpenIntegrations = onOpenIntegrations,
-                    onClose = {
-                        promoDismissed = true
-                        val map = model.readUiSettings().toMutableMap()
-                        map["promo_dismissed"] = "true"
-                        model.writeUiSettings(map)
-                    },
-                )
-            }
-            Spacer(Modifier.height(52.dp))
-        }
-
-        // #sp-quick-sec: Home
-        RiffFadeUp(Modifier.fillMaxWidth(), delayMs = 40) {
-            Column {
-                RiffSectionTitle("Home", icon = RiffIcons.home)
-                Spacer(Modifier.height(14.dp))
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    QuickTile("Liked songs", Modifier.weight(1f)) { model.resetTo("favorites") }
-                    Spacer(Modifier.weight(1f))
-                    Spacer(Modifier.weight(1f))
+        val homeOrder = settings.value("homeOrder", "made,quick,trend,artists")
+            .split(",").map { it.trim() }
+            .filter { it in listOf("made", "quick", "trend", "artists") }
+            .let { if (it.isEmpty()) listOf("made", "quick", "trend", "artists") else it.distinct() }
+        homeOrder.forEach { section ->
+            when (section) {
+                "made" -> if (!promoDismissed) {
+                    RiffFadeUp(Modifier.fillMaxWidth()) {
+                        PromoCard(
+                            onOpenIntegrations = onOpenIntegrations,
+                            onClose = {
+                                promoDismissed = true
+                                val map = model.readUiSettings().toMutableMap()
+                                map["promo_dismissed"] = "true"
+                                model.writeUiSettings(map)
+                            },
+                        )
+                    }
+                    Spacer(Modifier.height(52.dp))
                 }
-            }
-        }
-
-        if (model.homeShelves.isNotEmpty()) {
-            Spacer(Modifier.height(28.dp))
-            model.homeShelves.forEachIndexed { idx, shelf ->
-                RiffFadeUp(Modifier.fillMaxWidth(), delayMs = 80 + minOf(idx, 6) * 40) {
-                    ShelfSection(shelf) { item ->
-                        if (item.kind == "playlist" && item.id.isNotBlank()) model.openPlaylist(item.id)
-                        else model.openShelfItem(item, shelf)
+                "quick" -> RiffFadeUp(Modifier.fillMaxWidth(), delayMs = 40) {
+                    Column {
+                        RiffSectionTitle("Home", icon = RiffIcons.home)
+                        Spacer(Modifier.height(14.dp))
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            QuickTile("Liked songs", Modifier.weight(1f)) { model.resetTo("favorites") }
+                            Spacer(Modifier.weight(1f))
+                            Spacer(Modifier.weight(1f))
+                        }
                     }
                 }
-                Spacer(Modifier.height(22.dp))
+                "trend", "artists" -> {
+                    val artistSection = section == "artists"
+                    val shelves = model.homeShelves.filter { sh ->
+                        val hasRound = sh.items.any { it.round }
+                        if (artistSection) hasRound else !hasRound
+                    }
+                    if (shelves.isNotEmpty()) {
+                        Spacer(Modifier.height(28.dp))
+                        shelves.forEachIndexed { idx, shelf ->
+                            RiffFadeUp(Modifier.fillMaxWidth(), delayMs = 80 + minOf(idx, 6) * 40) {
+                                ShelfSection(shelf) { item ->
+                                    if (item.kind == "playlist" && item.id.isNotBlank()) model.openPlaylist(item.id)
+                                    else model.openShelfItem(item, shelf)
+                                }
+                            }
+                            Spacer(Modifier.height(22.dp))
+                        }
+                    }
+                }
             }
         }
         if (model.homeLoading && model.homeShelves.isEmpty()) HomeSkeleton()

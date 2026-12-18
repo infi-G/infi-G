@@ -171,6 +171,17 @@ class AppModel {
         SwingUtilities.invokeLater { toast = ToastData(System.nanoTime(), message) }
     }
 
+    var showLayoutCustomizer by mutableStateOf(false)
+    var showYoutubeSignIn by mutableStateOf(false)
+    var youtubeAccessToken by mutableStateOf<String?>(null)
+    var youtubeRefreshToken by mutableStateOf<String?>(null)
+
+    fun acceptYoutubeTokens(access: String?, refresh: String?) {
+        youtubeAccessToken = access
+        youtubeRefreshToken = refresh
+        SwingUtilities.invokeLater { showToast("Signed in to YouTube") }
+    }
+
     // --- player state
     var playing by mutableStateOf(false)
     var playbackState by mutableStateOf("idle")

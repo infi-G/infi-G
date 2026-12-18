@@ -33,6 +33,31 @@ Related docs:
 
 ---
 
+## 2026-12-17 — Session 34: Riff UI port — HQ enhancer, YouTube sign-in, sidebar/home layout (#32, owner-directed; plugins skipped)
+
+- Core: `AudioSettings` gained `hq_enabled`, `hq_engine` (0 hqmusic-3,
+  1 glyphs-7B, 2 fyro1.1), `hq_vocal`, `hq_air`, `hq_bass` and `normalize`.
+  `FxChain` now runs the HQ chain (bass shelf 90 Hz, vocal peak 2.5 kHz,
+  air shelf 9 kHz, compressor + limiter, harmonic saturation, loudness
+  normalize) before EQ. Facade/FFI: `youtube_auth_start`,
+  `youtube_auth_status`, `youtube_auth_cancel` run the Google Desktop-app
+  loopback flow (`INFI_G_GOOGLE_CLIENT_ID` / `_SECRET`); `library::google`
+  is no longer gated behind `test-knob` because the facade uses it.
+- Kotlin: audio drawer Enhance tab now drives the HQ DSP; YouTube sign-in
+  dialog opens the consent URL in the system browser, polls status and
+  keeps tokens in memory for the session; sidebar renders Riff's nav list
+  (Home/Favorites/Albums/My files/History/Queue) in the saved order;
+  Settings → Customize sidebar & home layout dialog reorders both lists and
+  resets them; Home renders sections in the saved `homeOrder`.
+- Verified: clippy clean, 330 tests pass, DLL rebuilt, `:app:compileKotlin`
+  passed and `:app:run` smoke-tested with no app exception. UI itself was not
+  visually reviewed.
+- Still open: video (mp4/webm) banner media needs a video renderer (image
+  banners work); plugin runtime skipped by owner decision. YouTube tokens
+  are not yet wired into the playlist import flow.
+
+---
+
 ## 2026-12-17 — Session 33: Riff UI port — karaoke styling, lyrics editors, audio drawer, banner, playbar visualizer (#32, owner-directed)
 
 - Core: `LyricsService` now uses `<data_dir>/custom-lyrics` so user LRC/plain

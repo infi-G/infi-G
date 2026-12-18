@@ -45,6 +45,24 @@ pub struct AudioSettings {
     /// 10-band peaking EQ gains in dB (Q 1.1): 32 Hz .. 16 kHz.
     #[serde(default)]
     pub eq_bands: [f32; 10],
+    /// High Quality enhancer enabled (beta).
+    #[serde(default)]
+    pub hq_enabled: bool,
+    /// HQ engine voicing: 0 hqmusic-3, 1 glyphs-7B, 2 fyro1.1.
+    #[serde(default)]
+    pub hq_engine: u8,
+    /// Vocal clarity, -50..50.
+    #[serde(default)]
+    pub hq_vocal: f32,
+    /// High-end air, -50..50.
+    #[serde(default)]
+    pub hq_air: f32,
+    /// Bass depth, -50..50.
+    #[serde(default)]
+    pub hq_bass: f32,
+    /// Loudness normalization.
+    #[serde(default)]
+    pub normalize: bool,
 }
 
 impl Default for AudioSettings {
@@ -61,6 +79,12 @@ impl Default for AudioSettings {
             eq_mid: 0.0,
             eq_high: 0.0,
             eq_bands: [0.0; 10],
+            hq_enabled: false,
+            hq_engine: 0,
+            hq_vocal: 0.0,
+            hq_air: 0.0,
+            hq_bass: 0.0,
+            normalize: false,
         }
     }
 }
@@ -78,6 +102,8 @@ impl AudioSettings {
             && self.eq_mid == 0.0
             && self.eq_high == 0.0
             && self.eq_bands.iter().all(|band| *band == 0.0)
+            && !self.hq_enabled
+            && !self.normalize
     }
 
     /// True when pitch-coupled mode is active (Riff: speedPitch or
@@ -523,8 +549,13 @@ impl Biquad {
 /// ratio (engine), not here.
 pub struct FxChain {
     settings: AudioSettings,
+    sample_rate: f32,
     stretch: Option<OlaStretch>,
     eq: Vec<Biquad>,
+    hq_filters: Vec<Biquad>,
+    comp_env: f32,
+    limiter_env: f32,
+    norm_env: f32,
     reverb: Option<Reverb>,
     echo: Option<Echo>,
 }
@@ -566,7 +597,76 @@ impl FxChain {
                 eq.push(Biquad::peaking(sr, freq.min(sr * 0.45), 1.1, f64::from(gain)));
             }
         }
-        Self { settings: *settings, stretch, eq, reverb, echo }
+        let mut hq_filters = Vec::new();
+        if settings.hq_enabled {
+            let engine = settings.hq_engine;
+            let voicing = match engine {
+                1 => (0.9f32, 1.1f32, 0.9f32),
+                2 => (1.1f32, 0.9f32, 1.15f32),
+                _ => (1.0f32, 1.0f32, 1.0f32),
+            };
+            let bass_gain = (settings.hq_bass * 0.12 * voicing.0 + 1.5).clamp(-6.0, 6.0);
+            let vocal_gain = (settings.hq_vocal * 0.12 * voicing.1).clamp(-6.0, 6.0);
+            let air_gain = (settings.hq_air * 0.12 * voicing.2 + 1.0).clamp(-6.0, 6.0);
+            hq_filters.push(Biquad::lowshelf(sr, 90.0, f64::from(bass_gain)));
+            if vocal_gain != 0.0 {
+                hq_filters.push(Biquad::peaking(sr, 2500.0, 1.2, f64::from(vocal_gain)));
+            }
+            hq_filters.push(Biquad::highshelf(sr, 9000.0, f64::from(air_gain)));
+        }
+        Self {
+            settings: *settings,
+            sample_rate: sample_rate.max(1) as f32,
+            stretch,
+            eq,
+            hq_filters,
+            comp_env: 0.0,
+            limiter_env: 0.0,
+            norm_env: 0.0,
+            reverb,
+            echo,
+        }
+    }
+
+    fn apply_hq(&mut self, signal: &mut [f32]) {
+        for filter in &mut self.hq_filters {
+            filter.process(signal);
+        }
+        let sr = self.sample_rate;
+        let attack = 1.0 - (-1.0 / (sr * 0.010)).exp();
+        let release = 1.0 - (-1.0 / (sr * 0.120)).exp();
+        let l_attack = 1.0 - (-1.0 / (sr * 0.001)).exp();
+        let l_release = 1.0 - (-1.0 / (sr * 0.040)).exp();
+        for frame in signal.chunks_exact_mut(2) {
+            let peak = frame[0].abs().max(frame[1].abs());
+            let coef = if peak > self.comp_env { attack } else { release };
+            self.comp_env += (peak - self.comp_env) * coef;
+            let env_db = 20.0 * self.comp_env.max(1e-6).log10();
+            let over = (env_db - (-18.0)).max(0.0);
+            let comp_gain = 10f32.powf(-(over * (1.0 - 1.0 / 2.0)) / 20.0);
+            let lcoef = if peak > self.limiter_env { l_attack } else { l_release };
+            self.limiter_env += (peak * comp_gain - self.limiter_env) * lcoef;
+            let lenv_db = 20.0 * self.limiter_env.max(1e-6).log10();
+            let lover = (lenv_db - (-1.0)).max(0.0);
+            let lim_gain = 10f32.powf(-(lover * (1.0 - 1.0 / 20.0)) / 20.0);
+            let gain = comp_gain * lim_gain;
+            for sample in frame.iter_mut() {
+                let x = *sample * gain;
+                let k = 0.01f32;
+                *sample = x - k * x * x * x;
+            }
+        }
+        if self.settings.normalize {
+            let norm_coef = 1.0 - (-1.0 / (sr * 0.080)).exp();
+            for frame in signal.chunks_exact_mut(2) {
+                let peak = frame[0].abs().max(frame[1].abs());
+                self.norm_env += (peak - self.norm_env) * norm_coef;
+                let gain = (0.22 / self.norm_env.max(0.01)).clamp(0.5, 4.0);
+                for sample in frame.iter_mut() {
+                    *sample = (*sample * gain).clamp(-1.0, 1.0);
+                }
+            }
+        }
     }
 
     pub fn reset(&mut self) {
@@ -582,6 +682,12 @@ impl FxChain {
         for filter in &mut self.eq {
             filter.reset();
         }
+        for filter in &mut self.hq_filters {
+            filter.reset();
+        }
+        self.comp_env = 0.0;
+        self.limiter_env = 0.0;
+        self.norm_env = 0.0;
     }
 
     /// Remaining stretched tail at EOF.
@@ -597,6 +703,12 @@ impl FxChain {
             Some(stretch) => stretch.process(stereo),
             None => stereo.to_vec(),
         };
+        if self.settings.hq_enabled || self.settings.normalize {
+            self.apply_hq(&mut signal);
+        }
+        if self.settings.hq_enabled || self.settings.normalize {
+            self.apply_hq(&mut signal);
+        }
         for filter in &mut self.eq {
             filter.process(&mut signal);
         }

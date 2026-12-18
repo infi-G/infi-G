@@ -381,6 +381,44 @@ private fun ColumnScope.SidebarColumnContent(
     Spacer(Modifier.height(8.dp))
 
     val libSettings = LocalRiffSettings.current
+    val navOrder = libSettings?.value("sidebarOrder", "discover,favorites,albums,local,history,queue")
+        ?: "discover,favorites,albums,local,history,queue"
+    val navItems = listOf(
+        Triple("discover", "Home", RiffIcons.home),
+        Triple("favorites", "Favorites", RiffIcons.heart),
+        Triple("albums", "Albums", RiffIcons.disc),
+        Triple("local", "My files", RiffIcons.folder),
+        Triple("history", "History", RiffIcons.clock),
+        Triple("queue", "Queue", RiffIcons.queue),
+    ).sortedBy { item ->
+        navOrder.split(",").map { it.trim() }.indexOf(item.first).let { if (it < 0) 99 else it }
+    }
+    Column(Modifier.fillMaxWidth().padding(bottom = 6.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        navItems.forEach { (id, label, icon) ->
+            val active = model.view == id
+            val navSrc = remember { MutableInteractionSource() }
+            val navHover by navSrc.collectIsHoveredAsState()
+            Row(
+                Modifier.fillMaxWidth().height(36.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(
+                        if (active) Tokens.PrimaryContainer
+                        else if (navHover) Tokens.OnSurface.copy(alpha = 0.07f) else Color.Transparent,
+                    )
+                    .hoverable(navSrc)
+                    .clickable(interactionSource = navSrc, indication = null) { model.resetTo(id) }
+                    .padding(horizontal = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Icon(icon, null, Modifier.size(18.dp), tint = if (active) Tokens.Primary else Tokens.OnSurfaceVariant)
+                Text(
+                    label, color = if (active) Tokens.Primary else Tokens.OnSurface,
+                    fontSize = 13.sp, fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
+                )
+            }
+        }
+    }
     Column(Modifier.weight(1f).fillMaxWidth()) {
         // .sb-horiz-tabs
         Row(
