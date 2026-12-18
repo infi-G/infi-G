@@ -58,7 +58,7 @@ pub enum Client {
     YtDlp,
     /// SoundCloud source (additive, default-off; see `streaming::soundcloud`).
     SoundCloud,
-    /// Direct IOS InnerTube client (additive, default-off; see `streaming::ios`).
+    /// Direct InnerTube client chain in Riff 0.8.2 order (see `streaming::direct`).
     Ios,
     /// JioSaavn source (additive, env-gated; see `streaming::saavn`).
     Saavn,

@@ -70,13 +70,13 @@ pub mod http {
     pub struct Server {
         pub url: String,
         pub ranges: Arc<Mutex<Vec<String>>>,
+        pub agents: Arc<Mutex<Vec<String>>>,
     }
 
     impl Server {
-        /// The `Range` header line a client sends when resuming at `start`,
-        /// prefix included so it can compare against `ranges` directly.
-        pub fn served(&self, start: usize) -> String {
-            format!("range: bytes={start}-")
+        /// The `Range` header line a client sends for a closed chunk.
+        pub fn served_range(&self, start: usize, end: usize) -> String {
+            format!("range: bytes={start}-{end}")
         }
     }
 
@@ -87,9 +87,11 @@ pub mod http {
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind test server");
         let port = listener.local_addr().expect("addr").port();
         let ranges = Arc::new(Mutex::new(Vec::new()));
+        let agents = Arc::new(Mutex::new(Vec::new()));
         let steps = Arc::new(Mutex::new(VecDeque::from(steps)));
         let last = Arc::new(Mutex::new(None::<Step>));
         let seen = Arc::clone(&ranges);
+        let seen_agents = Arc::clone(&agents);
 
         std::thread::spawn(move || {
             for incoming in listener.incoming() {
@@ -101,13 +103,29 @@ pub mod http {
                     .unwrap_or("")
                     .to_owned();
                 seen.lock().expect("ranges").push(range.clone());
+                let agent = request
+                    .lines()
+                    .find(|line| line.to_ascii_lowercase().starts_with("user-agent:"))
+                    .map(str::to_owned)
+                    .unwrap_or_default();
+                seen_agents.lock().expect("agents").push(agent);
 
-                let start = range
+                let (start, requested_end) = range
                     .split('=')
                     .nth(1)
-                    .and_then(|value| value.trim_end_matches('-').parse::<usize>().ok())
-                    .unwrap_or(0)
-                    .min(body.len());
+                    .map(|value| {
+                        let mut parts = value.splitn(2, '-');
+                        let start = parts
+                            .next()
+                            .and_then(|start| start.trim().parse::<usize>().ok())
+                            .unwrap_or(0);
+                        let end = parts
+                            .next()
+                            .and_then(|end| end.trim().parse::<usize>().ok());
+                        (start, end)
+                    })
+                    .unwrap_or((0, None));
+                let start = start.min(body.len());
 
                 let step = {
                     let mut script = steps.lock().expect("steps");
@@ -129,7 +147,11 @@ pub mod http {
                         );
                     }
                     Step::Send { limit } => {
-                        let end = (start + limit.unwrap_or(body.len())).min(body.len());
+                        let by_range = requested_end
+                            .map(|end| end.saturating_add(1).saturating_sub(start))
+                            .unwrap_or(body.len());
+                        let want = limit.map_or(by_range, |limit| limit.min(by_range));
+                        let end = (start + want).min(body.len());
                         let chunk = &body[start..end];
                         let _ = write!(
                             stream,
@@ -148,6 +170,7 @@ pub mod http {
         Server {
             url: format!("http://127.0.0.1:{port}/audio"),
             ranges,
+            agents,
         }
     }
 
@@ -158,7 +181,9 @@ pub mod http {
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind test server");
         let port = listener.local_addr().expect("addr").port();
         let ranges = Arc::new(Mutex::new(Vec::new()));
+        let agents = Arc::new(Mutex::new(Vec::new()));
         let seen = Arc::clone(&ranges);
+        let seen_agents = Arc::clone(&agents);
         let queue = Arc::new(Mutex::new(std::collections::VecDeque::from(bodies)));
         let last = Arc::new(Mutex::new(Vec::<u8>::new()));
 
@@ -187,6 +212,12 @@ pub mod http {
                     .unwrap_or("")
                     .to_owned();
                 seen.lock().expect("ranges").push(range);
+                let agent = request
+                    .lines()
+                    .find(|line| line.to_ascii_lowercase().starts_with("user-agent:"))
+                    .map(str::to_owned)
+                    .unwrap_or_default();
+                seen_agents.lock().expect("agents").push(agent);
 
                 let body = {
                     let mut queue = queue.lock().expect("queue");
@@ -210,6 +241,7 @@ pub mod http {
         Server {
             url: format!("http://127.0.0.1:{port}/audio"),
             ranges,
+            agents,
         }
     }
 

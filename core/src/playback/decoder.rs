@@ -29,7 +29,7 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, SystemTime};
 
 use reqwest::blocking::{Client, Response};
-use reqwest::header::RANGE;
+use reqwest::header::{ACCEPT, ACCEPT_LANGUAGE, RANGE, USER_AGENT};
 use reqwest::StatusCode;
 
 use crate::playback::opus::{
@@ -47,6 +47,7 @@ use symphonia::core::probe::Hint;
 use symphonia::core::units::{Time, TimeBase};
 
 use crate::error::{AppError, ErrorSource};
+use crate::streaming::stream_user_agent;
 
 /// Refuse to spool more than this. A three-hour set is ~170 MB; anything past
 /// half a gigabyte is a mis-resolved URL, not a track.
@@ -416,6 +417,36 @@ impl SpoolDownload {
         }
     }
 
+    /// Send one stream GET with the Riff headers: the User-Agent for the
+    /// URL's `c` client, `Accept: */*`, and `Accept-Language`. The caller
+    /// supplies either a bounded `Range` header or `None` for the query-range
+    /// fallback.
+    fn audio_get(&self, url: &str, range: Option<&str>) -> Result<Response, reqwest::Error> {
+        let mut request = self
+            .client
+            .get(url)
+            .header(USER_AGENT, stream_user_agent(url))
+            .header(ACCEPT, "*/*")
+            .header(ACCEPT_LANGUAGE, "en-US,en;q=0.9");
+        if let Some(range) = range {
+            request = request.header(RANGE, range);
+        }
+        request.send()
+    }
+
+    /// Inclusive end of the next bounded spool chunk. googlevideo refuses
+    /// some long/unbounded ranges, so every step asks for at most
+    /// `STEP_BYTES` and clamps to the known total once it is known.
+    fn chunk_end(&self) -> u64 {
+        let mut end = self.written.saturating_add(STEP_BYTES - 1);
+        if let Some(total) = self.total {
+            if total > 0 {
+                end = end.min(total - 1);
+            }
+        }
+        end.max(self.written)
+    }
+
     /// Fetch one response and append it. A 403/410 refreshes first; a changed
     /// total before the handover restarts the spool. Once playback is reading
     /// the file a restart would desynchronise it, so the change is an error.
@@ -432,14 +463,48 @@ impl SpoolDownload {
                 return Err(Cancel::cancellation(&self.track_id));
             }
 
-            let response = self
-                .client
-                .get(&self.current)
-                .header(RANGE, format!("bytes={}-", self.written))
-                .send()
+            let range_value = format!("{}-{}", self.written, self.chunk_end());
+            let range_header = format!("bytes={range_value}");
+            let mut response = self
+                .audio_get(&self.current, Some(&range_header))
                 .map_err(stream_error)?;
+            let mut status = response.status();
 
-            let status = response.status();
+            // Riff's chunked googlevideo fallback: a 403 on the Range header
+            // is retried once with googlevideo's `range=pos-end` query form
+            // and no Range header before treating the URL as refused.
+            if status == StatusCode::FORBIDDEN {
+                if let Some(fallback_url) = with_range_query(&self.current, &range_value) {
+                    tracing::warn!(
+                        target: "playback",
+                        "stream refused (403) for {} at byte {}; retrying with query range",
+                        self.track_id,
+                        self.written
+                    );
+                    match self.audio_get(&fallback_url, None) {
+                        Ok(fallback) if fallback.status().is_success() => {
+                            response = fallback;
+                            status = response.status();
+                        }
+                        Ok(fallback) => {
+                            tracing::warn!(
+                                target: "playback",
+                                "query-range fallback for {} answered {}",
+                                self.track_id,
+                                fallback.status()
+                            );
+                        }
+                        Err(error) => {
+                            tracing::warn!(
+                                target: "playback",
+                                "query-range fallback for {} failed: {}",
+                                self.track_id,
+                                error
+                            );
+                        }
+                    }
+                }
+            }
 
             if !status.is_success() {
                 if status == StatusCode::FORBIDDEN || status == StatusCode::GONE {
@@ -587,6 +652,24 @@ fn spool(
     }
 
     download.finish()
+}
+
+/// A copy of `url` with `range=<start>-<end>` set in the query string, the
+/// shape Riff's googlevideo chunked fallback uses.
+fn with_range_query(url: &str, range: &str) -> Option<String> {
+    let mut parsed = reqwest::Url::parse(url).ok()?;
+    let pairs: Vec<(String, String)> = parsed
+        .query_pairs()
+        .filter(|(key, _)| key != "range")
+        .map(|(key, value)| (key.into_owned(), value.into_owned()))
+        .collect();
+    {
+        let mut query = parsed.query_pairs_mut();
+        query.clear();
+        query.extend_pairs(pairs);
+        query.append_pair("range", range);
+    }
+    Some(parsed.to_string())
 }
 
 /// A known length that the fresh stream does not repeat, or repeats with a
@@ -1280,8 +1363,8 @@ mod tests {
         assert_eq!(refresher.calls(), 1);
         assert_eq!(
             fresh.ranges.lock().expect("ranges").as_slice(),
-            [fresh.served(100)],
-            "the resume request must ask for the next unwritten byte"
+            [fresh.served_range(100, 4_095)],
+            "the resume request must ask for the next unwritten byte, clamped to the known total"
         );
     }
 
@@ -1307,7 +1390,63 @@ mod tests {
         assert_eq!(refresher.calls(), 1, "a length change must not refresh again");
         let ranges = fresh.ranges.lock().expect("ranges");
         assert_eq!(ranges.len(), 2, "one rejected request, then a restart: {ranges:?}");
-        assert_eq!(ranges[1], fresh.served(0));
+        assert_eq!(ranges[1], fresh.served_range(0, 999));
+    }
+
+    #[test]
+    fn a_403_retries_with_query_range_before_refreshing() {
+        let audio = body(4_096);
+        let flaky = serve(
+            audio.clone(),
+            vec![Step::Refuse(403), Step::Send { limit: None }],
+        );
+        let refresher = ScriptedRefresher::new("http://127.0.0.1:9/never");
+
+        let (spool, written) = spool(&flaky.url, "yt:test", refresher.as_ref(), None)
+            .expect("query range fallback");
+
+        assert_eq!(written, audio.len() as u64);
+        assert_eq!(read_spool(&spool), audio);
+        assert_eq!(refresher.calls(), 0, "the query-range retry handled the 403");
+        let ranges = flaky.ranges.lock().expect("ranges");
+        assert_eq!(ranges.len(), 2, "range request plus query fallback: {ranges:?}");
+        assert_eq!(ranges[0], flaky.served_range(0, STEP_BYTES as usize - 1));
+        assert_eq!(ranges[1], "", "the fallback omits the Range header");
+    }
+
+    #[test]
+    fn query_range_url_sets_range_and_preserves_params() {
+        let url = with_range_query(
+            "https://rr1---sn.googlevideo.com/videoplayback?c=VISIONOS&range=old&itag=140",
+            "262144-524287",
+        )
+        .expect("query url");
+        assert!(url.contains("c=VISIONOS"), "{url}");
+        assert!(url.contains("itag=140"), "{url}");
+        assert!(url.contains("range=262144-524287"), "{url}");
+        assert!(!url.contains("range=old"), "{url}");
+    }
+
+    #[test]
+    fn stream_requests_send_riff_user_agent_and_bounded_range() {
+        let audio = body(4_096);
+        let source = serve(audio.clone(), vec![Step::Send { limit: None }]);
+        let refresher = ScriptedRefresher::new(&source.url);
+
+        let (spool, written) = spool(&source.url, "yt:test", refresher.as_ref(), None)
+            .expect("download");
+
+        assert_eq!(written, audio.len() as u64);
+        assert_eq!(read_spool(&spool), audio);
+        let agents = source.agents.lock().expect("agents");
+        assert_eq!(agents.len(), 1);
+        let agent_value = agents[0]
+            .split_once(':')
+            .map(|(_, value)| value.trim())
+            .unwrap_or("");
+        assert_eq!(agent_value, stream_user_agent(&source.url));
+        let ranges = source.ranges.lock().expect("ranges");
+        assert_eq!(ranges[0], source.served_range(0, STEP_BYTES as usize - 1));
     }
 
     #[test]
