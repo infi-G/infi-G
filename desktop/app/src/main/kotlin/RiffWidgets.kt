@@ -715,6 +715,24 @@ fun RiffContextMenu(
     }
 }
 
+/** Riff `.explicit-badge`: 14x14, radius 3, 9px/800, #9e9ba8 background,
+ *  #121212 letter, placed before the artist name. */
+@Composable
+fun RiffExplicitBadge() {
+    Box(
+        Modifier
+            .size(14.dp)
+            .clip(RoundedCornerShape(3.dp))
+            .background(Color(0xFF9E9BA8)),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            "E", color = Color(0xFF121212), fontSize = 9.sp,
+            fontWeight = FontWeight.ExtraBold, lineHeight = 9.sp,
+        )
+    }
+}
+
 val LocalRiffTrackMenu = staticCompositionLocalOf<((Track) -> List<RiffMenuItem>)?> { null }
 
 fun trackMenuItems(model: AppModel, track: Track): List<RiffMenuItem> {
@@ -806,20 +824,7 @@ fun RiffTrackRow(
                 )
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     if (track.explicit && showExplicit) {
-                        // Riff .explicit-badge: 14x14, radius 3, 9px/800, #9e9ba8
-                        // background with #121212 letter, before the artist name.
-                        Box(
-                            Modifier
-                                .size(14.dp)
-                                .clip(RoundedCornerShape(3.dp))
-                                .background(Color(0xFF9E9BA8)),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Text(
-                                "E", color = Color(0xFF121212), fontSize = 9.sp,
-                                fontWeight = FontWeight.ExtraBold, lineHeight = 9.sp,
-                            )
-                        }
+                        RiffExplicitBadge()
                         Spacer(Modifier.width(6.dp))
                     }
                     Text(

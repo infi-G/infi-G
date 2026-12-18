@@ -267,6 +267,9 @@ class AppModel {
     var homeError by mutableStateOf<String?>(null)
     var homeStale by mutableStateOf(false)
     var homeOffline by mutableStateOf(false)
+    var homeLoadedOnce by mutableStateOf(false)
+    var chartTracks by mutableStateOf<List<Track>>(emptyList())
+    var chartPlaylistId by mutableStateOf<String?>(null)
 
     // --- search
     var searchHistory by mutableStateOf<List<String>>(emptyList())
@@ -868,6 +871,35 @@ class AppModel {
         showToast("Playing Radio · ${mix.size} tracks")
     }
 
+    /** Riff 0.8.2 Home "Top chart": tracks of the first playlist in the Core
+     *  charts feed. Real Core data; the section stays hidden if it fails. */
+    private fun loadChartFeed() {
+        scope.launch {
+            runCatching {
+                val feed = client.call("browse_feed", mapOf("kind" to "charts")).obj()
+                    ?.get("feed")?.obj()
+                val shelves = feed?.get("shelves").arr()?.items ?: emptyList()
+                val playlistId = shelves.asSequence()
+                    .mapNotNull { it.obj()?.get("items").arr()?.items }
+                    .flatten()
+                    .mapNotNull { it.obj() }
+                    .firstOrNull { it["kind"].str() == "playlist" }
+                    ?.get("id").str()
+                if (playlistId != null) {
+                    val detail = client.call("browse_playlist", mapOf("browse_id" to playlistId)).obj()
+                    val tracks = detail?.get("tracks").arr()?.items
+                        ?.mapNotNull { it.obj()?.let(::parseHit) } ?: emptyList()
+                    if (tracks.isNotEmpty()) {
+                        SwingUtilities.invokeLater {
+                            chartTracks = tracks
+                            chartPlaylistId = playlistId
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     fun loadHome() {
         homeLoading = true
         homeError = null
@@ -897,13 +929,16 @@ class AppModel {
                         homeShelves = shelves
                         homeLoading = false
                         homeError = null
+                        homeLoadedOnce = true
                         homeStale = o?.get("stale").bool() ?: false
                         homeOffline = o?.get("offline").bool() ?: false
                     }
+                    loadChartFeed()
                 }
                 .onFailure { e ->
                     SwingUtilities.invokeLater {
                         homeLoading = false
+                        homeLoadedOnce = true
                         if (homeShelves.isEmpty()) homeError = e.message
                     }
                 }

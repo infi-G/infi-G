@@ -54,6 +54,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
@@ -1234,6 +1236,93 @@ fun RiffShortcutsDialog(visible: Boolean, onDismiss: () -> Unit) {
                     }
                 }
             }
+        }
+    }
+}
+
+// ------------------------------------------------------------ boot skeleton
+// Riff 0.8.2 #boot-skeleton: black full screen, centered 420px search pill,
+// 3-column grid (280 | 1fr | 320), 76px bottom bar; #121212 boxes, 14px
+// radius, white 6.5% sweep every 1.35s with staggered delays. Shown until
+// the shell's first data is ready, then fades out over 160ms.
+
+@Composable
+private fun Modifier.bootShimmer(delayMs: Int, perf: Boolean): Modifier {
+    val tr = rememberInfiniteTransition(label = "bootShimmer")
+    val phase by tr.animateFloat(
+        initialValue = 0f, targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            tween(
+                1350,
+                easing = androidx.compose.animation.core.CubicBezierEasing(0.4f, 0f, 0.2f, 1f),
+            ),
+            RepeatMode.Restart,
+            initialStartOffset = androidx.compose.animation.core.StartOffset(delayMs),
+        ),
+        label = "bootShimmerPhase",
+    )
+    return drawWithContent {
+        drawContent()
+        if (perf) return@drawWithContent
+        val w = size.width.coerceAtLeast(1f)
+        val x = -w + phase * 2f * w
+        drawRect(
+            brush = Brush.horizontalGradient(
+                colors = listOf(Color.Transparent, Color.White.copy(alpha = 0.065f), Color.Transparent),
+                startX = x, endX = x + w,
+            ),
+        )
+    }
+}
+
+@Composable
+private fun BootBox(modifier: Modifier, delayMs: Int, perf: Boolean) {
+    Box(
+        modifier
+            .clip(RoundedCornerShape(14.dp))
+            .background(Color(0xFF121212))
+            .bootShimmer(delayMs, perf),
+    )
+}
+
+@Composable
+fun RiffBootSkeleton() {
+    val perf = LocalRiffSettings.current?.performanceMode == true
+    BoxWithConstraints(Modifier.fillMaxSize().background(Color.Black)) {
+        val searchWidth = minOf(420.dp, maxWidth * 0.6f)
+        Column(
+            Modifier.fillMaxSize().padding(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Box(Modifier.fillMaxWidth().height(52.dp), contentAlignment = Alignment.Center) {
+                Row(
+                    Modifier
+                        .width(searchWidth)
+                        .height(40.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(Color(0xFF181818))
+                        .bootShimmer(0, perf)
+                        .padding(horizontal = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Icon(RiffIcons.search, null, Modifier.size(16.dp), tint = Color(0xFF8E8E8E))
+                    Text(
+                        "Search tracks, artists, or albums...",
+                        color = Color(0xFF8E8E8E), fontSize = 13.5.sp,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+            Row(
+                Modifier.fillMaxWidth().weight(1f),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                BootBox(Modifier.width(280.dp).fillMaxHeight(), 0, perf)
+                BootBox(Modifier.weight(1f).fillMaxHeight(), 140, perf)
+                BootBox(Modifier.width(320.dp).fillMaxHeight(), 280, perf)
+            }
+            BootBox(Modifier.fillMaxWidth().height(76.dp), 200, perf)
         }
     }
 }

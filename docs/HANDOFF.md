@@ -33,6 +33,24 @@ Related docs:
 
 ---
 
+## 2026-12-18 — Session 38: Riff 0.8.2 boot skeleton and Home compact tracks (#32)
+
+- Added `RiffBootSkeleton` matching Riff 0.8.2 `#boot-skeleton`: black
+  screen, centered search pill, 3-column panel grid (280 | 1fr | 320) and
+  76dp bottom bar with staggered 1.35s shimmer. Shown while Core and the
+  first Home feed load, then fades over 160ms (12s safety cap).
+- Home "Jump back in" now uses Riff 0.8.2 `.home-compact-grid`: up to 10
+  recent tracks (liked songs fallback) in a 2-column grid, 42dp covers,
+  title, artist + explicit badge, duration and vertical three-dot menu.
+- Home "Top chart" uses the Core charts feed (first chart playlist via
+  `browse_feed charts` + `browse_playlist`) in the same compact grid.
+  The promo card was removed from Home.
+- Verified by screenshots of the running app: boot skeleton matches the
+  reference wireframe; loaded Home shows Top chart compact rows.
+- Still old (pre-0.8.2) Riff chrome on the loaded screen: Your Library
+  sidebar, top bar, right credits panel and playbar not yet ported.
+
+
 ## 2026-12-18 — Session 37: Riff UI port — playback region fix and Riff row parity (#32)
 
 - Streaming: `IosSource` is now the first source in the default chain

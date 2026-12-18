@@ -60,63 +60,67 @@ fun RiffDiscoverView(
         SearchResultsView(model, settings, query)
         return
     }
-    var promoDismissed by remember { mutableStateOf(model.readUiSettings()["promo_dismissed"] == "true") }
     Column(
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(top = 8.dp, bottom = 32.dp),
     ) {
-        val homeOrder = settings.value("homeOrder", "made,quick,trend,artists")
+        val allowed = listOf("made", "quick", "chart", "trend", "artists")
+        val homeOrder = settings.value("homeOrder", "quick,chart,trend,artists")
             .split(",").map { it.trim() }
-            .filter { it in listOf("made", "quick", "trend", "artists") }
-            .let { if (it.isEmpty()) listOf("made", "quick", "trend", "artists") else it.distinct() }
+            .filter { it in allowed }
+            .let { if (it.isEmpty()) listOf("quick", "chart", "trend", "artists") else it.distinct() }
+            .toMutableList()
+        if ("chart" !in homeOrder) {
+            val quickIdx = homeOrder.indexOf("quick")
+            homeOrder.add(if (quickIdx >= 0) quickIdx + 1 else 0, "chart")
+        }
         homeOrder.forEach { section ->
             when (section) {
-                "made" -> if (!promoDismissed) {
-                    RiffFadeUp(Modifier.fillMaxWidth()) {
-                        PromoCard(
-                            onOpenIntegrations = onOpenIntegrations,
-                            onClose = {
-                                promoDismissed = true
-                                val map = model.readUiSettings().toMutableMap()
-                                map["promo_dismissed"] = "true"
-                                model.writeUiSettings(map)
-                            },
-                        )
+                "made" -> Unit
+                "quick" -> {
+                    if (!settings.flag("jumpBackIn", true)) return@forEach
+                    val recentTracks = model.recent
+                        .filter { it.id.isNotBlank() }
+                        .distinctBy { it.id }
+                        .take(10)
+                    val tracks = recentTracks.ifEmpty {
+                        model.liked.filter { it.id.isNotBlank() }.distinctBy { it.id }.take(10)
                     }
-                    Spacer(Modifier.height(52.dp))
-                }
-                "quick" -> RiffFadeUp(Modifier.fillMaxWidth(), delayMs = 40) {
-                    Column {
-                        RiffSectionTitle("Home", icon = RiffIcons.home)
-                        Spacer(Modifier.height(14.dp))
-                        val recentTracks = model.recent.take(5)
-                        val fillPlaylists = model.playlists
-                            .filter { !it.isLiked && it.source != "liked" }
-                            .take((5 - recentTracks.size).coerceAtLeast(0))
-                        val tiles = buildList<Any> {
-                            add("liked")
-                            addAll(recentTracks)
-                            addAll(fillPlaylists)
-                        }
-                        tiles.chunked(3).forEachIndexed { rowIdx, rowTiles ->
-                            if (rowIdx > 0) Spacer(Modifier.height(8.dp))
-                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                rowTiles.forEach { tile ->
-                                    Box(Modifier.weight(1f)) {
-                                        when (tile) {
-                                            is Track -> HomeTrackTile(model, tile)
-                                            is PlaylistUi -> HomePlaylistTile(model, tile)
-                                            else -> QuickTile(
-                                                title = "Liked songs",
-                                                subtitle = if (model.liked.isNotEmpty()) "${model.liked.size} songs" else null,
-                                                modifier = Modifier.fillMaxWidth(),
-                                            ) { model.resetTo("favorites") }
-                                        }
-                                    }
-                                }
-                                repeat(3 - rowTiles.size) { Spacer(Modifier.weight(1f)) }
+                    if (tracks.isEmpty()) return@forEach
+                    RiffFadeUp(Modifier.fillMaxWidth(), delayMs = 40) {
+                        Column {
+                            RiffSectionTitle("Jump back in", icon = RiffIcons.home) {
+                                RiffIconButton(
+                                    RiffIcons.chevronRight, onClick = { model.resetTo("history") },
+                                    size = 32.dp, iconSize = 18.dp,
+                                    contentDescription = "Open history",
+                                )
                             }
+                            Spacer(Modifier.height(12.dp))
+                            HomeCompactTrackGrid(model, tracks, tracks)
                         }
                     }
+                    Spacer(Modifier.height(30.dp))
+                }
+                "chart" -> {
+                    val chart = model.chartTracks.take(10)
+                    if (chart.isEmpty()) return@forEach
+                    RiffFadeUp(Modifier.fillMaxWidth(), delayMs = 80) {
+                        Column {
+                            RiffSectionTitle("Top chart", icon = RiffIcons.note) {
+                                val chartId = model.chartPlaylistId
+                                if (!chartId.isNullOrBlank()) {
+                                    RiffIconButton(
+                                        RiffIcons.chevronRight, onClick = { model.openPlaylist(chartId) },
+                                        size = 32.dp, iconSize = 18.dp,
+                                        contentDescription = "Open top chart",
+                                    )
+                                }
+                            }
+                            Spacer(Modifier.height(12.dp))
+                            HomeCompactTrackGrid(model, chart, chart)
+                        }
+                    }
+                    Spacer(Modifier.height(30.dp))
                 }
                 "trend", "artists" -> {
                     val artistSection = section == "artists"
@@ -125,7 +129,6 @@ fun RiffDiscoverView(
                         if (artistSection) hasRound else !hasRound
                     }
                     if (shelves.isNotEmpty()) {
-                        Spacer(Modifier.height(28.dp))
                         shelves.forEachIndexed { idx, shelf ->
                             RiffFadeUp(Modifier.fillMaxWidth(), delayMs = 80 + minOf(idx, 6) * 40) {
                                 ShelfSection(shelf) { item ->
@@ -144,6 +147,96 @@ fun RiffDiscoverView(
             Spacer(Modifier.height(12.dp))
             Text(err, color = Tokens.Error, fontSize = 12.sp)
         }
+    }
+}
+
+/** Riff 0.8.2 `.home-compact-grid`: 2-column grid of compact track rows. */
+@Composable
+private fun HomeCompactTrackGrid(model: AppModel, tracks: List<Track>, context: List<Track>) {
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .background(Color.White.copy(alpha = 0.04f))
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        tracks.chunked(2).forEach { pair ->
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                pair.forEach { track ->
+                    Box(Modifier.weight(1f)) {
+                        HomeCompactRow(model, track, context)
+                    }
+                }
+                if (pair.size == 1) Spacer(Modifier.weight(1f))
+            }
+        }
+    }
+}
+
+/** Riff 0.8.2 `.home-compact-row`: 42px cover, title, artist + E badge,
+ *  duration and a vertical three-dot menu. */
+@Composable
+private fun HomeCompactRow(model: AppModel, track: Track, context: List<Track>) {
+    val settings = LocalRiffSettings.current
+    val showExplicit = settings?.let { it.flag("showExplicitTag", true) } ?: true
+    val src = remember { MutableInteractionSource() }
+    val hovered by src.collectIsHoveredAsState()
+    val playing = model.currentId == track.id
+    val menuItems = LocalRiffTrackMenu.current?.invoke(track) ?: emptyList()
+    var menuOpen by remember { mutableStateOf(false) }
+    Box {
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(8.dp))
+                .background(if (hovered || menuOpen) Color.White.copy(alpha = 0.08f) else Color.Transparent)
+                .hoverable(src)
+                .riffSecondaryClick { if (menuItems.isNotEmpty()) menuOpen = true }
+                .clickable(interactionSource = src, indication = null) {
+                    model.playTrack(track, context.ifEmpty { listOf(track) })
+                }
+                .padding(horizontal = 8.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            RiffArtwork(
+                url = track.art, fallbackKey = track.id,
+                size = 42.dp, radius = 6.dp, iconSize = 20.dp,
+            )
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    track.title,
+                    color = if (playing) Tokens.Primary else Tokens.OnSurface,
+                    fontSize = 13.5.sp,
+                    fontWeight = if (playing) FontWeight.SemiBold else FontWeight.Medium,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis,
+                )
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                    if (track.explicit && showExplicit) RiffExplicitBadge()
+                    Text(
+                        track.artist, color = Tokens.OnSurfaceVariant, fontSize = 12.sp,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+            if (track.durationMs > 0) {
+                Text(
+                    track.duration, color = Tokens.OnSurfaceVariant.copy(alpha = 0.8f),
+                    fontSize = 12.sp, maxLines = 1,
+                )
+            }
+            if (menuItems.isNotEmpty()) {
+                RiffIconButton(
+                    RiffIcons.moreVert, onClick = { menuOpen = true },
+                    size = 28.dp, iconSize = 16.dp,
+                )
+            }
+        }
+        RiffContextMenu(
+            menuOpen, { menuOpen = false }, menuItems, IntOffset(0, 36),
+            alignment = Alignment.TopEnd,
+        )
     }
 }
 

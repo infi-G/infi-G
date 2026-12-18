@@ -3,6 +3,8 @@
 // UI state lives in AppModel; shell-only preferences persist in ui-settings.json.
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -102,6 +104,7 @@ fun App(model: AppModel, awtWindow: java.awt.Frame, onClose: () -> Unit) {
     var showLyricsEditor by remember { mutableStateOf(false) }
     var showSyncLyrics by remember { mutableStateOf(false) }
     var showAudio by remember { mutableStateOf(false) }
+    var bootDone by remember { mutableStateOf(false) }
 
     // Restore shell-only settings; Core owns library, queue, lyrics and playback.
     LaunchedEffect(Unit) {
@@ -119,6 +122,21 @@ fun App(model: AppModel, awtWindow: java.awt.Frame, onClose: () -> Unit) {
 
     LaunchedEffect(restored, model.coreReady) {
         if (restored && model.coreReady) pushAudioSettings(model, settings)
+    }
+
+    // Riff 0.8.2 boot skeleton: shown until Core and the first Home feed are
+    // ready, then fades out over 160ms (never more than 4s).
+    LaunchedEffect(restored, model.coreReady, model.homeLoadedOnce, model.coreError) {
+        if (!restored) return@LaunchedEffect
+        if (model.coreError != null) { bootDone = true; return@LaunchedEffect }
+        if (model.coreReady && model.homeLoadedOnce) {
+            delay(60)
+            bootDone = true
+        }
+    }
+    LaunchedEffect(Unit) {
+        delay(12000)
+        bootDone = true
     }
 
     // Persist shell-only settings + volume + search history (debounced).
@@ -352,6 +370,13 @@ fun App(model: AppModel, awtWindow: java.awt.Frame, onClose: () -> Unit) {
                             colors = meshColors,
                             onDismiss = { showMeshConfig = false },
                         )
+                    }
+                    AnimatedVisibility(
+                        visible = !bootDone,
+                        enter = EnterTransition.None,
+                        exit = fadeOut(tween(160)),
+                    ) {
+                        RiffBootSkeleton()
                     }
                 }
             }
