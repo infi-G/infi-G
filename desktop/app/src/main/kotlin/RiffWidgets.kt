@@ -86,6 +86,8 @@ import androidx.compose.ui.window.Popup
 import androidx.compose.ui.window.PopupProperties
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import androidx.compose.ui.input.pointer.PointerEventType
+import androidx.compose.ui.input.pointer.isSecondaryPressed
 import androidx.compose.ui.input.pointer.pointerInput
 import kotlin.math.hypot
 import kotlin.math.roundToInt
@@ -647,6 +649,99 @@ fun RiffLoading(modifier: Modifier = Modifier) {
     }
 }
 
+data class RiffMenuItem(
+    val label: String,
+    val icon: ImageVector? = null,
+    val active: Boolean = false,
+    val onClick: () -> Unit,
+)
+
+/** Riff `.riff-ctx-menu`: dark rounded popup for track actions. */
+@Composable
+fun RiffContextMenu(
+    expanded: Boolean,
+    onDismiss: () -> Unit,
+    items: List<RiffMenuItem>,
+    offset: IntOffset = IntOffset(24, 40),
+) {
+    if (!expanded || items.isEmpty()) return
+    Popup(
+        alignment = Alignment.TopStart,
+        offset = offset,
+        onDismissRequest = onDismiss,
+        properties = PopupProperties(focusable = true),
+    ) {
+        Column(
+            Modifier
+                .widthIn(min = 210.dp)
+                .clip(RoundedCornerShape(16.dp))
+                .background(Color(0xFF141418))
+                .padding(6.dp),
+        ) {
+            items.forEach { item ->
+                val src = remember { MutableInteractionSource() }
+                val hovered by src.collectIsHoveredAsState()
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .height(40.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(if (hovered) Tokens.OnSurface.copy(alpha = 0.07f) else Color.Transparent)
+                        .hoverable(src)
+                        .clickable(interactionSource = src, indication = null) {
+                            onDismiss()
+                            item.onClick()
+                        }
+                        .padding(horizontal = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    if (item.icon != null) {
+                        Icon(
+                            item.icon, null, Modifier.size(16.dp),
+                            tint = if (item.active) Tokens.Primary else Tokens.OnSurfaceVariant,
+                        )
+                    }
+                    Text(
+                        item.label, color = if (item.active) Tokens.Primary else Tokens.OnSurface,
+                        fontSize = 13.sp, fontWeight = if (item.active) FontWeight.SemiBold else FontWeight.Medium,
+                        maxLines = 1,
+                    )
+                }
+            }
+        }
+    }
+}
+
+val LocalRiffTrackMenu = staticCompositionLocalOf<((Track) -> List<RiffMenuItem>)?> { null }
+
+fun trackMenuItems(model: AppModel, track: Track): List<RiffMenuItem> {
+    val liked = model.likedIds.contains(track.id)
+    return listOf(
+        RiffMenuItem(
+            label = if (liked) "Remove from Favorites" else "Favorite",
+            icon = if (liked) RiffIcons.heartFilled else RiffIcons.heart,
+            active = liked,
+        ) { model.toggleLike(track) },
+        RiffMenuItem("Add to playlist", RiffIcons.plusList) { model.openAddToPlaylist(track) },
+        RiffMenuItem("Add to queue", RiffIcons.queue) { model.addToQueue(track) },
+        RiffMenuItem("Share link", RiffIcons.share) { model.shareTrack(track) },
+        RiffMenuItem("Download", RiffIcons.download) { model.downloadTrack(track) },
+    )
+}
+
+fun Modifier.riffSecondaryClick(onSecondary: () -> Unit): Modifier = this.pointerInput(Unit) {
+    awaitPointerEventScope {
+        while (true) {
+            val event = awaitPointerEvent()
+            if (event.type == PointerEventType.Press && event.buttons.isSecondaryPressed) {
+                event.changes.forEach { it.consume() }
+                onSecondary()
+            }
+        }
+    }
+}
+
 @Composable
 fun RiffTrackRow(
     track: Track,
@@ -666,90 +761,99 @@ fun RiffTrackRow(
     val src = remember { MutableInteractionSource() }
     val hovered by src.collectIsHoveredAsState()
     val shape = RoundedCornerShape(if (rounded) 20.dp else 10.dp)
-    Row(
-        modifier
-            .fillMaxWidth()
-            .clip(shape)
-            .background(
-                when {
-                    playing -> Tokens.High
-                    hovered -> Tokens.Container
-                    else -> Color.Transparent
-                },
+    val menuBuilder = LocalRiffTrackMenu.current
+    val menuItems = menuBuilder?.invoke(track) ?: emptyList()
+    var menuOpen by remember { mutableStateOf(false) }
+    Box(modifier) {
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .clip(shape)
+                .background(
+                    when {
+                        playing -> Tokens.High
+                        hovered -> Tokens.Container
+                        else -> Color.Transparent
+                    },
+                )
+                .riffRipple(Tokens.OnSurface)
+                .hoverable(src)
+                .riffSecondaryClick { if (menuItems.isNotEmpty()) menuOpen = true }
+                .clickable(interactionSource = src, indication = null, onClick = onClick)
+                .padding(horizontal = 18.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (index != null) {
+                Box(Modifier.width(24.dp), contentAlignment = Alignment.CenterStart) {
+                    Text(
+                        index.toString(), color = if (playing) Tokens.Primary else Tokens.Outline,
+                        fontSize = 12.sp, fontWeight = if (playing) FontWeight.Bold else FontWeight.Normal,
+                    )
+                }
+                Spacer(Modifier.width(16.dp))
+            }
+            RiffArtwork(
+                url = track.art, fallbackKey = track.id, size = 44.dp, radius = 10.dp, iconSize = 18.dp,
             )
-            .riffRipple(Tokens.OnSurface)
-            .hoverable(src)
-            .clickable(interactionSource = src, indication = null, onClick = onClick)
-            .padding(horizontal = 18.dp, vertical = 10.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        if (index != null) {
-            Box(Modifier.width(24.dp), contentAlignment = Alignment.CenterStart) {
+            Spacer(Modifier.width(16.dp))
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        track.title, color = if (playing) Tokens.Primary else Tokens.OnSurface,
+                        fontSize = 14.sp, fontWeight = FontWeight.Medium,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false),
+                    )
+                    if (track.explicit && showExplicit) {
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            "E", color = Tokens.OnSurfaceVariant, fontSize = 9.sp, fontWeight = FontWeight.Bold,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(3.dp))
+                                .background(Tokens.OnSurfaceVariant.copy(alpha = 0.22f))
+                                .padding(horizontal = 4.dp, vertical = 1.dp),
+                        )
+                    }
+                }
                 Text(
-                    index.toString(), color = if (playing) Tokens.Primary else Tokens.Outline,
-                    fontSize = 12.sp, fontWeight = if (playing) FontWeight.Bold else FontWeight.Normal,
+                    track.artist, color = Tokens.OnSurfaceVariant, fontSize = 12.sp,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis,
                 )
             }
-            Spacer(Modifier.width(16.dp))
-        }
-        RiffArtwork(
-            url = track.art, fallbackKey = track.id, size = 44.dp, radius = 10.dp, iconSize = 18.dp,
-        )
-        Spacer(Modifier.width(16.dp))
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    track.title, color = if (playing) Tokens.Primary else Tokens.OnSurface,
-                    fontSize = 14.sp, fontWeight = FontWeight.Medium,
-                    maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false),
-                )
-                if (track.explicit && showExplicit) {
-                    Spacer(Modifier.width(6.dp))
-                    Text(
-                        "E", color = Tokens.OnSurfaceVariant, fontSize = 9.sp, fontWeight = FontWeight.Bold,
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(3.dp))
-                            .background(Tokens.OnSurfaceVariant.copy(alpha = 0.22f))
-                            .padding(horizontal = 4.dp, vertical = 1.dp),
+            Spacer(Modifier.width(12.dp))
+            Text(
+                durationText ?: track.duration, color = Tokens.Outline, fontSize = 12.sp,
+                modifier = Modifier.padding(end = 4.dp),
+            )
+            Row(
+                Modifier.width(if (onRemove != null) 112.dp else 76.dp).alpha(if (hovered || playing) 1f else 0f),
+                horizontalArrangement = Arrangement.End,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (onLike != null) {
+                    RiffIconButton(
+                        icon = if (liked) RiffIcons.heartFilled else RiffIcons.heart,
+                        onClick = onLike, size = 32.dp, iconSize = 16.dp,
+                        tint = if (liked) Tokens.Primary else Tokens.OnSurfaceVariant,
+                        contentDescription = "Like",
+                    )
+                }
+                if (onMore != null || menuItems.isNotEmpty()) {
+                    RiffIconButton(
+                        RiffIcons.pencil,
+                        onClick = { if (menuItems.isNotEmpty()) menuOpen = true; onMore?.invoke() },
+                        size = 32.dp, iconSize = 16.dp,
+                        contentDescription = "Options",
+                    )
+                }
+                if (onRemove != null) {
+                    RiffIconButton(
+                        RiffIcons.trash, onClick = onRemove, size = 32.dp, iconSize = 16.dp,
+                        tint = Tokens.Error, contentDescription = "Remove",
                     )
                 }
             }
-            Text(
-                track.artist, color = Tokens.OnSurfaceVariant, fontSize = 12.sp,
-                maxLines = 1, overflow = TextOverflow.Ellipsis,
-            )
         }
-        Spacer(Modifier.width(12.dp))
-        Text(
-            durationText ?: track.duration, color = Tokens.Outline, fontSize = 12.sp,
-            modifier = Modifier.padding(end = 4.dp),
-        )
-        Row(
-            Modifier.width(if (onRemove != null) 112.dp else 76.dp).alpha(if (hovered || playing) 1f else 0f),
-            horizontalArrangement = Arrangement.End,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            if (onLike != null) {
-                RiffIconButton(
-                    icon = if (liked) RiffIcons.heartFilled else RiffIcons.heart,
-                    onClick = onLike, size = 32.dp, iconSize = 16.dp,
-                    tint = if (liked) Tokens.Primary else Tokens.OnSurfaceVariant,
-                    contentDescription = "Like",
-                )
-            }
-            if (onMore != null) {
-                RiffIconButton(
-                    RiffIcons.pencil, onClick = onMore, size = 32.dp, iconSize = 16.dp,
-                    contentDescription = "Options",
-                )
-            }
-            if (onRemove != null) {
-                RiffIconButton(
-                    RiffIcons.trash, onClick = onRemove, size = 32.dp, iconSize = 16.dp,
-                    tint = Tokens.Error, contentDescription = "Remove",
-                )
-            }
-        }
+        RiffContextMenu(menuOpen, { menuOpen = false }, menuItems, IntOffset(180, 44))
     }
 }
 

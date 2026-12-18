@@ -42,6 +42,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
@@ -87,10 +88,33 @@ fun RiffDiscoverView(
                     Column {
                         RiffSectionTitle("Home", icon = RiffIcons.home)
                         Spacer(Modifier.height(14.dp))
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            QuickTile("Liked songs", Modifier.weight(1f)) { model.resetTo("favorites") }
-                            Spacer(Modifier.weight(1f))
-                            Spacer(Modifier.weight(1f))
+                        val recentTracks = model.recent.take(5)
+                        val fillPlaylists = model.playlists
+                            .filter { !it.isLiked && it.source != "liked" }
+                            .take((5 - recentTracks.size).coerceAtLeast(0))
+                        val tiles = buildList<Any> {
+                            add("liked")
+                            addAll(recentTracks)
+                            addAll(fillPlaylists)
+                        }
+                        tiles.chunked(3).forEachIndexed { rowIdx, rowTiles ->
+                            if (rowIdx > 0) Spacer(Modifier.height(8.dp))
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                rowTiles.forEach { tile ->
+                                    Box(Modifier.weight(1f)) {
+                                        when (tile) {
+                                            is Track -> HomeTrackTile(model, tile)
+                                            is PlaylistUi -> HomePlaylistTile(model, tile)
+                                            else -> QuickTile(
+                                                title = "Liked songs",
+                                                subtitle = if (model.liked.isNotEmpty()) "${model.liked.size} songs" else null,
+                                                modifier = Modifier.fillMaxWidth(),
+                                            ) { model.resetTo("favorites") }
+                                        }
+                                    }
+                                }
+                                repeat(3 - rowTiles.size) { Spacer(Modifier.weight(1f)) }
+                            }
                         }
                     }
                 }
@@ -165,7 +189,12 @@ private fun PromoIcon(bg: Color, icon: ImageVector, tint: Color) {
 }
 
 @Composable
-private fun QuickTile(title: String, modifier: Modifier = Modifier, onClick: () -> Unit) {
+private fun QuickTile(
+    title: String,
+    modifier: Modifier = Modifier,
+    subtitle: String? = null,
+    onClick: () -> Unit,
+) {
     val src = remember { MutableInteractionSource() }
     val hovered by src.collectIsHoveredAsState()
     Row(
@@ -177,14 +206,97 @@ private fun QuickTile(title: String, modifier: Modifier = Modifier, onClick: () 
             .clickable(interactionSource = src, indication = null, onClick = onClick),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Box(Modifier.size(64.dp).background(Color(0xFF2D2C37)), contentAlignment = Alignment.Center) {
+        Box(Modifier.size(64.dp).background(Tokens.PrimaryContainer), contentAlignment = Alignment.Center) {
             Icon(RiffIcons.heartFilled, null, Modifier.size(26.dp), tint = Tokens.Primary)
         }
         Spacer(Modifier.width(12.dp))
-        Text(
-            title, color = Tokens.OnSurface, fontSize = 15.5.sp, fontWeight = FontWeight.Bold,
-            maxLines = 1, overflow = TextOverflow.Ellipsis,
+        Column(Modifier.weight(1f)) {
+            Text(
+                title, color = Tokens.OnSurface, fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold,
+                maxLines = 1, overflow = TextOverflow.Ellipsis,
+            )
+            if (subtitle != null) {
+                Text(
+                    subtitle, color = Tokens.OnSurfaceVariant, fontSize = 12.5.sp,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun HomeTrackTile(model: AppModel, track: Track) {
+    var menuOpen by remember { mutableStateOf(false) }
+    val src = remember { MutableInteractionSource() }
+    val hovered by src.collectIsHoveredAsState()
+    val menuBuilder = LocalRiffTrackMenu.current
+    val items = menuBuilder?.invoke(track) ?: emptyList()
+    Box {
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .height(64.dp)
+                .clip(RoundedCornerShape(12.dp))
+                .background(if (hovered || menuOpen) Tokens.Highest else Tokens.High.copy(alpha = 0.72f))
+                .hoverable(src)
+                .riffSecondaryClick { if (items.isNotEmpty()) menuOpen = true }
+                .clickable(interactionSource = src, indication = null) { model.playTrack(track, model.recent) }
+                .padding(end = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            RiffArtwork(url = track.art, fallbackKey = track.id, size = 64.dp, radius = 0.dp, iconSize = 22.dp)
+            Spacer(Modifier.width(10.dp))
+            Column(Modifier.weight(1f)) {
+                Text(
+                    track.title, color = if (hovered) Tokens.Primary else Tokens.OnSurface,
+                    fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    track.artist, color = Tokens.OnSurfaceVariant, fontSize = 12.5.sp,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis,
+                )
+            }
+            if (items.isNotEmpty() && (hovered || menuOpen)) {
+                RiffIconButton(
+                    RiffIcons.pencil, onClick = { menuOpen = true }, size = 28.dp, iconSize = 14.dp,
+                    contentDescription = "Track options",
+                )
+            }
+        }
+        RiffContextMenu(menuOpen, { menuOpen = false }, items, IntOffset(120, 40))
+    }
+}
+
+@Composable
+private fun HomePlaylistTile(model: AppModel, playlist: PlaylistUi) {
+    val src = remember { MutableInteractionSource() }
+    val hovered by src.collectIsHoveredAsState()
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .height(64.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .background(if (hovered) Tokens.Highest else Tokens.High.copy(alpha = 0.72f))
+            .hoverable(src)
+            .clickable(interactionSource = src, indication = null) { model.openSavedPlaylist(playlist) }
+            .padding(end = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        RiffArtwork(
+            url = null, fallbackKey = "playlist:" + playlist.id, size = 64.dp,
+            radius = 0.dp, iconSize = 24.dp,
         )
+        Spacer(Modifier.width(10.dp))
+        Column(Modifier.weight(1f)) {
+            Text(
+                playlist.title, color = if (hovered) Tokens.Primary else Tokens.OnSurface,
+                fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold,
+                maxLines = 1, overflow = TextOverflow.Ellipsis,
+            )
+            Text("Playlist", color = Tokens.OnSurfaceVariant, fontSize = 12.5.sp, maxLines = 1)
+        }
     }
 }
 

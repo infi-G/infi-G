@@ -182,6 +182,32 @@ class AppModel {
         SwingUtilities.invokeLater { showToast("Signed in to YouTube") }
     }
 
+    var addToPlaylistTarget by mutableStateOf<Track?>(null)
+
+    fun openAddToPlaylist(track: Track) {
+        addToPlaylistTarget = track
+    }
+
+    fun shareTrack(track: Track) {
+        val raw = track.id
+        val link = when {
+            raw.startsWith("http://") || raw.startsWith("https://") -> raw
+            raw.startsWith("yt:") -> "https://music.youtube.com/watch?v=" + raw.removePrefix("yt:")
+            raw.startsWith("url:") -> raw.removePrefix("url:")
+            else -> null
+        }
+        if (link == null) {
+            showToast("No share link for this track")
+            return
+        }
+        runCatching {
+            java.awt.Toolkit.getDefaultToolkit().systemClipboard.setContents(
+                java.awt.datatransfer.StringSelection(link), null,
+            )
+        }.onSuccess { showToast("Link copied to clipboard") }
+            .onFailure { showToast("Copy failed: ${it.message}") }
+    }
+
     var youtubeImporting by mutableStateOf(false)
     var youtubeImportMessage by mutableStateOf<String?>(null)
 

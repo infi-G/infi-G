@@ -197,7 +197,10 @@ fun App(model: AppModel, awtWindow: java.awt.Frame, onClose: () -> Unit) {
             fontScale = settings.fontScale,
             radiusScale = settings.radiusScale,
         ) {
-            CompositionLocalProvider(LocalRiffSettings provides settings) {
+            CompositionLocalProvider(
+                LocalRiffSettings provides settings,
+                LocalRiffTrackMenu provides { t -> trackMenuItems(model, t) },
+            ) {
                 Box(Modifier.fillMaxSize().background(Tokens.BgSolid)) {
                     MeshBackground(mesh, meshColors, settings.performanceMode || !mesh.enabled, Modifier.fillMaxSize())
                     Box(Modifier.fillMaxSize().background(Tokens.BgSolid.copy(alpha = 0.93f)))
@@ -336,6 +339,7 @@ fun App(model: AppModel, awtWindow: java.awt.Frame, onClose: () -> Unit) {
                     RiffSyncLyricsDialog(model, showSyncLyrics) { showSyncLyrics = false }
                     RiffLayoutCustomizerDialog(model, settings, model.showLayoutCustomizer) { model.showLayoutCustomizer = false }
                     RiffYoutubeSignInDialog(model, model.showYoutubeSignIn) { model.showYoutubeSignIn = false }
+                    RiffAddToPlaylistDialog(model)
                     RiffShortcutsDialog(false) {}
                     RiffNewPlaylistDialog(showNewPlaylist, { showNewPlaylist = false }) { title, desc ->
                         model.createPlaylist(title, desc, openAfter = true)

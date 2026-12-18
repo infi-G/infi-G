@@ -33,6 +33,21 @@ Related docs:
 
 ---
 
+## 2026-12-17 — Session 36: Riff UI port — Home quick picks tracks and track context menu (#32)
+
+- Home "Home" section now shows the Riff quick-tile grid: Liked songs,
+  up to five recently played single tracks, then saved playlists to fill
+  the six tiles. Clicking a track tile plays it; each track tile has a
+  hover options button and right-click support.
+- Track context menu (Riff `.riff-ctx-menu`): Favorite / Remove from
+  Favorites, Add to playlist (dialog lists local playlists and calls Core),
+  Add to queue, Share link (clipboard), Download (Core downloads). It opens
+  on right-click or the row/tile options button for every track row.
+- Verified: `:app:compileKotlin` passed, `:app:run` smoke-tested. UI not
+  visually reviewed.
+
+---
+
 ## 2026-12-17 — Session 35: Riff UI port — YouTube library import, video banner media (#32)
 
 - Core: `youtube_import_library` uses the stored OAuth access token to read

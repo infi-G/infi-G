@@ -12,7 +12,9 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
+import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -58,6 +60,7 @@ import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -818,6 +821,56 @@ fun RiffLayoutCustomizerDialog(model: AppModel, s: UiSettings, visible: Boolean,
             })
             Spacer(Modifier.weight(1f))
             RiffPrimaryButton("Done", onClick = onDismiss)
+        }
+    }
+}
+
+// -------------------------------------------------------- add to playlist
+
+@Composable
+fun RiffAddToPlaylistDialog(model: AppModel) {
+    val target = model.addToPlaylistTarget ?: return
+    RiffDialog(
+        visible = true,
+        title = "Add to playlist",
+        onDismiss = { model.addToPlaylistTarget = null },
+        width = 420.dp,
+    ) {
+        Text(target.title, color = Tokens.OnSurface, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text(target.artist, color = Tokens.OnSurfaceVariant, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Spacer(Modifier.height(12.dp))
+        val choices = model.playlists.filter { !it.isLiked && it.source != "liked" }
+        if (choices.isEmpty()) {
+            Text("No playlists yet. Create one from the sidebar first.", color = Tokens.OnSurfaceVariant, fontSize = 12.sp)
+        } else {
+            Column(Modifier.heightIn(max = 320.dp).verticalScroll(rememberScrollState())) {
+                choices.forEach { playlist ->
+                    val src = remember { MutableInteractionSource() }
+                    val hovered by src.collectIsHoveredAsState()
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .height(44.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(if (hovered) Tokens.Highest else Color.Transparent)
+                            .hoverable(src)
+                            .clickable(interactionSource = src, indication = null) {
+                                model.addToPlaylist(playlist.id, target)
+                                model.addToPlaylistTarget = null
+                            }
+                            .padding(horizontal = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Icon(RiffIcons.plusList, null, Modifier.size(16.dp), tint = Tokens.OnSurfaceVariant)
+                        Text(playlist.title, color = Tokens.OnSurface, fontSize = 13.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                }
+            }
+        }
+        Spacer(Modifier.height(12.dp))
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+            RiffOutlineButton("Cancel", onClick = { model.addToPlaylistTarget = null })
         }
     }
 }
