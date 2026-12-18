@@ -593,12 +593,13 @@ fun RiffArtwork(
     iconTint: Color? = null,
 ) {
     val shape = if (round) CircleShape else RoundedCornerShape(radius)
-    val palette = remember(fallbackKey) { fallbackPalette(fallbackKey) }
     val bitmap = rememberArtwork(url)
+    // Riff cover placeholder: flat surface-container-highest with a music-note
+    // icon (.sp-tile-cover / .sp-card-cover-empty), never a coloured gradient.
     val base = modifier
         .then(if (size != null) Modifier.size(size) else Modifier)
         .clip(shape)
-        .background(Brush.linearGradient(listOf(palette.first, palette.second)))
+        .background(Tokens.Highest)
     Box(base, contentAlignment = Alignment.Center) {
         if (bitmap != null) {
             Image(
@@ -608,7 +609,7 @@ fun RiffArtwork(
         } else {
             Icon(
                 RiffIcons.music, null, Modifier.size(iconSize),
-                tint = iconTint ?: Tokens.OnSurface.copy(alpha = 0.72f),
+                tint = iconTint ?: Tokens.OnSurfaceVariant,
             )
         }
     }
@@ -663,10 +664,11 @@ fun RiffContextMenu(
     onDismiss: () -> Unit,
     items: List<RiffMenuItem>,
     offset: IntOffset = IntOffset(24, 40),
+    alignment: Alignment = Alignment.TopStart,
 ) {
     if (!expanded || items.isEmpty()) return
     Popup(
-        alignment = Alignment.TopStart,
+        alignment = alignment,
         offset = offset,
         onDismissRequest = onDismiss,
         properties = PopupProperties(focusable = true),
@@ -797,27 +799,34 @@ fun RiffTrackRow(
             )
             Spacer(Modifier.width(16.dp))
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        track.title, color = if (playing) Tokens.Primary else Tokens.OnSurface,
-                        fontSize = 14.sp, fontWeight = FontWeight.Medium,
-                        maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false),
-                    )
-                    if (track.explicit && showExplicit) {
-                        Spacer(Modifier.width(6.dp))
-                        Text(
-                            "E", color = Tokens.OnSurfaceVariant, fontSize = 9.sp, fontWeight = FontWeight.Bold,
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(3.dp))
-                                .background(Tokens.OnSurfaceVariant.copy(alpha = 0.22f))
-                                .padding(horizontal = 4.dp, vertical = 1.dp),
-                        )
-                    }
-                }
                 Text(
-                    track.artist, color = Tokens.OnSurfaceVariant, fontSize = 12.sp,
+                    track.title, color = if (playing) Tokens.Primary else Tokens.OnSurface,
+                    fontSize = 14.sp, fontWeight = FontWeight.Medium,
                     maxLines = 1, overflow = TextOverflow.Ellipsis,
                 )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (track.explicit && showExplicit) {
+                        // Riff .explicit-badge: 14x14, radius 3, 9px/800, #9e9ba8
+                        // background with #121212 letter, before the artist name.
+                        Box(
+                            Modifier
+                                .size(14.dp)
+                                .clip(RoundedCornerShape(3.dp))
+                                .background(Color(0xFF9E9BA8)),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                "E", color = Color(0xFF121212), fontSize = 9.sp,
+                                fontWeight = FontWeight.ExtraBold, lineHeight = 9.sp,
+                            )
+                        }
+                        Spacer(Modifier.width(6.dp))
+                    }
+                    Text(
+                        track.artist, color = Tokens.OnSurfaceVariant, fontSize = 12.sp,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    )
+                }
             }
             Spacer(Modifier.width(12.dp))
             Text(
@@ -839,10 +848,10 @@ fun RiffTrackRow(
                 }
                 if (onMore != null || menuItems.isNotEmpty()) {
                     RiffIconButton(
-                        RiffIcons.pencil,
-                        onClick = { if (menuItems.isNotEmpty()) menuOpen = true; onMore?.invoke() },
+                        RiffIcons.more,
+                        onClick = { if (menuItems.isNotEmpty()) menuOpen = true else onMore?.invoke() },
                         size = 32.dp, iconSize = 16.dp,
-                        contentDescription = "Options",
+                        contentDescription = "More options",
                     )
                 }
                 if (onRemove != null) {
@@ -853,7 +862,10 @@ fun RiffTrackRow(
                 }
             }
         }
-        RiffContextMenu(menuOpen, { menuOpen = false }, menuItems, IntOffset(180, 44))
+        RiffContextMenu(
+            menuOpen, { menuOpen = false }, menuItems, IntOffset(0, 42),
+            alignment = Alignment.TopEnd,
+        )
     }
 }
 

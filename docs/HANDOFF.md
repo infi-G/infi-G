@@ -33,6 +33,32 @@ Related docs:
 
 ---
 
+## 2026-12-18 — Session 37: Riff UI port — playback region fix and Riff row parity (#32)
+
+- Streaming: `IosSource` is now the first source in the default chain
+  (`default_sources_with_ytdlp`), matching Riff's direct IOS player client.
+  Live C-ABI probe: `yt:x30_IHP1x3s` resolved (previously the WEB_REMIX
+  UNPLAYABLE/region refusal stopped the chain); a genuinely removed video
+  still reports unavailable.
+- Riff parity fixes:
+  - `RiffArtwork` placeholder is flat `surface-container-highest` with the
+    music-note icon (no coloured gradient covers).
+  - Explicit badge matches Riff `.explicit-badge`: 14×14, radius 3, 9 sp/800,
+    #9e9ba8 background, #121212 "E", placed before the artist name.
+  - Track rows and Home tiles use Riff's three-dot `RiffIcons.more` button
+    that opens the track dropdown menu (anchored at the row's right edge).
+  - Home track tiles and the sidebar banner Radio pill now do real work:
+    Radio shuffles a queue from home shelves, recent and liked songs.
+  - Queue covers in the sidebar and Queue view use the track artwork.
+  - Sidebar Settings gear opens the settings overlay (`openSettings()`);
+    removed the SoundCloud disabled toasts/options from the top nav,
+    Search engine dropdown and Integrations list.
+- Checks: `cargo clippy --all-targets -- -D warnings` clean, focused
+  `cargo test -p infi-g-core streaming::ios` 3 passed, `:app:compileKotlin`
+  passed, `:app:run` smoke started the window without exceptions.
+- Not visually reviewed: owner should check the new badge, three-dot menu,
+  queue covers, Radio and Settings overlay in the app window.
+
 ## 2026-12-17 — Session 36: Riff UI port — Home quick picks tracks and track context menu (#32)
 
 - Home "Home" section now shows the Riff quick-tile grid: Liked songs,

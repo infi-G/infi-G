@@ -70,6 +70,10 @@ pub async fn default_sources_with_ytdlp(
     let sidecar_only = false;
 
     if !sidecar_only {
+        // Riff's resolve order: the direct IOS player client works where the
+        // crate's WEB_REMIX/ANDROID_VR clients get bot-walled. Put it first so
+        // a permanent WEB_REMIX refusal cannot stop the chain.
+        sources.push(Arc::new(IosSource::new()));
         sources.extend(InnertubeSource::sources().await?);
     }
 
@@ -85,9 +89,6 @@ pub async fn default_sources_with_ytdlp(
     // Default behaviour is unchanged unless the user opts in.
     if std::env::var_os("INFI_G_SOUNDSCLOUD").is_some_and(|value| value == "1") {
         sources.push(Arc::new(SoundCloudSource::new()));
-    }
-    if std::env::var_os("INFI_G_IOS_CLIENT").is_some_and(|value| value == "1") {
-        sources.push(Arc::new(IosSource::new()));
     }
     // JioSaavn: appended by default when enabled; FIRST puts it at
     // the head of the chain (owner-conditional rule measured

@@ -4,8 +4,8 @@
 //! Hand-rolled `youtubei/v1/player` POST with an IOS client context
 //! (no vendored-session involvement), picking URL-only audio formats
 //! with AAC/MP4 preferred (DECISION #16 spirit) and highest bitrate
-//! within the preferred family. Not in `Client::CHAIN`: appended by
-//! `default_sources_with_ytdlp` only when `INFI_G_IOS_CLIENT=1`.
+//! within the preferred family. Prepended by `default_sources_with_ytdlp`
+//! ahead of the crate clients, matching Riff's resolve order.
 //! The Opus second pass keeps the trait default (`no_opus_format`).
 
 use serde_json::{json, Value};

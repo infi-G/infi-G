@@ -207,7 +207,7 @@ private fun QuickTile(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Box(Modifier.size(64.dp).background(Tokens.PrimaryContainer), contentAlignment = Alignment.Center) {
-            Icon(RiffIcons.heartFilled, null, Modifier.size(26.dp), tint = Tokens.Primary)
+            Icon(RiffIcons.heartFilled, null, Modifier.size(26.dp), tint = Tokens.OnPrimaryContainer)
         }
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
@@ -260,12 +260,12 @@ private fun HomeTrackTile(model: AppModel, track: Track) {
             }
             if (items.isNotEmpty() && (hovered || menuOpen)) {
                 RiffIconButton(
-                    RiffIcons.pencil, onClick = { menuOpen = true }, size = 28.dp, iconSize = 14.dp,
+                    RiffIcons.more, onClick = { menuOpen = true }, size = 28.dp, iconSize = 14.dp,
                     contentDescription = "Track options",
                 )
             }
         }
-        RiffContextMenu(menuOpen, { menuOpen = false }, items, IntOffset(120, 40))
+        RiffContextMenu(menuOpen, { menuOpen = false }, items, IntOffset(0, 40), alignment = Alignment.TopEnd)
     }
 }
 
@@ -627,10 +627,12 @@ fun RiffQueueView(model: AppModel) {
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 model.queue.forEachIndexed { i, q ->
                     RiffTrackRow(
-                        track = Track(q.id, q.title, q.artist, durationMs = q.durationMs),
+                        track = Track(q.id, q.title, q.artist, durationMs = q.durationMs, art = q.art),
                         onClick = { model.playQueueIndex(i) },
                         index = i + 1,
                         playing = model.currentId == q.id,
+                        liked = model.likedIds.contains(q.id),
+                        onLike = { model.toggleLike(Track(q.id, q.title, q.artist, durationMs = q.durationMs, art = q.art)) },
                         onRemove = { model.removeFromQueue(i) },
                     )
                 }

@@ -898,8 +898,7 @@ private fun InterfaceSettings(s: UiSettings, model: AppModel, toast: (String) ->
         iconStyles, s.iconStyle, inline = true, width = 236.dp,
     ) { v -> s.iconStyle = v; if (v != iconStyles[0]) toast("Icon packs are fixed to the bundled Riff vector set") }
     SettingDropdown("Position of searchbar", null, listOf("Left", "Middle", "Right"), s.searchbarPosition) { s.searchbarPosition = it }
-    SettingDropdown("Search engine", null, listOf("YouTube", "YouTube Music", "SoundCloud"), s.searchEngine) { v ->
-        if (v == "SoundCloud") toast("SoundCloud is disabled in this build (set INFI_G_SOUNDCLOUD to enable)")
+    SettingDropdown("Search engine", null, listOf("YouTube", "YouTube Music"), s.searchEngine) { v ->
         s.searchEngine = v
     }
     SettingSwitch("Show YouTube platform", "Not recommended: regular YouTube includes non-music videos and loads slower than YouTube Music", s.flag("showYoutube", false)) { s.setFlag("showYoutube", it) }
@@ -1123,7 +1122,6 @@ private fun IntegrationsSettings(s: UiSettings, model: AppModel, toast: (String)
     importRow("YouTube Music") {
         if (model.youtubeAccessToken != null) model.importYoutubeLibrary() else model.showYoutubeSignIn = true
     }
-    importRow("SoundCloud") { toast("SoundCloud import is disabled in this build (set INFI_G_SOUNDCLOUD to enable)") }
     importRow("Apple Music") { toast("Apple Music import needs an Apple Music developer token (not configured)") }
     importRow("Deezer") { toast("Deezer import is not configured in Core") }
     importRow("Yandex Music") { toast("Yandex Music import is not configured in Core") }

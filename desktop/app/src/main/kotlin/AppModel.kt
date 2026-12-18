@@ -58,9 +58,9 @@ fun artUrlFor(id: String, thumb: String?): String? {
     return null
 }
 
-data class QueueUi(val id: String, val title: String, val artist: String, val durationMs: Long) {
+data class QueueUi(val id: String, val title: String, val artist: String, val durationMs: Long, val art: String? = null) {
     val duration: String get() = fmtTime(durationMs)
-    fun toTrack() = Track(id, title, artist, durationMs = durationMs)
+    fun toTrack() = Track(id, title, artist, durationMs = durationMs, art = art ?: artUrlFor(id, null))
 }
 
 data class ShelfItemUi(
@@ -364,12 +364,15 @@ class AppModel {
         val items = client.call("queue_items").arr()?.items ?: emptyList()
         val list = items.mapNotNull { item ->
             val o = item.obj() ?: return@mapNotNull null
+            val id = o["id"].str() ?: return@mapNotNull null
+            val thumb = o["thumbnail"].str() ?: o["art"].str()
             QueueUi(
-                id = o["id"].str() ?: return@mapNotNull null,
+                id = id,
                 title = o["title"].str() ?: "",
                 artist = o["artist"].str() ?: "",
                 durationMs = o["duration_ms"].long() ?: 0L,
-            )
+                art = known[id]?.art ?: artUrlFor(id, thumb),
+            ).also { queueUi -> known.putIfAbsent(queueUi.id, queueUi.toTrack()) }
         }
         val curId = client.call("queue_current").obj()?.get("id").str()
         SwingUtilities.invokeLater {
@@ -398,7 +401,7 @@ class AppModel {
     private fun trackForId(id: String): Track? {
         known[id]?.let { return it }
         val q = queue.firstOrNull { it.id == id } ?: return null
-        val t = q.toTrack().copy(art = artUrlFor(id, null))
+        val t = q.toTrack().copy(art = q.art ?: artUrlFor(id, null))
         known[id] = t
         return t
     }
@@ -834,6 +837,36 @@ class AppModel {
     }
 
     // ---------------------------------------------------------------- home
+
+    /** Sidebar banner Radio: starts playback from a shuffled mix of the
+     *  tracks on the home shelves, recent history and liked songs. */
+    fun playRadio() {
+        val picks = LinkedHashMap<String, Track>()
+        fun offer(t: Track) {
+            if (t.id.isNotBlank()) picks.putIfAbsent(t.id, t)
+        }
+        recent.forEach(::offer)
+        homeShelves.forEach { shelf ->
+            shelf.items
+                .filter { (it.kind == "track" || it.kind == "video") && it.id.isNotBlank() }
+                .forEach { item ->
+                    offer(
+                        Track(
+                            item.id, item.title, item.subtitle ?: "Unknown artist",
+                            durationMs = item.durationMs ?: 0L, art = artUrlFor(item.id, item.thumb),
+                        ),
+                    )
+                }
+        }
+        liked.forEach(::offer)
+        val mix = picks.values.shuffled().take(60)
+        if (mix.isEmpty()) {
+            showToast("Like or play a few tracks to start Radio")
+            return
+        }
+        playList(mix, 0)
+        showToast("Playing Radio · ${mix.size} tracks")
+    }
 
     fun loadHome() {
         homeLoading = true

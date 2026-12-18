@@ -207,6 +207,13 @@ object RiffIcons {
             addPath(PathParser().parsePathString("M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z").toNodes(), stroke = SolidColor(Color.Black), strokeLineWidth = 2.0f, strokeLineCap = StrokeCap.Round, strokeLineJoin = StrokeJoin.Round)
         }.build()
     }
+    val more: ImageVector by lazy {
+        ImageVector.Builder(name = "more", defaultWidth = 24.dp, defaultHeight = 24.dp, viewportWidth = 24.0f, viewportHeight = 24.0f).apply {
+            addPath(PathParser().parsePathString("M10 12a2 2 0 1 0 4 0a2 2 0 1 0 -4 0Z").toNodes(), fill = SolidColor(Color.Black))
+            addPath(PathParser().parsePathString("M17 12a2 2 0 1 0 4 0a2 2 0 1 0 -4 0Z").toNodes(), fill = SolidColor(Color.Black))
+            addPath(PathParser().parsePathString("M3 12a2 2 0 1 0 4 0a2 2 0 1 0 -4 0Z").toNodes(), fill = SolidColor(Color.Black))
+        }.build()
+    }
     val translate: ImageVector by lazy {
         ImageVector.Builder(name = "translate", defaultWidth = 24.dp, defaultHeight = 24.dp, viewportWidth = 24.0f, viewportHeight = 24.0f).apply {
             addPath(PathParser().parsePathString("M12.87 15.07l-2.54-2.51.03-.03c1.74-1.94 2.98-4.17 3.71-6.53H17V4h-7V2H8v2H1v1.99h11.17C11.5 7.92 10.44 9.75 9 11.35 8.07 10.32 7.3 9.19 6.69 8h-2c.73 1.63 1.73 3.17 2.98 4.56l-5.11 5.02L4 19l5-5 3.11 3.11.76-2.04zM18.5 10h-2L12 22h2l1.12-3h4.75L21 22h2l-4.5-12zm-2.62 7l1.62-4.33L19.12 17h-3.24z").toNodes(), fill = SolidColor(Color.Black))

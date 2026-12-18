@@ -144,7 +144,6 @@ fun RiffTopNav(
         val options = buildList {
             if (showYt) add("YouTube")
             add("YouTube Music")
-            add("SoundCloud")
         }
         Row(
             Modifier
@@ -172,10 +171,8 @@ fun RiffTopNav(
                         )
                         .hoverable(src)
                         .clickable(interactionSource = src, indication = null) {
-                            when (name) {
-                                "SoundCloud" -> model.showToast("SoundCloud is disabled in this build (set INFI_G_SOUNDCLOUD to enable)")
-                                else -> { platform = name; settings.searchEngine = name }
-                            }
+                            platform = name
+                            settings.searchEngine = name
                         }
                         .padding(horizontal = if (compact) 10.dp else 16.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -234,7 +231,7 @@ private val BannerBrush = Brush.linearGradient(
 )
 
 @Composable
-private fun SidebarBanner(onDiscover: () -> Unit) {
+private fun SidebarBanner(onDiscover: () -> Unit, onRadio: () -> Unit) {
     val src = remember { MutableInteractionSource() }
     Row(
         Modifier
@@ -251,18 +248,22 @@ private fun SidebarBanner(onDiscover: () -> Unit) {
         Spacer(Modifier.width(14.dp))
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Text("Riff", color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1)
-            Row(
-                Modifier
-                    .height(28.dp)
-                    .clip(RoundedCornerShape(percent = 50))
-                    .background(Color.White.copy(alpha = 0.22f))
-                    .padding(horizontal = 12.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                Icon(RiffIcons.radio, null, Modifier.size(14.dp), tint = Color.White)
-                Text("Radio", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
-            }
+                            val radioSrc = remember { MutableInteractionSource() }
+                val radioHover by radioSrc.collectIsHoveredAsState()
+                Row(
+                    Modifier
+                        .height(28.dp)
+                        .clip(RoundedCornerShape(percent = 50))
+                        .background(Color.White.copy(alpha = if (radioHover) 0.32f else 0.22f))
+                        .hoverable(radioSrc)
+                        .clickable(interactionSource = radioSrc, indication = null, onClick = onRadio)
+                        .padding(horizontal = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Icon(RiffIcons.radio, null, Modifier.size(14.dp), tint = Color.White)
+                    Text("Radio", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                }
         }
     }
 }
@@ -353,6 +354,7 @@ fun RiffSidebar(
         ) {
             SidebarColumnContent(
                 model = model,
+                onRadio = { model.playRadio() },
                 tab = tab,
                 showAlbums = showAlbums,
                 onTab = { tab = it },
@@ -369,6 +371,7 @@ fun RiffSidebar(
 @Composable
 private fun ColumnScope.SidebarColumnContent(
     model: AppModel,
+    onRadio: () -> Unit,
     tab: String,
     showAlbums: Boolean,
     onTab: (String) -> Unit,
@@ -377,7 +380,7 @@ private fun ColumnScope.SidebarColumnContent(
     onNewPlaylist: () -> Unit,
     onOpenPlaylist: (PlaylistUi) -> Unit,
 ) {
-    SidebarBanner(onDiscover)
+    SidebarBanner(onDiscover, onRadio)
     Spacer(Modifier.height(8.dp))
 
     val libSettings = LocalRiffSettings.current
@@ -540,7 +543,7 @@ private fun ColumnScope.SidebarColumnContent(
                                 subtitle = q.artist,
                                 onClick = { model.playQueueIndex(base + i) },
                             ) {
-                                RiffArtwork(url = null, fallbackKey = q.id, size = 60.dp, radius = 14.dp, iconSize = 22.dp)
+                                RiffArtwork(url = q.art, fallbackKey = q.id, size = 60.dp, radius = 14.dp, iconSize = 22.dp)
                             }
                         }
                     }
@@ -569,10 +572,10 @@ private fun ColumnScope.SidebarColumnContent(
                             Modifier
                                 .size(60.dp)
                                 .clip(RoundedCornerShape(14.dp))
-                                .background(Brush.linearGradient(listOf(Color(0xFFB6B2F0), Color(0xFF8B86CF)))),
+                                .background(Tokens.PrimaryContainer),
                             contentAlignment = Alignment.Center,
                         ) {
-                            Icon(RiffIcons.heartFilled, null, Modifier.size(26.dp), tint = Tokens.OnPrimary)
+                            Icon(RiffIcons.heartFilled, null, Modifier.size(26.dp), tint = Tokens.OnPrimaryContainer)
                         }
                     }
                     model.playlists.forEachIndexed { i, p ->
@@ -608,7 +611,7 @@ private fun ColumnScope.SidebarColumnContent(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
-            SidebarBottomButton(RiffIcons.gear, "Settings", modifier = Modifier.weight(1f), onClick = { model.navigate("settings") })
+            SidebarBottomButton(RiffIcons.gear, "Settings", modifier = Modifier.weight(1f), onClick = { model.openSettings() })
             SidebarBottomButton(RiffIcons.sliders, "Presets", modifier = Modifier.weight(1f), onClick = onOpenPresets)
             SidebarBottomButton(RiffIcons.plusList, "New playlist", modifier = Modifier.weight(1f), onClick = onNewPlaylist)
         }
