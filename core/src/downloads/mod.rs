@@ -229,6 +229,11 @@ impl DownloadService {
         Ok(())
     }
 
+    /// Put an earlier job row back after a failed stale-URL retry.
+    pub async fn restore_job(&self, job: &DownloadJob) -> Result<(), AppError> {
+        self.upsert_job(job).await
+    }
+
     /// All recorded jobs, newest first.
     pub async fn list_jobs(&self) -> Result<Vec<DownloadJob>, AppError> {
         let rows = sqlx::query(
@@ -338,30 +343,168 @@ impl DownloadService {
     }
 
     async fn download_url(&self, url: &str, dest: &Path) -> Result<(), String> {
+        use reqwest::header::{ACCEPT, ACCEPT_LANGUAGE, RANGE, USER_AGENT};
+        use reqwest::StatusCode;
+        use tokio::io::{AsyncSeekExt, AsyncWriteExt};
+
+        /// Per-request bound, the same 256 KiB step the playback decoder
+        /// uses so googlevideo does not refuse a large/unbounded range.
+        const STEP_BYTES: u64 = 256 * 1024;
+
+        async fn source_get(
+            client: &reqwest::Client,
+            url: &str,
+            range: Option<&str>,
+        ) -> Result<reqwest::Response, String> {
+            let mut request = client
+                .get(url)
+                .header(USER_AGENT, crate::streaming::stream_user_agent(url))
+                .header(ACCEPT, "*/*")
+                .header(ACCEPT_LANGUAGE, "en-US,en;q=0.9");
+            if let Some(range) = range {
+                request = request.header(RANGE, range);
+            }
+            request
+                .send()
+                .await
+                .map_err(|_| "source request failed".to_owned())
+        }
+
+        fn response_total(response: &reqwest::Response) -> Option<u64> {
+            response
+                .headers()
+                .get("content-range")
+                .and_then(|value| value.to_str().ok())
+                .and_then(|value| value.rsplit('/').next())
+                .and_then(|total| total.trim().parse().ok())
+        }
+
         let client = reqwest::Client::builder()
-            .user_agent(crate::lyrics::providers::user_agent())
             .build()
             .map_err(|_| "http client failed".to_owned())?;
-        let mut response = client
-            .get(url)
-            .send()
-            .await
-            .map_err(|_| "source request failed".to_owned())?;
-        if !response.status().is_success() {
-            return Err(format!("source http {}", response.status().as_u16()));
-        }
         let mut file = tokio::fs::File::create(dest)
             .await
             .map_err(|error| format!("temp file failed: {error}"))?;
-        use tokio::io::AsyncWriteExt;
-        while let Some(chunk) = response
-            .chunk()
+        let mut written: u64 = 0;
+        let mut total: Option<u64> = None;
+        let mut restarted = false;
+
+        loop {
+            let end = total
+                .map(|known| written.saturating_add(STEP_BYTES).min(known).saturating_sub(1))
+                .unwrap_or_else(|| written.saturating_add(STEP_BYTES - 1))
+                .max(written);
+            let range_value = format!("{written}-{end}");
+            let range_header = format!("bytes={range_value}");
+            let mut response = source_get(&client, url, Some(&range_header)).await?;
+            let mut status = response.status();
+
+            // Riff's chunked googlevideo fallback: a 403 on the Range
+            // header is retried once with the query-range form and no
+            // Range header before treating the URL as refused. A still
+            // refusing URL surfaces as `source http 403` so the facade
+            // can refresh the cached stream URL and retry once.
+            if status == StatusCode::FORBIDDEN {
+                if let Some(fallback_url) = crate::streaming::with_range_query(url, &range_value) {
+                    if let Ok(fallback) = source_get(&client, &fallback_url, None).await {
+                        if fallback.status().is_success() {
+                            response = fallback;
+                            status = response.status();
+                        }
+                    }
+                }
+            }
+
+            if status == StatusCode::RANGE_NOT_SATISFIABLE && written > 0 {
+                break;
+            }
+            if !status.is_success() {
+                return Err(format!("source http {}", status.as_u16()));
+            }
+
+            // A plain 200 ignores Range and starts at byte 0: drain the
+            // whole body, restarting the staged file if we already wrote.
+            if status == StatusCode::OK {
+                if written > 0 {
+                    file.set_len(0)
+                        .await
+                        .map_err(|error| format!("temp write failed: {error}"))?;
+                    file.seek(std::io::SeekFrom::Start(0))
+                        .await
+                        .map_err(|error| format!("temp write failed: {error}"))?;
+                    written = 0;
+                }
+                while let Some(chunk) = response
+                    .chunk()
+                    .await
+                    .map_err(|_| "source body failed".to_owned())?
+                {
+                    file.write_all(&chunk)
+                        .await
+                        .map_err(|error| format!("temp write failed: {error}"))?;
+                    written += chunk.len() as u64;
+                }
+                break;
+            }
+
+            let fresh_total = response_total(&response);
+            if let Some(known) = total {
+                if fresh_total.is_some_and(|fresh| fresh != known) {
+                    if restarted {
+                        return Err("source length changed".to_owned());
+                    }
+                    restarted = true;
+                    total = fresh_total;
+                    file.set_len(0)
+                        .await
+                        .map_err(|error| format!("temp write failed: {error}"))?;
+                    file.seek(std::io::SeekFrom::Start(0))
+                        .await
+                        .map_err(|error| format!("temp write failed: {error}"))?;
+                    written = 0;
+                    continue;
+                }
+            }
+            if total.is_none() {
+                total = fresh_total;
+            }
+
+            let cap = total
+                .map(|known| known.saturating_sub(written))
+                .unwrap_or(STEP_BYTES)
+                .min(STEP_BYTES);
+            let mut copied = 0u64;
+            while copied < cap {
+                let Some(chunk) = response
+                    .chunk()
+                    .await
+                    .map_err(|_| "source body failed".to_owned())?
+                else {
+                    break;
+                };
+                let take = (cap - copied).min(chunk.len() as u64) as usize;
+                file.write_all(&chunk[..take])
+                    .await
+                    .map_err(|error| format!("temp write failed: {error}"))?;
+                written += take as u64;
+                copied += take as u64;
+                if take < chunk.len() {
+                    break;
+                }
+            }
+            if total.is_some_and(|known| written >= known) {
+                break;
+            }
+            if copied == 0 {
+                break;
+            }
+        }
+
+        file.flush()
             .await
-            .map_err(|_| "source body failed".to_owned())?
-        {
-            file.write_all(&chunk)
-                .await
-                .map_err(|error| format!("temp write failed: {error}"))?;
+            .map_err(|error| format!("temp write failed: {error}"))?;
+        if written == 0 {
+            return Err("source returned no bytes".to_owned());
         }
         Ok(())
     }
@@ -631,6 +774,92 @@ mod tests {
             .expect("download call");
         assert_eq!(job.status, DownloadStatus::Failed);
         assert!(job.error_message.is_some());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn url_download_uses_riff_headers_and_bounded_ranges() {
+        use crate::test_support::http::{serve, Step};
+
+        let body: Vec<u8> = (0..600_000).map(|i| (i % 251) as u8).collect();
+        let server = serve(body.clone(), vec![Step::Send { limit: None }]);
+        let dir = std::env::temp_dir().join(format!("infi-g-dl-url-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let dest = dir.join("raw.bin");
+        let service = DownloadService::new(temp_database().await);
+
+        service
+            .download_url(&server.url, &dest)
+            .await
+            .expect("ranged url download");
+
+        assert_eq!(std::fs::read(&dest).expect("read"), body);
+        let ranges = server.ranges.lock().expect("ranges").clone();
+        assert_eq!(
+            ranges,
+            vec![
+                server.served_range(0, 256 * 1024 - 1),
+                server.served_range(256 * 1024, 512 * 1024 - 1),
+                server.served_range(512 * 1024, 599_999),
+            ]
+        );
+        let requests = server.requests.lock().expect("requests").clone();
+        assert_eq!(requests.len(), 3);
+        let lower = requests[0].to_ascii_lowercase();
+        assert!(lower.contains(&format!(
+            "user-agent: {}",
+            crate::streaming::stream_user_agent(&server.url).to_ascii_lowercase()
+        )), "{}", requests[0]);
+        assert!(lower.contains("accept: */*"), "{}", requests[0]);
+        assert!(lower.contains("accept-language: en-us,en;q=0.9"), "{}", requests[0]);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn url_download_retries_403_with_query_range_and_no_range_header() {
+        use crate::test_support::http::{serve, Step};
+
+        let body: Vec<u8> = (0..4_096).map(|i| (i % 241) as u8).collect();
+        let server = serve(
+            body.clone(),
+            vec![Step::Refuse(403), Step::Send { limit: None }],
+        );
+        let dir = std::env::temp_dir().join(format!("infi-g-dl-url-fallback-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let dest = dir.join("raw.bin");
+        let service = DownloadService::new(temp_database().await);
+
+        service
+            .download_url(&server.url, &dest)
+            .await
+            .expect("403 query-range fallback");
+
+        assert_eq!(std::fs::read(&dest).expect("read"), body);
+        let ranges = server.ranges.lock().expect("ranges").clone();
+        assert_eq!(ranges, vec![server.served_range(0, 256 * 1024 - 1), String::new()]);
+        let requests = server.requests.lock().expect("requests").clone();
+        assert_eq!(requests.len(), 2);
+        assert!(requests[1].contains("range=0-262143"), "{}", requests[1]);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn url_download_surfaces_403_after_failed_fallback() {
+        use crate::test_support::http::{serve, Step};
+
+        let server = serve(vec![1u8; 256], vec![Step::Refuse(403), Step::Refuse(403)]);
+        let dir = std::env::temp_dir().join(format!("infi-g-dl-url-403-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let dest = dir.join("raw.bin");
+        let service = DownloadService::new(temp_database().await);
+
+        let error = service
+            .download_url(&server.url, &dest)
+            .await
+            .expect_err("still refused");
+        assert_eq!(error, "source http 403");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

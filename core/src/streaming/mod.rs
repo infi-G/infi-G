@@ -32,6 +32,24 @@ use std::sync::Arc;
 
 use crate::error::AppError;
 
+/// Riff 0.8.2 chunked fallback: a copy of `url` with `range=<start>-<end>`
+/// set in the query string. Used when a ranged request is refused with 403.
+pub(crate) fn with_range_query(url: &str, range: &str) -> Option<String> {
+    let mut parsed = reqwest::Url::parse(url).ok()?;
+    let pairs: Vec<(String, String)> = parsed
+        .query_pairs()
+        .filter(|(key, _)| key != "range")
+        .map(|(key, value)| (key.into_owned(), value.into_owned()))
+        .collect();
+    {
+        let mut query = parsed.query_pairs_mut();
+        query.clear();
+        query.extend_pairs(pairs);
+        query.append_pair("range", range);
+    }
+    Some(parsed.to_string())
+}
+
 pub use browse::{
     BrowseKind, BrowseResult, BrowseService, Shelf, ShelfFeed, ShelfItem, };
 pub use cache::{CachedStream, StreamCache};

@@ -157,7 +157,8 @@ fun App(model: AppModel, awtWindow: java.awt.Frame, onClose: () -> Unit) {
     }
 
     LaunchedEffect(model.toast?.id) {
-        if (model.toast != null) {
+        val current = model.toast
+        if (current != null && !current.loading) {
             delay(2400)
             model.toast = null
         }
@@ -328,10 +329,6 @@ fun App(model: AppModel, awtWindow: java.awt.Frame, onClose: () -> Unit) {
                             },
                             onToggleLyrics = { rightPanelOpen = !rightPanelOpen },
                             onOpenSettings = { showAudio = true },
-                            onEditTrack = {
-                                if (model.current == null) model.showToast("Nothing playing")
-                                else model.showToast("Track metadata editing is not available in Core yet")
-                            },
                             onShare = shareCurrent,
                         )
                     }

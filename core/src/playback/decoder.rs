@@ -47,7 +47,7 @@ use symphonia::core::probe::Hint;
 use symphonia::core::units::{Time, TimeBase};
 
 use crate::error::{AppError, ErrorSource};
-use crate::streaming::stream_user_agent;
+use crate::streaming::{stream_user_agent, with_range_query};
 
 /// Refuse to spool more than this. A three-hour set is ~170 MB; anything past
 /// half a gigabyte is a mis-resolved URL, not a track.
@@ -652,24 +652,6 @@ fn spool(
     }
 
     download.finish()
-}
-
-/// A copy of `url` with `range=<start>-<end>` set in the query string, the
-/// shape Riff's googlevideo chunked fallback uses.
-fn with_range_query(url: &str, range: &str) -> Option<String> {
-    let mut parsed = reqwest::Url::parse(url).ok()?;
-    let pairs: Vec<(String, String)> = parsed
-        .query_pairs()
-        .filter(|(key, _)| key != "range")
-        .map(|(key, value)| (key.into_owned(), value.into_owned()))
-        .collect();
-    {
-        let mut query = parsed.query_pairs_mut();
-        query.clear();
-        query.extend_pairs(pairs);
-        query.append_pair("range", range);
-    }
-    Some(parsed.to_string())
 }
 
 /// A known length that the fresh stream does not repeat, or repeats with a

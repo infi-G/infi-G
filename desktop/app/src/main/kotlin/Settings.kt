@@ -106,8 +106,7 @@ class UiSettings {
     var showAlbumsTab by mutableStateOf(true)
     var smoothPresetTransitions by mutableStateOf(true)
     var saveSoundSettings by mutableStateOf(false)
-    var wavyProgress by mutableStateOf(true)
-    var progressKnob by mutableStateOf(false)
+    var progressKnob by mutableStateOf(true)
     var progressBarBg by mutableStateOf(false)
     var showUncompletedRail by mutableStateOf(true)
     var audioOutput by mutableStateOf("System default")
@@ -178,7 +177,6 @@ class UiSettings {
             "showAlbumsTab" to showAlbumsTab,
             "smoothPresetTransitions" to smoothPresetTransitions,
             "saveSoundSettings" to saveSoundSettings,
-            "wavyProgress" to wavyProgress,
             "progressKnob" to progressKnob,
             "progressBarBg" to progressBarBg,
             "showUncompletedRail" to showUncompletedRail,
@@ -230,7 +228,6 @@ class UiSettings {
         showAlbumsTab = b("showAlbumsTab", showAlbumsTab)
         smoothPresetTransitions = b("smoothPresetTransitions", smoothPresetTransitions)
         saveSoundSettings = b("saveSoundSettings", saveSoundSettings)
-        wavyProgress = b("wavyProgress", wavyProgress)
         progressKnob = b("progressKnob", progressKnob)
         progressBarBg = b("progressBarBg", progressBarBg)
         showUncompletedRail = b("showUncompletedRail", showUncompletedRail)
@@ -1067,7 +1064,6 @@ private fun TracksSettings(s: UiSettings, model: AppModel, toast: (String) -> Un
     }
     SettingSwitch("Smooth preset transitions", null, s.smoothPresetTransitions) { s.smoothPresetTransitions = it }
     SettingSwitch("Save sound settings", "Automatically save High Quality, effects and the active preset", s.saveSoundSettings) { s.saveSoundSettings = it }
-    SettingSwitch("Wavy progress bar", null, s.wavyProgress) { s.wavyProgress = it }
     SettingSwitch("Progress bar knob", null, s.progressKnob) { s.progressKnob = it }
     SettingSwitch("Progress bar background", "Show the uncompleted track rail in the playbar", s.progressBarBg) { s.progressBarBg = it }
     SettingDropdown("Audio output device", "Route playback to a specific speaker, headset, or audio channel", listOf("System default"), s.audioOutput) { s.audioOutput = it }

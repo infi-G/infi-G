@@ -1444,7 +1444,13 @@ mod tests {
         // is served. Fast: loads immediately and lasts 2 s instead of 20 s.
         let slow = serve(
             wav_bytes(20.0, 8_000),
-            vec![Step::Refuse(403), Step::Send { limit: None }],
+            // Refuse the ranged request and its query-range fallback, so the
+            // loader has to wait for the delayed refresher before streaming.
+            vec![
+                Step::Refuse(403),
+                Step::Refuse(403),
+                Step::Send { limit: None },
+            ],
         );
         let fast = serve(wav_bytes(2.0, 8_000), vec![Step::Send { limit: None }]);
 

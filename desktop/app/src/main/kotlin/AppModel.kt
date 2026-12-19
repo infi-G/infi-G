@@ -171,6 +171,11 @@ class AppModel {
         SwingUtilities.invokeLater { toast = ToastData(System.nanoTime(), message) }
     }
 
+    /** Toast that keeps its loading spinner until it is replaced. */
+    fun showLoadingToast(message: String) {
+        SwingUtilities.invokeLater { toast = ToastData(System.nanoTime(), message, loading = true) }
+    }
+
     var showLayoutCustomizer by mutableStateOf(false)
     var showYoutubeSignIn by mutableStateOf(false)
     var youtubeAccessToken by mutableStateOf<String?>(null)
@@ -286,6 +291,9 @@ class AppModel {
 
     // --- downloads
     var downloads by mutableStateOf<List<DownloadUi>>(emptyList())
+    var downloadBusy by mutableStateOf<Set<String>>(emptySet())
+    private val inFlightDownloads: MutableSet<String> =
+        java.util.Collections.synchronizedSet(mutableSetOf())
 
     // --- lyrics
     var lyrics by mutableStateOf<List<LyricLineUi>>(emptyList())
@@ -478,9 +486,8 @@ class AppModel {
                 }
             }
         }
-        o["DownloadFinished"]?.obj()?.let { d ->
+        o["DownloadFinished"]?.obj()?.let { _ ->
             refreshDownloads()
-            showToast("Download ${d["status"].str() ?: "finished"}")
         }
         o["HealthChanged"]?.obj()?.let { h ->
             val overall = h["overall"].str()
@@ -591,6 +598,7 @@ class AppModel {
     }
 
     private fun startPlayback(id: String, replay: Boolean) {
+        if (!replay) SwingUtilities.invokeLater { playbackState = "loading"; positionMs = 0L }
         runCatching {
             if (replay) {
                 client.call("player_seek", mapOf("position_ms" to 0))
@@ -1168,14 +1176,21 @@ class AppModel {
 
     fun downloadTrack(track: Track) {
         registerKnown(track)
+        if (!inFlightDownloads.add(track.id)) {
+            showToast("Already downloading: ${track.title}")
+            return
+        }
+        SwingUtilities.invokeLater { downloadBusy = downloadBusy + track.id }
         val dir = coreSettings.downloadDir?.takeIf { it.isNotBlank() }
             ?: File(System.getProperty("user.home"), "Music/infi-G").absolutePath
         val format = coreSettings.downloadFormat
-        showToast("Resolving for download: ${track.title}")
+        showLoadingToast("Resolving download: ${track.title}")
         scope.launch {
-            runCatching {
+            var message: String
+            try {
                 val url = client.call("resolve_url", mapOf("track_id" to track.id)).str()
                     ?: throw CoreCallException("no stream url")
+                showLoadingToast("Downloading: ${track.title}")
                 File(dir).mkdirs()
                 client.call("library_upsert_track", mapOf("track" to libraryTrackJson(track)))
                 val request = mapOf(
@@ -1184,10 +1199,24 @@ class AppModel {
                     "dest_dir" to dir,
                     "format" to format,
                 )
-                client.call("downloads_download", mapOf("request" to request))
+                val result = client.call("downloads_download", mapOf("request" to request))
+                val o = result.obj()
+                val status = o?.get("status").str() ?: ""
+                val error = o?.get("error_message").str()
+                message = when {
+                    status == "done" -> "Downloaded: ${track.title}"
+                    status == "failed" -> "Download failed: ${error ?: "unknown error"}"
+                    else -> "Download ${status.ifBlank { "finished" }}: ${track.title}"
+                }
                 refreshDownloads()
-                showToast("Download started: ${track.title}")
-            }.onFailure { showToast("Download failed: ${it.message}") }
+                if (status == "done") refreshLibrary()
+            } catch (e: Exception) {
+                message = "Download failed: ${e.message ?: "unknown error"}"
+            } finally {
+                inFlightDownloads.remove(track.id)
+                SwingUtilities.invokeLater { downloadBusy = downloadBusy - track.id }
+            }
+            showToast(message)
         }
     }
 

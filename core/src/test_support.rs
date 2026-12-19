@@ -71,6 +71,8 @@ pub mod http {
         pub url: String,
         pub ranges: Arc<Mutex<Vec<String>>>,
         pub agents: Arc<Mutex<Vec<String>>>,
+        /// Raw request heads in the order they arrived.
+        pub requests: Arc<Mutex<Vec<String>>>,
     }
 
     impl Server {
@@ -88,15 +90,18 @@ pub mod http {
         let port = listener.local_addr().expect("addr").port();
         let ranges = Arc::new(Mutex::new(Vec::new()));
         let agents = Arc::new(Mutex::new(Vec::new()));
+        let requests = Arc::new(Mutex::new(Vec::new()));
         let steps = Arc::new(Mutex::new(VecDeque::from(steps)));
         let last = Arc::new(Mutex::new(None::<Step>));
         let seen = Arc::clone(&ranges);
         let seen_agents = Arc::clone(&agents);
+        let seen_requests = Arc::clone(&requests);
 
         std::thread::spawn(move || {
             for incoming in listener.incoming() {
                 let Ok(mut stream) = incoming else { break };
                 let request = read_request(&mut stream);
+                seen_requests.lock().expect("requests").push(request.clone());
                 let range = request
                     .lines()
                     .find(|line| line.to_ascii_lowercase().starts_with("range:"))
@@ -171,6 +176,7 @@ pub mod http {
             url: format!("http://127.0.0.1:{port}/audio"),
             ranges,
             agents,
+            requests,
         }
     }
 
@@ -182,8 +188,10 @@ pub mod http {
         let port = listener.local_addr().expect("addr").port();
         let ranges = Arc::new(Mutex::new(Vec::new()));
         let agents = Arc::new(Mutex::new(Vec::new()));
+        let requests = Arc::new(Mutex::new(Vec::new()));
         let seen = Arc::clone(&ranges);
         let seen_agents = Arc::clone(&agents);
+        let seen_requests = Arc::clone(&requests);
         let queue = Arc::new(Mutex::new(std::collections::VecDeque::from(bodies)));
         let last = Arc::new(Mutex::new(Vec::<u8>::new()));
 
@@ -191,6 +199,7 @@ pub mod http {
             for incoming in listener.incoming() {
                 let Ok(mut stream) = incoming else { break };
                 let request = read_request(&mut stream);
+                seen_requests.lock().expect("requests").push(request.clone());
                 // Consume a POST body before answering, or the client
                 // fails writing it (token/login flows).
                 let content_length: usize = request
@@ -242,6 +251,7 @@ pub mod http {
             url: format!("http://127.0.0.1:{port}/audio"),
             ranges,
             agents,
+            requests,
         }
     }
 

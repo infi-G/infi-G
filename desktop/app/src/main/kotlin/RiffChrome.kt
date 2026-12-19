@@ -859,7 +859,6 @@ fun RiffPlaybar(
     onToggleQueue: () -> Unit,
     onToggleLyrics: () -> Unit,
     onOpenSettings: () -> Unit,
-    onEditTrack: () -> Unit,
     onShare: () -> Unit,
 ) {
     val current = model.current
@@ -868,6 +867,8 @@ fun RiffPlaybar(
     val liked = current != null && model.likedIds.contains(current.id)
     val accent = androidx.compose.material3.MaterialTheme.colorScheme.primary
     val playBg = settings.flag("playButtonBg", true)
+    val loading = model.playbackState == "loading"
+    var scrubPreview by remember { mutableStateOf<Float?>(null) }
 
     BoxWithConstraints(Modifier.fillMaxWidth().height(96.dp).background(RiffPanelBg)) {
         PlaybarVisualizer(model, settings, compact = false, modifier = Modifier.matchParentSize())
@@ -915,11 +916,19 @@ fun RiffPlaybar(
                         size = 36.dp, iconSize = 18.dp,
                         tint = if (liked) accent else Tokens.OnSurfaceVariant,
                     )
-                    RiffIconButton(RiffIcons.pencil, onClick = onEditTrack, size = 36.dp, iconSize = 18.dp)
-                    RiffIconButton(
-                        RiffIcons.download, onClick = { current?.let { model.downloadTrack(it) } ?: model.showToast("Nothing playing") },
-                        size = 36.dp, iconSize = 18.dp,
-                    )
+                    if (current != null && current.id in model.downloadBusy) {
+                        Box(Modifier.size(36.dp), contentAlignment = Alignment.Center) {
+                            CircularProgressIndicator(
+                                color = accent, strokeWidth = 2.dp,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
+                    } else {
+                        RiffIconButton(
+                            RiffIcons.download, onClick = { current?.let { model.downloadTrack(it) } ?: model.showToast("Nothing playing") },
+                            size = 36.dp, iconSize = 18.dp,
+                        )
+                    }
                     RiffIconButton(RiffIcons.share, onClick = onShare, size = 36.dp, iconSize = 18.dp)
                 }
             }
@@ -950,15 +959,23 @@ fun RiffPlaybar(
                                 .clickable(
                                     interactionSource = remember { MutableInteractionSource() },
                                     indication = null,
-                                ) { model.togglePlay() },
+                                ) { if (!loading) model.togglePlay() },
                             contentAlignment = Alignment.Center,
                         ) {
-                            Icon(
-                                if (model.playing) RiffIcons.pause else RiffIcons.play,
-                                if (model.playing) "Pause" else "Play",
-                                Modifier.size(22.dp),
-                                tint = if (playBg) Tokens.OnPrimary else accent,
-                            )
+                            if (loading) {
+                                CircularProgressIndicator(
+                                    color = if (playBg) Tokens.OnPrimary else accent,
+                                    strokeWidth = 2.4.dp,
+                                    modifier = Modifier.size(22.dp),
+                                )
+                            } else {
+                                Icon(
+                                    if (model.playing) RiffIcons.pause else RiffIcons.play,
+                                    if (model.playing) "Pause" else "Play",
+                                    Modifier.size(22.dp),
+                                    tint = if (playBg) Tokens.OnPrimary else accent,
+                                )
+                            }
                         }
                     }
                     RiffIconButton(RiffIcons.next, onClick = { model.next() }, size = 36.dp, iconSize = 20.dp)
@@ -974,16 +991,20 @@ fun RiffPlaybar(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
+                    val shownPos = scrubPreview?.let { p -> if (dur > 0) (p * dur).toLong() else model.positionMs } ?: model.positionMs
                     Text(
-                        fmtTime(model.positionMs), color = Tokens.Outline, fontSize = 11.sp,
+                        fmtTime(shownPos), color = Tokens.Outline, fontSize = 11.sp,
                         modifier = Modifier.width(36.dp), textAlign = TextAlign.Start, maxLines = 1,
                     )
                     Scrubber(
                         progress = progress,
-                        onScrub = { p -> if (dur > 0) model.seekTo((p * dur).toLong()) },
+                        onScrub = { p ->
+                            scrubPreview = null
+                            if (dur > 0) model.seekTo((p * dur).toLong())
+                        },
                         modifier = Modifier.weight(1f),
-                        wavy = settings.wavyProgress,
                         showKnob = settings.progressKnob,
+                        onPreview = { p -> scrubPreview = p },
                     )
                     Text(
                         fmtTime(dur), color = Tokens.Outline, fontSize = 11.sp,
@@ -1102,7 +1123,12 @@ fun RiffToastHost(toast: ToastData?) {
 
 @Composable
 private fun ToastText(toast: ToastData) {
-    Text(toast.message, color = Tokens.OnSurface, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        if (toast.loading) {
+            CircularProgressIndicator(color = Tokens.Primary, strokeWidth = 2.dp, modifier = Modifier.size(16.dp))
+        }
+        Text(toast.message, color = Tokens.OnSurface, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+    }
 }
 
 @Composable

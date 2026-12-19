@@ -33,6 +33,36 @@ Related docs:
 
 ---
 
+## 2026-12-19 — Session 39: playbar seek, loading states, working downloads (#32)
+
+- Playbar scrubber: replaced the moving wavy bar with a straight 32dp
+  seek bar (4dp rail, primary fill, round white-ring knob, 8dp inset).
+  Drag previews the time label and release seeks through `player_seek`.
+  Verified in the running app: clicking at ~63% moved Baarish to 3:51.
+- Loading states: the play/pause button becomes a spinner while
+  `playbackState == "loading"` (start/next/prev/ended), and a new track
+  resets the position to 0 immediately. Verified by a fast capture on Next.
+- Downloads: core `download_url` now uses Riff's bounded 256 KiB ranged
+  requests with Riff headers, query-range 403 fallback and one refreshed-URL
+  retry from the facade. Fixed the range end overflow found by the new test.
+  Verified with the live DLL: `yt:Bgq6ofooMlA` downloaded a 5.9 MB `.m4a`
+  in ~11s, and a download started from the app playbar created a new file
+  in `~/Music/infi-G`.
+- Download UI: `AppModel.downloadTrack` tracks busy tracks, shows a toast
+  with a spinner through Resolving/Downloading (no auto-dismiss while
+  loading), shows a spinner in place of the playbar download icon, and
+  reports Downloaded / Download failed from the real job result.
+- Removed the playbar pencil (edit track metadata) button: no working
+  metadata editor exists, so the option is gone for streamed tracks.
+- Removed the "Wavy progress bar" setting; "Progress bar knob" defaults on.
+- Core checks: `cargo clippy -p infi-g-core --all-targets` clean,
+  `cargo test -p infi-g-core` 341 passed. The stale-load engine test now
+  expects two refusals (ranged + query-range fallback) before the delayed
+  refresh. Live probe: 10/10 different songs played (album, community
+  playlist, singles), and seeking to 60s/10s landed at 60310/10770 ms.
+- Desktop compile passes; app window screenshots reviewed for the straight
+  seek bar, loading ring and download spinner.
+
 ## 2026-12-18 — Session 38: Riff 0.8.2 boot skeleton and Home compact tracks (#32)
 
 - Added `RiffBootSkeleton` matching Riff 0.8.2 `#boot-skeleton`: black

@@ -187,6 +187,67 @@ impl Default for YoutubeAuthProgress {
     }
 }
 
+/// One download attempt; when a URL source is refused (403/410) refresh
+/// the cached stream URL and retry once. If refresh or the retry cannot
+/// succeed, the original failed job is restored and returned.
+async fn download_with_refresh(
+    service: Arc<crate::downloads::DownloadService>,
+    chain: Arc<crate::streaming::ResolveChain>,
+    cache: crate::streaming::StreamCache,
+    request: crate::downloads::DownloadRequest,
+    now: i64,
+) -> Result<crate::downloads::DownloadJob, AppError> {
+    let first = service.download(&request, now).await?;
+    let refused_url = matches!(request.source, crate::downloads::DownloadSource::Url(_))
+        && first.status == crate::downloads::DownloadStatus::Failed
+        && first.error_message.as_deref().is_some_and(|message| {
+            message.contains("source http 403") || message.contains("source http 410")
+        });
+    if !refused_url {
+        return Ok(first);
+    }
+
+    let fresh = match chain.refresh(&cache, &first.track_id).await {
+        Ok(fresh) => fresh,
+        Err(error) => {
+            tracing::warn!(
+                target: "downloads",
+                "could not refresh refused URL for {}: {}",
+                first.track_id,
+                error
+            );
+            return Ok(first);
+        }
+    };
+    let mut retry = request;
+    if let crate::downloads::DownloadSource::Url(url) = &mut retry.source {
+        *url = fresh.url;
+    }
+    match service.download(&retry, now).await {
+        Ok(job) if job.status == crate::downloads::DownloadStatus::Done => Ok(job),
+        Ok(job) => {
+            tracing::warn!(
+                target: "downloads",
+                "retry with refreshed URL failed for {}: {:?}",
+                first.track_id,
+                job.error_message
+            );
+            let _ = service.restore_job(&first).await;
+            Ok(first)
+        }
+        Err(error) => {
+            tracing::warn!(
+                target: "downloads",
+                "retry with refreshed URL errored for {}: {}",
+                first.track_id,
+                error
+            );
+            let _ = service.restore_job(&first).await;
+            Ok(first)
+        }
+    }
+}
+
 /// The composition root. Open with [`Core::open`], close with
 /// [`Core::close`] (or drop).
 pub struct Core {
@@ -1187,8 +1248,11 @@ impl Core {
     ) -> Result<crate::downloads::DownloadJob, AppError> {
         let service = Arc::clone(&self.downloads);
         let events = Arc::clone(&self.events);
+        let chain = Arc::clone(&self.resolver);
+        let cache = self.stream_cache.clone();
+        let now = crate::streaming::now_unix();
         let job = self
-            .run(async move { service.download(&request, crate::streaming::now_unix()).await })
+            .run(async move { download_with_refresh(service, chain, cache, request, now).await })
             .await?;
         push_event(
             &events,

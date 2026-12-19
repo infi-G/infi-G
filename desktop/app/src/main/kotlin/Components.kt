@@ -28,6 +28,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.requiredHeight
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
@@ -42,30 +43,38 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.MutableState
+import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameMillis
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.changedToDown
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.changedToUp
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlin.math.*
 
-data class ToastData(val id: Long, val message: String)
+data class ToastData(val id: Long, val message: String, val loading: Boolean = false)
 
 /** Droplet toast: springs up from the bottom centre, auto-dismissed by caller timing. */
 @Composable
@@ -91,94 +100,120 @@ fun ToastHost(toast: ToastData?) {
 }
 
 /**
- * Seek scrubber with Riff's pointer-capture drag: press/drag previews
- * the position (thumb grows), release commits. `wavy` draws the
- * sine progress rail from Riff's "Wavy progress bar" option.
+ * Straight playbar scrubber with a clear seekable hit area: 32dp tall,
+ * 8dp inset on both sides, 4dp rail, filled primary progress and a round
+ * knob that grows while dragging. Press or drag shows the target time via
+ * [onPreview]; release calls [onScrub] with the fraction (0..1) and resumes
+ * live progress. Works with mouse press-and-release as well as drag.
  */
 @Composable
 fun Scrubber(
     progress: Float,
     onScrub: (Float) -> Unit,
     modifier: Modifier = Modifier,
-    wavy: Boolean = false,
     showKnob: Boolean = true,
+    showRail: Boolean = true,
     onPreview: ((Float?) -> Unit)? = null,
 ) {
-    var preview by remember { mutableStateOf<Float?>(null) }
-    val shown = (preview ?: progress).coerceIn(0f, 1f)
+    val density = LocalDensity.current
+    val padPx = with(density) { 8.dp.toPx() }
+    val railPx = with(density) { 4.dp.toPx() }
+    val activePx = with(density) { 6.dp.toPx() }
+    val knobPx = with(density) { 6.5.dp.toPx() }
+    val knobDragPx = with(density) { 8.dp.toPx() }
+    val knobInnerInset = with(density) { 2.5.dp.toPx() }
     val primary = MaterialTheme.colorScheme.primary
-    androidx.compose.foundation.layout.BoxWithConstraints(
-        modifier.height(28.dp).scrubPointer(
-            onScrub = onScrub,
-            onPreview = { frac -> preview = frac; onPreview?.invoke(frac) },
-        ),
+    val dimRail = Tokens.OnSurface.copy(alpha = 0.24f)
+
+    val dragState = remember { mutableStateOf<Float?>(null) }
+    val onScrubState = rememberUpdatedState(onScrub)
+    val onPreviewState = rememberUpdatedState(onPreview)
+    val latestProgress by rememberUpdatedState(progress.coerceIn(0f, 1f))
+    val shown = (dragState.value ?: latestProgress).coerceIn(0f, 1f)
+
+    Box(
+        modifier
+            .height(32.dp)
+            .pointerInput(padPx) {
+                awaitPointerEventScope {
+                    while (true) {
+                        val down = awaitPointerEvent().changes.firstOrNull { it.changedToDown() } ?: continue
+                        down.consume()
+                        val trackWidth = (size.width.toFloat() - padPx * 2f).coerceAtLeast(1f)
+                        fun fractionAt(x: Float): Float = ((x - padPx) / trackWidth).coerceIn(0f, 1f)
+                        var frac = fractionAt(down.position.x)
+                        dragState.value = frac
+                        onPreviewState.value?.invoke(frac)
+                        var pointer = down
+                        var cancelled = false
+                        while (true) {
+                            val ev = awaitPointerEvent()
+                            val ch = ev.changes.firstOrNull { it.id == down.id }
+                            if (ch == null) {
+                                cancelled = true
+                                break
+                            }
+                            if (ch.changedToUp()) {
+                                pointer = ch
+                                break
+                            }
+                            if (!ch.pressed) {
+                                cancelled = true
+                                break
+                            }
+                            frac = fractionAt(ch.position.x)
+                            dragState.value = frac
+                            onPreviewState.value?.invoke(frac)
+                            ch.consume()
+                        }
+                        val finalFrac = fractionAt(pointer.position.x)
+                        dragState.value = finalFrac
+                        onPreviewState.value?.invoke(finalFrac)
+                        if (!cancelled) onScrubState.value(finalFrac)
+                        dragState.value = null
+                        onPreviewState.value?.invoke(null)
+                    }
+                }
+            },
         contentAlignment = Alignment.CenterStart,
     ) {
-        if (wavy) {
-            Canvas(Modifier.fillMaxWidth().height(16.dp)) {
-                val midY = size.height / 2
-                val amp = size.height * 0.32f
-                fun wavePath(frac: Float, color: Color) {
-                    val p = Path()
-                    for (x in 0..size.width.toInt() step 4) {
-                        val y = midY + sin(x / 46f) * amp * (if (x / size.width <= frac) 1f else 0.45f)
-                        if (x == 0) p.moveTo(0f, y) else p.lineTo(x.toFloat(), y)
-                    }
-                    drawPath(p, color, style = Stroke(width = 3.5f))
-                }
-                wavePath(1f, Tokens.Highest)
-                wavePath(shown, primary)
-                if (showKnob) {
-                    val cx = shown * size.width
-                    val cy = midY + sin(cx / 46f) * amp
-                    drawCircle(Color.White, radius = if (preview != null) 9f else 7f, center = Offset(cx, cy))
-                }
-            }
-        } else {
-            val trackH = if (preview != null) 6.dp else 4.dp
-            Box(Modifier.fillMaxWidth().height(trackH).clip(RoundedCornerShape(50)).background(Tokens.Highest))
-            Box(Modifier.fillMaxWidth(shown).height(trackH).clip(RoundedCornerShape(50)).background(primary))
-            if (showKnob) {
-                val thumb = if (preview != null) 16.dp else 12.dp
-                Box(
-                    Modifier
-                        .offset(x = maxWidth * shown - thumb / 2)
-                        .size(thumb)
-                        .clip(CircleShape)
-                        .background(Color.White),
+        Canvas(Modifier.fillMaxWidth().height(32.dp)) {
+            val w = size.width
+            val cy = size.height / 2f
+            val startX = padPx
+            val endX = (w - padPx).coerceAtLeast(startX)
+            val trackW = (endX - startX).coerceAtLeast(0f)
+            val dragging = dragState.value != null
+            val knobX = (startX + shown * trackW).coerceIn(startX, endX)
+            val stroke = if (dragging) activePx else railPx
+            if (showRail) {
+                drawLine(
+                    color = dimRail,
+                    start = Offset(startX, cy),
+                    end = Offset(endX, cy),
+                    strokeWidth = stroke,
+                    cap = StrokeCap.Round,
                 )
+            }
+            if (knobX > startX) {
+                drawLine(
+                    color = primary,
+                    start = Offset(startX, cy),
+                    end = Offset(knobX, cy),
+                    strokeWidth = stroke,
+                    cap = StrokeCap.Round,
+                )
+            }
+            if (showKnob) {
+                val outer = if (dragging) knobDragPx else knobPx
+                drawCircle(Color.White.copy(alpha = 0.92f), radius = outer, center = Offset(knobX, cy))
+                drawCircle(primary, radius = outer - knobInnerInset, center = Offset(knobX, cy))
+            } else if (knobX > startX) {
+                drawCircle(primary, radius = stroke / 2f, center = Offset(knobX, cy))
             }
         }
     }
 }
-
-private fun Modifier.scrubPointer(onScrub: (Float) -> Unit, onPreview: (Float?) -> Unit): Modifier =
-    this.then(
-        Modifier.pointerInput(Unit) {
-            awaitPointerEventScope {
-                while (true) {
-                    val down = awaitPointerEvent().changes.firstOrNull { it.changedToDown() } ?: continue
-                    down.consume()
-                    var frac = (down.position.x / size.width.toFloat()).coerceIn(0f, 1f)
-                    onPreview(frac)
-                    var up = false
-                    while (!up) {
-                        val ev = awaitPointerEvent()
-                        val ch = ev.changes.firstOrNull { it.id == down.id } ?: break
-                        if (ch.changedToUp()) {
-                            up = true
-                        } else {
-                            frac = (ch.position.x / size.width.toFloat()).coerceIn(0f, 1f)
-                            onPreview(frac)
-                            ch.consume()
-                        }
-                    }
-                    onScrub(frac)
-                    onPreview(null)
-                }
-            }
-        },
-    )
 
 /** Spinning vinyl disc for Now Playing (Riff `vinylSpin`): pauses with playback. */
 @Composable
