@@ -19,13 +19,16 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -442,7 +445,7 @@ private fun SearchChip(label: String, active: Boolean, onClick: () -> Unit) {
             .clip(RoundedCornerShape(16.dp))
             .background(
                 when {
-                    active -> Tokens.SecondaryContainer
+                    active -> Tokens.OnSurface
                     hovered -> Tokens.High
                     else -> Tokens.Container
                 },
@@ -454,9 +457,119 @@ private fun SearchChip(label: String, active: Boolean, onClick: () -> Unit) {
     ) {
         Text(
             label,
-            color = if (active) Tokens.OnSecondaryContainer else Tokens.OnSurfaceVariant,
+            color = if (active) Tokens.Container else Tokens.OnSurface,
             fontSize = 13.sp, fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium, maxLines = 1,
         )
+    }
+}
+
+@Composable
+private fun RiffSearchAlbumCard(album: AlbumUi, onClick: () -> Unit) {
+    val src = remember { MutableInteractionSource() }
+    val hovered by src.collectIsHoveredAsState()
+    val sub = when {
+        !album.artist.isNullOrBlank() && !album.year.isNullOrBlank() -> "${album.artist} · ${album.year}"
+        !album.artist.isNullOrBlank() -> album.artist
+        album.trackCount != null -> "${album.trackCount} tracks"
+        else -> ""
+    }
+    Column(
+        Modifier
+            .width(172.dp)
+            .offset(y = if (hovered) (-2).dp else 0.dp)
+            .hoverable(src)
+            .clickable(interactionSource = src, indication = null, onClick = onClick),
+    ) {
+        RiffArtwork(
+            url = album.thumb, fallbackKey = "album:" + album.browseId,
+            size = 172.dp, radius = 18.dp, iconSize = 34.dp,
+        )
+        Spacer(Modifier.height(10.dp))
+        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(
+                album.title, color = Tokens.OnSurface, fontSize = 13.sp, fontWeight = FontWeight.SemiBold,
+                maxLines = 1, overflow = TextOverflow.Ellipsis,
+            )
+            if (sub.isNotBlank()) {
+                Text(
+                    sub, color = Tokens.OnSurfaceVariant, fontSize = 12.sp,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun RiffSearchPlaylistCard(
+    hit: PlaylistHitUi,
+    saved: Boolean,
+    onOpen: () -> Unit,
+    onAdd: (onDone: (Boolean) -> Unit) -> Unit,
+) {
+    val src = remember { MutableInteractionSource() }
+    val hovered by src.collectIsHoveredAsState()
+    var saving by remember(hit.browseId) { mutableStateOf(false) }
+    val sub = hit.author?.takeIf { it.isNotBlank() }?.let { "By $it" }
+        ?: hit.trackCount?.let { "$it songs" }
+        ?: "Playlist"
+    Column(
+        Modifier
+            .width(172.dp)
+            .offset(y = if (hovered) (-2).dp else 0.dp)
+            .hoverable(src)
+            .clickable(interactionSource = src, indication = null, onClick = onOpen),
+    ) {
+        Box(Modifier.size(172.dp)) {
+            RiffArtwork(
+                url = hit.thumb, fallbackKey = "playlist:" + hit.browseId,
+                size = 172.dp, radius = 16.dp, iconSize = 34.dp,
+            )
+            if (hovered || saved || saving) {
+                val addSrc = remember { MutableInteractionSource() }
+                Box(
+                    Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(10.dp)
+                        .size(38.dp)
+                        .clip(CircleShape)
+                        .background(if (saved) Color(0xD91E1E1E) else Tokens.Primary)
+                        .clickable(
+                            interactionSource = addSrc, indication = null,
+                            enabled = !saved && !saving,
+                        ) {
+                            saving = true
+                            onAdd { saving = false }
+                        },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    when {
+                        saving -> CircularProgressIndicator(
+                            color = Tokens.OnPrimary, strokeWidth = 2.dp, modifier = Modifier.size(18.dp),
+                        )
+                        saved -> Icon(
+                            RiffIcons.check, "Added to library", Modifier.size(18.dp),
+                            tint = Color(0xFF4CAF50),
+                        )
+                        else -> Icon(
+                            RiffIcons.plus, "Add to library", Modifier.size(18.dp),
+                            tint = Tokens.OnPrimary,
+                        )
+                    }
+                }
+            }
+        }
+        Spacer(Modifier.height(10.dp))
+        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(
+                hit.title, color = Tokens.OnSurface, fontSize = 13.sp, fontWeight = FontWeight.SemiBold,
+                maxLines = 1, overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                sub, color = Tokens.OnSurfaceVariant, fontSize = 12.sp,
+                maxLines = 1, overflow = TextOverflow.Ellipsis,
+            )
+        }
     }
 }
 
@@ -469,8 +582,9 @@ private fun SearchResultsView(model: AppModel, settings: UiSettings, query: Stri
             SearchChip("Songs", filter == "songs") { filter = "songs" }
             SearchChip("Artists", filter == "artists") { filter = "artists" }
             SearchChip("Albums", filter == "albums") { filter = "albums" }
+            SearchChip("Playlists", filter == "playlists") { filter = "playlists" }
         }
-        Spacer(Modifier.height(16.dp))
+        Spacer(Modifier.height(14.dp))
 
         val res = model.searchResults
         if (model.searchLoading && res == null) {
@@ -489,54 +603,82 @@ private fun SearchResultsView(model: AppModel, settings: UiSettings, query: Stri
 
         val showArtists = (filter == "all" || filter == "artists")
         val showAlbums = (filter == "all" || filter == "albums") && settings.flag("albums", true)
+        val showPlaylists = (filter == "all" || filter == "playlists")
         val showSongs = (filter == "all" || filter == "songs")
 
-        // Artist card container
+        // Top result: artist card, Riff's max-width 420 card with 20px padding.
         if (showArtists && settings.showArtistsInSearch && res.artists.isNotEmpty()) {
             val artist = res.artists.first()
             val src = remember { MutableInteractionSource() }
             val hovered by src.collectIsHoveredAsState()
+            Text("Top result", color = Tokens.OnSurface, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+            Spacer(Modifier.height(12.dp))
             Row(
                 Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(18.dp))
+                    .widthIn(max = 420.dp)
+                    .clip(RoundedCornerShape(20.dp))
                     .background(if (hovered) Tokens.High else Tokens.Container)
                     .hoverable(src)
                     .clickable(interactionSource = src, indication = null) { model.openArtist(artist.browseId) }
-                    .padding(14.dp),
+                    .padding(20.dp),
+                horizontalArrangement = Arrangement.spacedBy(18.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 RiffArtwork(url = artist.thumb, fallbackKey = "artist:" + artist.browseId, size = 64.dp, round = true, iconSize = 26.dp)
-                Spacer(Modifier.width(14.dp))
-                Column(Modifier.weight(1f)) {
-                    Text(artist.name, color = Tokens.OnSurface, fontSize = 18.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(artist.name, color = Tokens.OnSurface, fontSize = 16.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Text(
                         "Artist" + (artist.subscribers?.let { " • $it" } ?: ""),
-                        color = Tokens.Outline, fontSize = 12.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        color = Tokens.OnSurfaceVariant, fontSize = 12.sp, fontWeight = FontWeight.Medium,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis,
                     )
                 }
-                Icon(RiffIcons.chevronDown, null, Modifier.size(16.dp), tint = Tokens.Outline)
             }
-            Spacer(Modifier.height(18.dp))
+            Spacer(Modifier.height(24.dp))
         }
 
         if (showAlbums && res.albums.isNotEmpty()) {
-            Text("Albums", color = Tokens.OnSurface, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+            Text("Albums", color = Tokens.OnSurface, fontSize = 20.sp, fontWeight = FontWeight.Bold)
             Spacer(Modifier.height(12.dp))
             Row(
-                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(14.dp),
+                Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .padding(top = 4.dp, bottom = 12.dp),
+                horizontalArrangement = Arrangement.spacedBy(16.dp),
             ) {
                 res.albums.forEach { album ->
-                    RiffAlbumCard(album, onClick = { model.openAlbum(album.browseId) }, width = 142.dp)
+                    RiffSearchAlbumCard(album, onClick = { model.openAlbum(album.browseId) })
                 }
             }
-            Spacer(Modifier.height(20.dp))
+            Spacer(Modifier.height(24.dp))
+        }
+
+        if (showPlaylists && res.playlists.isNotEmpty()) {
+            Text("Playlists", color = Tokens.OnSurface, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+            Spacer(Modifier.height(12.dp))
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .padding(top = 4.dp, bottom = 12.dp),
+                horizontalArrangement = Arrangement.spacedBy(16.dp),
+            ) {
+                res.playlists.forEach { hit ->
+                    val saved = model.playlists.any { it.title.equals(hit.title, ignoreCase = true) }
+                    RiffSearchPlaylistCard(
+                        hit = hit,
+                        saved = saved,
+                        onOpen = { model.openPlaylist(hit.browseId) },
+                        onAdd = { done -> model.saveSearchPlaylist(hit, done) },
+                    )
+                }
+            }
+            Spacer(Modifier.height(24.dp))
         }
 
         if (showSongs && res.songs.isNotEmpty()) {
-            Text("Songs", color = Tokens.OnSurface, fontSize = 16.sp, fontWeight = FontWeight.Bold)
-            Spacer(Modifier.height(8.dp))
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 res.songs.forEachIndexed { i, track ->
                     RiffTrackRow(
@@ -550,7 +692,7 @@ private fun SearchResultsView(model: AppModel, settings: UiSettings, query: Stri
             }
         }
 
-        if (!model.searchLoading && res.songs.isEmpty() && res.albums.isEmpty() && res.artists.isEmpty()) {
+        if (!model.searchLoading && res.songs.isEmpty() && res.albums.isEmpty() && res.artists.isEmpty() && res.playlists.isEmpty()) {
             RiffEmpty("No results for \"$query\"")
         }
     }

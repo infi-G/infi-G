@@ -1082,6 +1082,38 @@ class AppModel {
         }
     }
 
+    fun saveSearchPlaylist(hit: PlaylistHitUi, onDone: (Boolean) -> Unit = {}) {
+        scope.launch {
+            runCatching {
+                showToast("Adding playlist to library...")
+                val detail = client.call("browse_playlist", mapOf("browse_id" to hit.browseId)).obj()
+                    ?: error("Empty playlist reply")
+                val tracks = detail["tracks"]?.arr()?.items?.mapNotNull { it.obj()?.let(::parseHit) } ?: emptyList()
+                if (tracks.isEmpty()) error("Playlist has no tracks")
+                val created = client.call(
+                    "library_create_playlist",
+                    mapOf(
+                        "title" to (detail["title"]?.str() ?: hit.title),
+                        "description" to detail["description"]?.str()?.takeIf { it.isNotBlank() },
+                    ),
+                ).obj() ?: error("Could not create playlist")
+                val playlistId = created["id"]?.long() ?: error("Could not create playlist")
+                for (track in tracks) {
+                    client.call("library_upsert_track", mapOf("track" to libraryTrackJson(track)))
+                    client.call("library_add_to_playlist", mapOf("playlist_id" to playlistId, "track_id" to track.id))
+                }
+                tracks.size
+            }.onSuccess { count ->
+                showToast("Playlist added to your library ($count tracks)")
+                refreshLibrary()
+                SwingUtilities.invokeLater { onDone(true) }
+            }.onFailure { error ->
+                showToast(error.message ?: "Could not import playlist")
+                SwingUtilities.invokeLater { onDone(false) }
+            }
+        }
+    }
+
     fun toggleLike(track: Track) {
         registerKnown(track)
         val like = track.id !in likedIds

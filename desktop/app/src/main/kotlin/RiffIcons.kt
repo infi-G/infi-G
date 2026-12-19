@@ -139,7 +139,13 @@ object RiffIcons {
             addPath(PathParser().parsePathString("M5 12L19 12").toNodes(), stroke = SolidColor(Color.Black), strokeLineWidth = 2.0f, strokeLineCap = StrokeCap.Round, strokeLineJoin = StrokeJoin.Round)
         }.build()
     }
+    val check: ImageVector by lazy {
+        ImageVector.Builder(name = "check", defaultWidth = 24.dp, defaultHeight = 24.dp, viewportWidth = 24.0f, viewportHeight = 24.0f).apply {
+            addPath(PathParser().parsePathString("M20 6L9 17L4 12").toNodes(), stroke = SolidColor(Color.Black), strokeLineWidth = 2.5f, strokeLineCap = StrokeCap.Round, strokeLineJoin = StrokeJoin.Round)
+        }.build()
+    }
     val plusList: ImageVector by lazy {
+
         ImageVector.Builder(name = "plusList", defaultWidth = 24.dp, defaultHeight = 24.dp, viewportWidth = 24.0f, viewportHeight = 24.0f).apply {
             addPath(PathParser().parsePathString("M16 6H3").toNodes(), stroke = SolidColor(Color.Black), strokeLineWidth = 2.0f, strokeLineCap = StrokeCap.Round, strokeLineJoin = StrokeJoin.Round)
             addPath(PathParser().parsePathString("M11 12H3").toNodes(), stroke = SolidColor(Color.Black), strokeLineWidth = 2.0f, strokeLineCap = StrokeCap.Round, strokeLineJoin = StrokeJoin.Round)
