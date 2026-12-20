@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -32,6 +33,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -39,12 +41,14 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -186,7 +190,7 @@ private fun HomeCompactRow(model: AppModel, track: Track, context: List<Track>) 
     val src = remember { MutableInteractionSource() }
     val hovered by src.collectIsHoveredAsState()
     val playing = model.currentId == track.id
-    val menuItems = LocalRiffTrackMenu.current?.invoke(track) ?: emptyList()
+    val menuItems = trackMenuItems(model, track, showLike = true)
     var menuOpen by remember { mutableStateOf(false) }
     Box {
         Row(
@@ -326,8 +330,7 @@ private fun HomeTrackTile(model: AppModel, track: Track) {
     var menuOpen by remember { mutableStateOf(false) }
     val src = remember { MutableInteractionSource() }
     val hovered by src.collectIsHoveredAsState()
-    val menuBuilder = LocalRiffTrackMenu.current
-    val items = menuBuilder?.invoke(track) ?: emptyList()
+    val items = trackMenuItems(model, track, showLike = true)
     Box {
         Row(
             Modifier
@@ -586,11 +589,11 @@ private fun SearchResultsView(model: AppModel, settings: UiSettings, query: Stri
         }
         Spacer(Modifier.height(14.dp))
 
-        val res = model.searchResults
-        if (model.searchLoading && res == null) {
-            DetailSkeleton()
+        if (model.searchLoading) {
+            SearchSkeleton()
             return@Column
         }
+        val res = model.searchResults
         model.searchError?.let {
             Text("Search failed: $it", color = Tokens.Error, fontSize = 13.sp, modifier = Modifier.padding(vertical = 12.dp))
         }
@@ -730,7 +733,9 @@ fun RiffFavoritesView(model: AppModel) {
             bg = Tokens.Container,
         )
         Spacer(Modifier.height(16.dp))
-        if (shown.isEmpty()) {
+        if (model.libraryLoading && model.liked.isEmpty()) {
+            SkeletonTrackRows(8)
+        } else if (shown.isEmpty()) {
             RiffEmpty(
                 if (model.liked.isEmpty()) "No favorite tracks yet. Click the heart icon on any song to save it."
                 else "No favorites match \"$filter\"",
@@ -778,18 +783,19 @@ fun RiffAlbumsView(model: AppModel) {
 @Composable
 fun RiffLocalView(model: AppModel) {
     var filter by remember { mutableStateOf("") }
+    var infoTarget by remember { mutableStateOf<Track?>(null) }
     val shown = if (filter.isBlank()) model.localTracks else model.localTracks.filter {
         it.title.contains(filter, true) || it.artist.contains(filter, true)
     }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(bottom = 32.dp)) {
-        Row(Modifier.fillMaxWidth().padding(bottom = 24.dp, top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) {
-                Text("My files", color = Tokens.OnSurface, fontSize = 26.sp, fontWeight = FontWeight.Normal)
-                Text("${model.localTracks.size} tracks in library", color = Tokens.Outline, fontSize = 14.sp)
+        Column(Modifier.fillMaxWidth().padding(bottom = 16.dp, top = 8.dp)) {
+            Text("My files", color = Tokens.OnSurface, fontSize = 26.sp, fontWeight = FontWeight.Normal)
+            Text("${model.localTracks.size} tracks in library", color = Tokens.Outline, fontSize = 14.sp)
+            Spacer(Modifier.height(10.dp))
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                RiffPrimaryButton("Add files", onClick = { model.addLocalFiles() }, icon = RiffIcons.plus, compact = true)
+                RiffOutlineButton("Add folder", onClick = { model.showToast("Folder import is not available in Core yet — use Add files") }, icon = RiffIcons.folder, compact = true)
             }
-            RiffPrimaryButton("Add files", onClick = { model.addLocalFiles() }, icon = RiffIcons.plus)
-            Spacer(Modifier.width(8.dp))
-            RiffOutlineButton("Add folder", onClick = { model.showToast("Folder import is not available in Core yet — use Add files") }, icon = RiffIcons.folder)
         }
         RiffSearchBox(
             value = filter, onValueChange = { filter = it }, placeholder = "Search my files...",
@@ -805,17 +811,284 @@ fun RiffLocalView(model: AppModel) {
                 RiffEmpty("No local files match \"$filter\"")
             }
         } else {
-            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 shown.forEachIndexed { i, track ->
+                    val path = track.id.removePrefix("local:")
                     RiffTrackRow(
                         track = track,
                         onClick = { model.playList(shown, i) },
                         playing = model.currentId == track.id,
                         liked = model.likedIds.contains(track.id),
                         onLike = { model.toggleLike(track) },
+                        customMenu = listOf(
+                            RiffMenuItem("Song info", RiffIcons.info) { infoTarget = track },
+                            RiffMenuItem("Open in folder", RiffIcons.folder) { model.openDownloadInFolder(path) },
+                            RiffMenuItem(divider = true),
+                            RiffMenuItem("Play next", RiffIcons.next) { model.playNext(track) },
+                            RiffMenuItem("Add to queue", RiffIcons.queue) { model.addToQueue(track) },
+                            RiffMenuItem("Add to playlist", RiffIcons.plusList) { model.openAddToPlaylist(track) },
+                        ),
                     )
                 }
             }
+        }
+    }
+    val target = infoTarget
+    if (target != null) {
+        val file = java.io.File(target.id.removePrefix("local:"))
+        val probe = model.localAudioInfo[file.absolutePath]
+        val quality = listOfNotNull(
+            file.extension.uppercase().takeIf { it.isNotBlank() },
+            probe?.bitrateKbps?.takeIf { it > 0 }?.let { "$it kbps" },
+        ).joinToString(" · ").ifBlank { null }
+        RiffSongInfoDialog(
+            SongInfoData(
+                title = target.title,
+                artist = target.artist,
+                album = target.album,
+                durationMs = target.durationMs.takeIf { it > 0 } ?: probe?.durationMs ?: 0L,
+                quality = quality,
+                sizeBytes = if (file.isFile) file.length() else 0L,
+                dateMs = if (file.isFile) file.lastModified() else 0L,
+                path = file.absolutePath,
+            ),
+            onDismiss = { infoTarget = null },
+        )
+    }
+}
+
+// ------------------------------------------------------------------ downloads
+
+@Composable
+fun RiffDownloadsView(model: AppModel) {
+    LaunchedEffect(Unit) { model.refreshDownloads() }
+    val downloads = model.downloads
+    val doneCount = downloads.count { it.status.lowercase() == "done" }
+    var infoTarget by remember { mutableStateOf<DownloadUi?>(null) }
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(bottom = 32.dp)) {
+        Row(Modifier.fillMaxWidth().padding(bottom = 18.dp, top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("Downloads", color = Tokens.OnSurface, fontSize = 24.sp, fontWeight = FontWeight.Normal)
+                Text(
+                    "$doneCount file(s) · Saved in ${model.downloadFolderPath()}",
+                    color = Tokens.Outline, fontSize = 13.sp, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                )
+            }
+            Spacer(Modifier.width(12.dp))
+            RiffPrimaryButton("Open folder", onClick = { model.openDownloadFolder() }, icon = RiffIcons.folder, compact = true)
+        }
+        if (model.downloadsLoading && downloads.isEmpty()) {
+            SkeletonTrackRows(5)
+        } else if (downloads.isEmpty()) {
+            RiffEmpty("No downloads yet. Open a track's three-dot menu and choose Download.") {
+                RiffOutlineButton("Open downloads folder", onClick = { model.openDownloadFolder() })
+            }
+        } else {
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                downloads.forEach { d ->
+                    val known = model.knownTrack(d.trackId)
+                    val probe = model.downloadInfo[d.path]
+                    val title = downloadTitle(model, d, probe)
+                    val artist = downloadArtist(model, d, probe)
+                    val durationMs = downloadDurationMs(model, d, probe)
+                    val status = d.status.lowercase()
+                    val done = status == "done"
+                    val failed = status == "failed"
+                    val busy = status == "running" || status == "queued" || status == "pending"
+                    val isCurrent = model.currentId == d.trackId
+                    val rowSrc = remember(d.trackId) { MutableInteractionSource() }
+                    val rowHover by rowSrc.collectIsHoveredAsState()
+                    var menuOpen by remember(d.trackId) { mutableStateOf(false) }
+                    val menuItems = buildList {
+                        add(RiffMenuItem("Song info", RiffIcons.info) { infoTarget = d })
+                        if (d.path.isNotBlank()) {
+                            add(RiffMenuItem("Open in folder", RiffIcons.folder) { model.openDownloadInFolder(d.path) })
+                        }
+                        if (!busy) {
+                            add(RiffMenuItem(divider = true))
+                            add(RiffMenuItem("Delete download", RiffIcons.trash, danger = true) { model.deleteDownload(d) })
+                        }
+                    }
+                    Box {
+                        Row(
+                            Modifier
+                                .fillMaxWidth()
+                                .height(56.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(
+                                    when {
+                                        isCurrent -> Tokens.High
+                                        rowHover -> Tokens.Container
+                                        else -> Color.Transparent
+                                    },
+                                )
+                                .riffRipple(Tokens.OnSurface)
+                                .hoverable(rowSrc)
+                                .clickable(interactionSource = rowSrc, indication = null, enabled = done) {
+                                    model.playDownloaded(d)
+                                }
+                                .padding(horizontal = 14.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            RiffArtwork(
+                                url = known?.art, fallbackKey = d.trackId,
+                                size = 40.dp, radius = 9.dp, iconSize = 17.dp,
+                            )
+                            Spacer(Modifier.width(14.dp))
+                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(
+                                    title, color = if (isCurrent) Tokens.Primary else Tokens.OnSurface,
+                                    fontSize = 14.sp, fontWeight = FontWeight.Medium,
+                                    maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                )
+                                Text(
+                                    when {
+                                        busy -> "Downloading…"
+                                        failed -> d.error?.takeIf { it.isNotBlank() } ?: "Download failed"
+                                        else -> artist
+                                    },
+                                    color = if (failed) Color(0xFFFFB4AB) else Tokens.OnSurfaceVariant,
+                                    fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            Spacer(Modifier.width(10.dp))
+                            Text(
+                                when {
+                                    busy -> "…"
+                                    failed -> "Failed"
+                                    isCurrent && model.playing -> "Playing"
+                                    else -> fmtDuration(durationMs)
+                                },
+                                color = if (isCurrent) Tokens.Primary else Tokens.Outline,
+                                fontSize = 12.sp,
+                            )
+                            Spacer(Modifier.width(4.dp))
+                            RiffIconButton(
+                                RiffIcons.more,
+                                onClick = { menuOpen = true },
+                                size = 32.dp, iconSize = 16.dp,
+                                contentDescription = "Download options",
+                            )
+                        }
+                        RiffContextMenu(
+                            menuOpen, { menuOpen = false }, menuItems, IntOffset(0, 44),
+                            alignment = Alignment.TopEnd,
+                        )
+                    }
+                }
+            }
+        }
+    }
+    val target = infoTarget
+    if (target != null) {
+        val known = model.knownTrack(target.trackId)
+        val probe = model.downloadInfo[target.path]
+        val file = java.io.File(target.path)
+        val sizeBytes = target.size.takeIf { it > 0 } ?: if (file.isFile) file.length() else 0L
+        val dateMs = if (file.isFile && file.lastModified() > 0) file.lastModified() else target.downloadedAt * 1000L
+        RiffSongInfoDialog(
+            SongInfoData(
+                title = downloadTitle(model, target, probe),
+                artist = downloadArtist(model, target, probe),
+                album = probe?.album ?: known?.album,
+                durationMs = downloadDurationMs(model, target, probe),
+                quality = downloadQuality(target, probe),
+                sizeBytes = sizeBytes,
+                dateMs = dateMs,
+                path = target.path,
+            ),
+            onDismiss = { infoTarget = null },
+        )
+    }
+}
+
+private fun downloadFallback(file: java.io.File): Pair<String, String> {
+    val stem = file.nameWithoutExtension
+    return if (stem.contains(" - ")) {
+        stem.substringAfter(" - ").trim().ifBlank { stem } to stem.substringBefore(" - ").trim().ifBlank { "Downloaded track" }
+    } else {
+        stem.ifBlank { "Downloaded track" } to "Downloaded track"
+    }
+}
+
+private fun downloadTitle(model: AppModel, d: DownloadUi, probe: LocalAudioInfo?): String {
+    model.knownTrack(d.trackId)?.title?.takeIf { it.isNotBlank() }?.let { return it }
+    probe?.title?.takeIf { it.isNotBlank() }?.let { return it }
+    return downloadFallback(java.io.File(d.path)).first
+}
+
+private fun downloadArtist(model: AppModel, d: DownloadUi, probe: LocalAudioInfo?): String {
+    model.knownTrack(d.trackId)?.artist?.takeIf { it.isNotBlank() }?.let { return it }
+    probe?.artist?.takeIf { it.isNotBlank() }?.let { return it }
+    return downloadFallback(java.io.File(d.path)).second
+}
+
+private fun downloadDurationMs(model: AppModel, d: DownloadUi, probe: LocalAudioInfo?): Long =
+    model.knownTrack(d.trackId)?.durationMs?.takeIf { it > 0 } ?: probe?.durationMs ?: 0L
+
+private fun downloadQuality(d: DownloadUi, probe: LocalAudioInfo?): String? {
+    val format = d.format.ifBlank { probe?.format.orEmpty() }.uppercase().takeIf { it.isNotBlank() }
+    val bitrate = d.bitrate?.takeIf { it > 0 } ?: probe?.bitrateKbps?.takeIf { it > 0 }
+    return listOfNotNull(format, bitrate?.let { "$it kbps" }).joinToString(" · ").ifBlank { null }
+}
+
+private fun formatDownloadBytes(bytes: Long): String {
+    if (bytes >= 1024L * 1024L) return String.format(java.util.Locale.US, "%.1f MB", bytes / (1024.0 * 1024.0))
+    if (bytes >= 1024L) return "${bytes / 1024L} KB"
+    return "$bytes B"
+}
+
+data class SongInfoData(
+    val title: String,
+    val artist: String,
+    val album: String? = null,
+    val durationMs: Long = 0L,
+    val quality: String? = null,
+    val sizeBytes: Long = 0L,
+    val dateMs: Long = 0L,
+    val path: String? = null,
+)
+
+@Composable
+private fun SongInfoRow(label: String, value: String) {
+    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Text(label, color = Tokens.Outline, fontSize = 11.5.sp, fontWeight = FontWeight.Medium)
+        Text(
+            value, color = Tokens.OnSurface, fontSize = 13.5.sp,
+            maxLines = if (label == "Location") 5 else 3, overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+private fun formatLocalDate(ms: Long): String {
+    if (ms <= 0L) return "Unknown"
+    return runCatching {
+        java.time.Instant.ofEpochMilli(ms)
+            .atZone(java.time.ZoneId.systemDefault())
+            .format(java.time.format.DateTimeFormatter.ofPattern("d MMM yyyy, HH:mm", java.util.Locale.getDefault()))
+    }.getOrDefault("Unknown")
+}
+
+@Composable
+fun RiffSongInfoDialog(info: SongInfoData?, onDismiss: () -> Unit) {
+    RiffDialog(info != null, "Song info", onDismiss) {
+        if (info == null) return@RiffDialog
+        Column(
+            Modifier.fillMaxWidth().heightIn(max = 205.dp).verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            SongInfoRow("Title", info.title)
+            SongInfoRow("Artist", info.artist)
+            if (!info.album.isNullOrBlank()) SongInfoRow("Album", info.album)
+            SongInfoRow("Duration", if (info.durationMs > 0) fmtTime(info.durationMs) else "Unknown")
+            if (!info.quality.isNullOrBlank()) SongInfoRow("Quality", info.quality)
+            if (info.sizeBytes > 0) SongInfoRow("Size", formatDownloadBytes(info.sizeBytes))
+            SongInfoRow("Date added", formatLocalDate(info.dateMs))
+            if (!info.path.isNullOrBlank()) SongInfoRow("Location", info.path)
+        }
+        Spacer(Modifier.height(18.dp))
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+            RiffOutlineButton("Close", onClick = onDismiss)
         }
     }
 }
@@ -824,12 +1097,15 @@ fun RiffLocalView(model: AppModel) {
 
 @Composable
 fun RiffHistoryView(model: AppModel) {
+    LaunchedEffect(Unit) { model.refreshRecent() }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(bottom = 32.dp)) {
         Row(Modifier.fillMaxWidth().padding(bottom = 24.dp, top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
             Text("History", color = Tokens.OnSurface, fontSize = 26.sp, fontWeight = FontWeight.Normal, modifier = Modifier.weight(1f))
-            RiffOutlineButton("Clear history", onClick = { model.showToast("Clear history is not available in Core yet") })
+            RiffOutlineButton("Clear history", onClick = { model.clearHistory() })
         }
-        if (model.recent.isEmpty()) {
+        if (model.libraryLoading && model.recent.isEmpty()) {
+            SkeletonTrackRows(8)
+        } else if (model.recent.isEmpty()) {
             RiffEmpty("No recently played tracks.")
         } else {
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -960,7 +1236,7 @@ fun RiffSavedPlaylistView(model: AppModel) {
         )
         Spacer(Modifier.height(14.dp))
         if (model.playlistLoading && model.playlistEntries.isEmpty()) {
-            DetailSkeleton()
+            SkeletonTrackRows(6)
         } else if (shown.isEmpty()) {
             RiffEmpty(if (model.playlistEntries.isEmpty()) "This playlist is empty. Add tracks by link or from any song's options." else "No matches in playlist")
         } else {
@@ -1110,8 +1386,7 @@ fun RiffAlbumView(model: AppModel) {
                         modifier = Modifier.clickable(
                             interactionSource = remember { MutableInteractionSource() }, indication = null,
                         ) {
-                            // No artist browse id on album detail; search the artist page name
-                            model.showToast("Open the artist from Search to browse $artist")
+                            model.openArtistByName(artist)
                         },
                     )
                 }
@@ -1159,113 +1434,307 @@ fun RiffAlbumView(model: AppModel) {
 
 // ---------------------------------------------------------------- artist detail
 
+private fun releaseYear(album: AlbumUi): Int =
+    album.year?.filter { it.isDigit() }?.take(4)?.toIntOrNull() ?: 0
+
+private fun sortReleasesByNewest(list: List<AlbumUi>): List<AlbumUi> =
+    list.sortedWith(compareByDescending<AlbumUi> { releaseYear(it) }.thenByDescending { it.year ?: "" })
+
+@Composable
+private fun ArtistBioCard(description: String, modifier: Modifier = Modifier) {
+    var expanded by remember { mutableStateOf(false) }
+    Column(
+        modifier
+            .clip(RoundedCornerShape(16.dp))
+            .background(Tokens.Container.copy(alpha = 0.9f))
+            .padding(horizontal = 16.dp, vertical = 14.dp),
+    ) {
+        Text("About", color = Tokens.OnSurface, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+        Spacer(Modifier.height(6.dp))
+        Text(
+            description, color = Tokens.OnSurfaceVariant, fontSize = 13.5.sp,
+            lineHeight = 19.sp, maxLines = if (expanded) 14 else 3, overflow = TextOverflow.Ellipsis,
+        )
+        if (description.length > 180) {
+            Spacer(Modifier.height(6.dp))
+            Text(
+                if (expanded) "Show less" else "More",
+                color = Tokens.OnSurface, fontSize = 13.sp, fontWeight = FontWeight.SemiBold,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(6.dp))
+                    .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {
+                        expanded = !expanded
+                    }
+                    .padding(vertical = 2.dp, horizontal = 2.dp),
+            )
+        }
+    }
+}
+
+@Composable
+private fun ArtistReleaseCard(album: AlbumUi, model: AppModel, width: Dp) {
+    val src = remember { MutableInteractionSource() }
+    val hovered by src.collectIsHoveredAsState()
+    Column(
+        Modifier
+            .width(width)
+            .hoverable(src)
+            .clickable(interactionSource = src, indication = null) { model.openAlbum(album.browseId) },
+    ) {
+        Box(Modifier.fillMaxWidth().aspectRatio(1f)) {
+            RiffArtwork(
+                url = album.thumb, fallbackKey = "album:" + album.browseId,
+                modifier = Modifier.fillMaxSize(), radius = 6.dp, iconSize = 34.dp,
+            )
+            if (hovered) {
+                Box(
+                    Modifier
+                        .matchParentSize()
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(Color.Black.copy(alpha = 0.16f)),
+                )
+            }
+        }
+        Spacer(Modifier.height(9.dp))
+        Text(
+            album.title, color = Tokens.OnSurface, fontSize = 15.sp, fontWeight = FontWeight.SemiBold,
+            maxLines = 1, overflow = TextOverflow.Ellipsis,
+        )
+        val sub = listOfNotNull(
+            album.year?.takeIf { it.isNotBlank() },
+            album.artist?.takeIf { it.isNotBlank() },
+        ).joinToString(" · ")
+        if (sub.isNotBlank()) {
+            Text(
+                sub, color = Tokens.OnSurfaceVariant, fontSize = 13.sp,
+                maxLines = 1, overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
+@Composable
+private fun ArtistReleaseSection(title: String, items: List<AlbumUi>, model: AppModel) {
+    if (items.isEmpty()) return
+    var expanded by remember { mutableStateOf(false) }
+    Column(Modifier.fillMaxWidth().padding(bottom = 24.dp)) {
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(title, color = Tokens.OnSurface, fontSize = 22.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+            RiffIconButton(
+                RiffIcons.chevronRight,
+                onClick = { expanded = !expanded },
+                modifier = Modifier.rotate(if (expanded) 90f else 0f),
+                size = 32.dp, iconSize = 20.dp, tint = Tokens.OnSurfaceVariant,
+                contentDescription = if (expanded) "Collapse $title" else "Show all $title",
+            )
+        }
+        Spacer(Modifier.height(10.dp))
+        if (expanded) {
+            @OptIn(ExperimentalLayoutApi::class)
+            FlowRow(
+                Modifier.fillMaxWidth().padding(horizontal = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(16.dp),
+                verticalArrangement = Arrangement.spacedBy(18.dp),
+                maxItemsInEachRow = 5,
+            ) {
+                items.forEach { album -> ArtistReleaseCard(album, model, 148.dp) }
+            }
+        } else {
+            Row(
+                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(16.dp),
+            ) {
+                items.forEach { album -> ArtistReleaseCard(album, model, 184.dp) }
+            }
+        }
+    }
+}
+
 @Composable
 fun RiffArtistView(model: AppModel) {
     val detail = model.artistDetail
-    var tab by remember { mutableStateOf("tracks") }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(bottom = 32.dp)) {
         if (model.detailLoading) {
-            DetailSkeleton()
+            ArtistSkeleton()
             return@Column
         }
         if (detail == null) {
             RiffEmpty(model.detailError ?: "Could not load artist")
             return@Column
         }
-        Box(
-            Modifier.fillMaxWidth().height(230.dp).clip(RoundedCornerShape(20.dp)),
-        ) {
+        // Riff artist hero: 250px artwork with gradient, back pill and name.
+        Box(Modifier.fillMaxWidth().height(250.dp)) {
             RiffArtwork(
                 url = detail.thumbnail, fallbackKey = "artist:" + detail.browseId,
-                modifier = Modifier.fillMaxSize(), radius = 20.dp, iconSize = 56.dp,
+                modifier = Modifier.fillMaxSize(), radius = 0.dp, iconSize = 64.dp,
             )
             Box(
                 Modifier.matchParentSize().background(
-                    Brush.verticalGradient(listOf(Color.Transparent, Color(0xCC0A0A0A), Color(0xF20A0A0A))),
+                    Brush.verticalGradient(
+                        listOf(Color(0x1A000000), Color(0x40000000), Color(0x99000000), Color(0xEB080808)),
+                    ),
                 ),
             )
             RiffIconButton(
                 RiffIcons.back, onClick = { model.goBack() },
-                modifier = Modifier.align(Alignment.TopStart).padding(12.dp),
-                size = 36.dp, iconSize = 18.dp, bg = Color.Black.copy(alpha = 0.35f),
+                modifier = Modifier.align(Alignment.TopStart).padding(start = 8.dp, top = 8.dp),
+                size = 38.dp, iconSize = 20.dp, bg = Color.Black.copy(alpha = 0.45f),
+                contentDescription = "Back",
             )
-            Column(Modifier.align(Alignment.BottomStart).padding(20.dp)) {
-                Text(detail.name, color = Color.White, fontSize = 32.sp, fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                val fans = listOfNotNull(detail.monthlyListeners, detail.subscribers).joinToString(" • ")
+            Column(Modifier.align(Alignment.BottomStart).padding(start = 8.dp, bottom = 20.dp, end = 8.dp)) {
+                Text(
+                    detail.name, color = Color.White, fontSize = 34.sp, lineHeight = 38.sp,
+                    fontWeight = FontWeight.ExtraBold, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                )
+                val fans = listOfNotNull(detail.monthlyListeners, detail.subscribers)
+                    .filter { it.isNotBlank() }.distinct().joinToString(" • ")
                 if (fans.isNotBlank()) {
                     Spacer(Modifier.height(4.dp))
-                    Text(fans, color = Tokens.OnSurfaceVariant, fontSize = 13.sp)
+                    Text(fans, color = Color.White.copy(alpha = 0.86f), fontSize = 13.sp)
                 }
             }
-            Row(
-                Modifier.align(Alignment.BottomEnd).padding(16.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                RiffPrimaryButton("Follow", onClick = { model.showToast("Follow is not available in Core yet") })
-                RiffOutlineButton("Block", onClick = { model.showToast("Block is not available in Core yet") })
-            }
         }
-        Spacer(Modifier.height(16.dp))
-        detail.description?.takeIf { it.isNotBlank() }?.let {
-            Text(it, color = Tokens.OnSurfaceVariant, fontSize = 13.sp, maxLines = 3, overflow = TextOverflow.Ellipsis)
-            Spacer(Modifier.height(12.dp))
-        }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            ArtistTab("Tracks", tab == "tracks", RiffIcons.musicList) { tab = "tracks" }
-            ArtistTab("Albums", tab == "albums", RiffIcons.disc) { tab = "albums" }
-        }
-        Spacer(Modifier.height(16.dp))
-        RiffPaneEnter(tab) {
-        if (tab == "tracks") {
-            Text("Popular Songs", color = Tokens.OnSurface, fontSize = 20.sp, fontWeight = FontWeight.Bold)
-            Spacer(Modifier.height(10.dp))
-            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                detail.topSongs.forEachIndexed { i, t ->
-                    RiffTrackRow(
-                        track = t,
-                        onClick = { model.playList(detail.topSongs, i) },
-                        index = i + 1,
-                        playing = model.currentId == t.id,
-                        liked = model.likedIds.contains(t.id),
-                        onLike = { model.toggleLike(t) },
-                    )
+        Spacer(Modifier.height(18.dp))
+        if (detail.topSongs.isNotEmpty()) {
+            Column(Modifier.fillMaxWidth().padding(bottom = 22.dp)) {
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("Popular songs", color = Tokens.OnSurface, fontSize = 22.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                    Text("${detail.topSongs.size} tracks", color = Tokens.Outline, fontSize = 13.sp)
+                }
+                Spacer(Modifier.height(10.dp))
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    detail.topSongs.forEachIndexed { i, t ->
+                        RiffTrackRow(
+                            track = t,
+                            onClick = { model.playList(detail.topSongs, i) },
+                            index = i + 1,
+                            playing = model.currentId == t.id,
+                            liked = model.likedIds.contains(t.id),
+                            onLike = { model.toggleLike(t) },
+                        )
+                    }
                 }
             }
-        } else {
-            Text("Albums", color = Tokens.OnSurface, fontSize = 20.sp, fontWeight = FontWeight.Bold)
-            Spacer(Modifier.height(10.dp))
-            @OptIn(ExperimentalLayoutApi::class)
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(16.dp),
-                verticalArrangement = Arrangement.spacedBy(16.dp),
-                maxItemsInEachRow = 4,
-            ) {
-                (detail.albums + detail.singles).forEach { album ->
-                    RiffAlbumCard(album, onClick = { model.openAlbum(album.browseId) }, width = 142.dp)
-                }
-            }
-            if (detail.albums.isEmpty() && detail.singles.isEmpty()) {
-                RiffEmpty("No albums")
-            }
         }
+        val albums = sortReleasesByNewest(detail.albums)
+        val singles = sortReleasesByNewest(detail.singles)
+        ArtistReleaseSection("Albums", albums, model)
+        ArtistReleaseSection("Singles & EPs", singles, model)
+        detail.description?.takeIf { it.isNotBlank() }?.let { bio ->
+            ArtistBioCard(bio, Modifier.fillMaxWidth().padding(start = 8.dp, end = 8.dp, bottom = 8.dp))
+        }
+        if (detail.topSongs.isEmpty() && albums.isEmpty() && singles.isEmpty()) {
+            RiffEmpty("No popular songs or releases for this artist")
         }
     }
 }
 
 @Composable
-private fun ArtistTab(label: String, active: Boolean, icon: ImageVector, onClick: () -> Unit) {
+private fun SkeletonSectionHeader(width: Dp = 150.dp) {
+    RiffSkeleton(Modifier.width(width).height(22.dp), RoundedCornerShape(8.dp))
+}
+
+@Composable
+private fun SkeletonTrackRows(count: Int = 6) {
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        repeat(count) {
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(16.dp),
+            ) {
+                RiffSkeleton(Modifier.size(44.dp), RoundedCornerShape(10.dp))
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    RiffSkeleton(Modifier.fillMaxWidth(0.48f).height(14.dp), RoundedCornerShape(6.dp))
+                    RiffSkeleton(Modifier.fillMaxWidth(0.30f).height(12.dp), RoundedCornerShape(6.dp))
+                }
+                RiffSkeleton(Modifier.width(34.dp).height(12.dp), RoundedCornerShape(6.dp))
+            }
+        }
+    }
+}
+
+@Composable
+private fun SkeletonCardRow(count: Int = 4, cardSize: Dp = 172.dp, round: Boolean = false) {
     Row(
-        Modifier
-            .height(40.dp)
-            .clip(RoundedCornerShape(percent = 50))
-            .background(if (active) Tokens.SecondaryContainer else Color.Transparent)
-            .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = onClick)
-            .padding(horizontal = 16.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(16.dp),
     ) {
-        Icon(icon, null, Modifier.size(16.dp), tint = if (active) Tokens.OnSecondaryContainer else Tokens.OnSurfaceVariant)
-        Text(label, color = if (active) Tokens.OnSecondaryContainer else Tokens.OnSurfaceVariant, fontSize = 14.sp, fontWeight = if (active) FontWeight.Bold else FontWeight.Medium)
+        repeat(count) {
+            Column(Modifier.width(cardSize)) {
+                RiffSkeleton(
+                    Modifier.fillMaxWidth().aspectRatio(1f),
+                    if (round) CircleShape else RoundedCornerShape(16.dp),
+                )
+                Spacer(Modifier.height(10.dp))
+                RiffSkeleton(Modifier.fillMaxWidth(0.82f).height(13.dp), RoundedCornerShape(6.dp))
+                Spacer(Modifier.height(6.dp))
+                RiffSkeleton(Modifier.fillMaxWidth(0.55f).height(11.dp), RoundedCornerShape(6.dp))
+            }
+        }
+    }
+}
+
+@Composable
+private fun SearchSkeleton() {
+    Column(Modifier.fillMaxWidth()) {
+        RiffSkeleton(Modifier.width(92.dp).height(18.dp), RoundedCornerShape(6.dp))
+        Spacer(Modifier.height(12.dp))
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .widthIn(max = 420.dp)
+                .clip(RoundedCornerShape(20.dp))
+                .background(Tokens.Container.copy(alpha = 0.55f))
+                .padding(20.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(18.dp),
+        ) {
+            RiffSkeleton(Modifier.size(64.dp), CircleShape)
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                RiffSkeleton(Modifier.width(170.dp).height(16.dp), RoundedCornerShape(6.dp))
+                RiffSkeleton(Modifier.width(110.dp).height(12.dp), RoundedCornerShape(6.dp))
+            }
+        }
+        Spacer(Modifier.height(24.dp))
+        SkeletonSectionHeader(72.dp)
+        Spacer(Modifier.height(12.dp))
+        RiffSkeleton(Modifier.width(86.dp).height(20.dp), RoundedCornerShape(8.dp))
+        Spacer(Modifier.height(10.dp))
+        SkeletonTrackRows(5)
+        Spacer(Modifier.height(22.dp))
+        SkeletonSectionHeader(96.dp)
+        Spacer(Modifier.height(12.dp))
+        SkeletonCardRow(4, 172.dp)
+        Spacer(Modifier.height(24.dp))
+        SkeletonSectionHeader(104.dp)
+        Spacer(Modifier.height(12.dp))
+        SkeletonTrackRows(4)
+    }
+}
+
+@Composable
+private fun ArtistSkeleton() {
+    Column(Modifier.fillMaxWidth()) {
+        RiffSkeleton(Modifier.fillMaxWidth().height(250.dp), RoundedCornerShape(18.dp))
+        Spacer(Modifier.height(20.dp))
+        SkeletonSectionHeader(170.dp)
+        Spacer(Modifier.height(12.dp))
+        SkeletonTrackRows(5)
+        Spacer(Modifier.height(24.dp))
+        SkeletonSectionHeader(86.dp)
+        Spacer(Modifier.height(12.dp))
+        SkeletonCardRow(4, 184.dp)
+        Spacer(Modifier.height(24.dp))
+        SkeletonSectionHeader(130.dp)
+        Spacer(Modifier.height(12.dp))
+        SkeletonCardRow(4, 184.dp)
     }
 }
 

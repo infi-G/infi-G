@@ -11,7 +11,7 @@ is next, and what is blocking.
 | Field | Value |
 | --- | --- |
 | Agent | **deepseek-opencode** |
-| Date and time | 2026-12-17 (session 32, Riff UI port karaoke/lyrics/vinyl/ripple/shimmer #32; owner-directed) |
+| Date and time | 2026-12-20 (session 40, History, local playback, local tags, info dialogs and recommendation country #32; owner-directed) |
 | Issue and decision | #26 closed completed after REVIEW ACCEPTED. DECISIONs implemented in order #28 (B4.2 model+cache), then #27 (B4.1 fan-out), then #29 (B4.3 metadata). Tier 2 process change from #26 REVIEW applied (clean status + CI per commit; cold Tier 3 at phase end) |
 | Last green commit and test count | the `#28:` commit (tip of `main`); **215** tests (208 lib, 1 loader cancellation, 4 Opus conformance, 1 Opus throughput, 1 Opus mutation); clippy clean with and without `test-knob`; Tier 2 in the working tree, clean status + CI url per report (REVIEW #26) |
 | WIP branch | none — work is on `main`, pushed |
@@ -30,6 +30,51 @@ Related docs:
   `PLAYBOOK.md`, authoritative `PROJECT.md` / `ARCHITECTURE.md`, `STATE.md`,
   `DECISIONS-GIVEN.md`; live consultations are GitHub issues labelled
   `consultation-needed`.
+
+---
+
+## 2026-12-20 — Session 40: History, local playback, local tags, compact Downloads and recommendation country (#32)
+
+- History: new Core `library_record_play` (history-only insert, no scrobble)
+  called on playback start; App fills a missing duration before recording and
+  refreshes Recent. New `library_clear_history` wired to the History button.
+  Live DB check: `yt:a5HS7oQkiXU` and `yt:YSzfzDcmS04` rows present and shown
+  in the History view.
+- Downloads play the local file: `loadTrackBlocking` checks the `local:`
+  prefix, the downloads state, then a synchronous Core `downloads_list` lookup.
+  Local/downloaded playback skips network lyrics and high-res cover fetches.
+  Core log: `loaded in 14 ms, 4703298 bytes spooled` equals the BAND4BAND file
+  size; the Downloads row shows Playing, with no network metadata/lyrics lines.
+- Local tag extraction: new `core/src/library/local.rs` uses symphonia to read
+  ID3v2/MP4/Vorbis/FLAC tags, duration and average bitrate, with a cleaned
+  filename fallback (`02 - X` becomes title X, not artist "02"). Exposed as
+  `local_inspect_file`. `library_local_tracks` persists local rows;
+  `AppModel.refreshLocalTracks` loads them at startup, re-inspects each file
+  to repair old bad metadata, and refreshes the current/queue entries.
+  Probe: 6 real FLAC/M4A/MP3 files plus the downloaded BAND4BAND return proper
+  tags; DB rows now show e.g. "Fuck My Computer" by Ninajirachi and
+  "Civilian (performed by Wye Oak)" as title.
+- Downloads UI: compact 56dp rows (40dp art, title, artist/status, duration/
+  Playing/Failed) with an always-visible three-dot menu: Song info, Open in
+  folder, Delete download. `RiffSongInfoDialog` shows title, artist, album,
+  duration, quality/bitrate, format, size, path, date added/downloaded and
+  close; `RiffDropdown` popups are now capped in width/height and scroll, so
+  long lists fit on screen. My files rows use `RiffTrackRow(customMenu=...)`:
+  Song info, Open in folder, Play next, Add to queue, Add to playlist.
+- Sidebar: removed the pin icon from sidebar rows, the Favorites nav item and
+  the Albums/Queue tabs (single "Playlists" section); the duplicate Liked
+  Songs playlist row is filtered because Liked Songs already appears above.
+- Recommendation country: Core `browse_set_region` stores/deletes the
+  `region` setting (uppercase 2-letter code, blank = Auto) and clears
+  `browse_cache`; Settings → Tracks has a 50-country dropdown persisted in
+  UI settings as `recommendationCountry`, applied on start and on change with
+  a Home reload. Live check: selecting India then United States wrote
+  `region` in DB and reloaded Home; Auto removed the row and cleared the key.
+- Checks: `cargo build -p infi-g-core`, local lib tests (2), browse test (1),
+  Core probe, local file probe, `:app:compileKotlin` all passed. Screenshots
+  reviewed for Home sidebar, My files header/rows, Downloads rows/menu/song
+  info, local playback and History. Not visually reviewed: the resized song
+  info dialog after the 205dp height bump and the local row menu.
 
 ---
 

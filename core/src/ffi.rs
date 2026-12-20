@@ -106,6 +106,13 @@ fn dispatch(core: Arc<Core>, cmd: &str, args: &Value) -> Result<Value, String> {
             core.player_load(&arg_string(args, "track_id")?, &arg_string(args, "url")?);
             Ok(Value::Null)
         }
+        "player_load_file" => {
+            let track_id = arg_string(args, "track_id")?;
+            let path = arg_string(args, "path")?;
+            core.player_load_local(&track_id, &path)
+                .map_err(|error| error.to_string())?;
+            Ok(Value::Null)
+        }
         "player_play" => {
             core.player_play();
             Ok(Value::Null)
@@ -212,6 +219,11 @@ fn dispatch(core: Arc<Core>, cmd: &str, args: &Value) -> Result<Value, String> {
             let runner = Arc::clone(&core);
             let kind = arg_typed(args, "kind")?;
             run_async(&runner, async move { core.browse_feed(kind).await })
+        }
+        "browse_set_region" => {
+            let runner = Arc::clone(&core);
+            let region = args.get("region").and_then(Value::as_str).map(str::to_owned);
+            run_async(&runner, async move { core.browse_set_region(region.as_deref()).await })
         }
         "browse_album" => {
             let runner = Arc::clone(&core);
@@ -341,10 +353,36 @@ fn dispatch(core: Arc<Core>, cmd: &str, args: &Value) -> Result<Value, String> {
                     .await
             })
         }
+        "library_record_play" => {
+            let runner = Arc::clone(&core);
+            let track_id = arg_string(args, "track_id")?;
+            let duration_ms = args.get("duration_ms").and_then(Value::as_i64).unwrap_or(0);
+            run_async(&runner, async move {
+                core.library_record_play(&track_id, duration_ms).await
+            })
+        }
+        "library_clear_history" => {
+            let runner = Arc::clone(&core);
+            run_async(&runner, async move { core.library_clear_history().await })
+        }
+        "library_local_tracks" => {
+            let runner = Arc::clone(&core);
+            run_async(&runner, async move { core.library_local_tracks().await })
+        }
+        "local_inspect_file" => {
+            let path = arg_string(args, "path")?;
+            let info = core.local_inspect_file(&path).map_err(|error| error.to_string())?;
+            serde_json::to_value(info).map_err(|error| error.to_string())
+        }
         // ---------------------------------------------------------- downloads / imports
         "downloads_list" => {
             let runner = Arc::clone(&core);
             run_async(&runner, async move { core.downloads_list().await })
+        }
+        "downloads_delete" => {
+            let runner = Arc::clone(&core);
+            let track_id = arg_string(args, "track_id")?;
+            run_async(&runner, async move { core.downloads_delete(&track_id).await })
         }
         "downloads_download" => {
             let runner = Arc::clone(&core);

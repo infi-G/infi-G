@@ -120,6 +120,63 @@ fn video_id_of(track_id: &str) -> Option<&str> {
     track_id.strip_prefix("yt:")
 }
 
+/// First credited artist, split out of combined strings like "A, B & C".
+fn search_artist(query: &LyricsQuery) -> Option<String> {
+    query
+        .artists
+        .iter()
+        .flat_map(|artist| crate::lyrics::text::split_artists(artist))
+        .map(|artist| artist.trim().to_owned())
+        .find(|artist| !artist.is_empty())
+}
+
+/// Search-friendly title: drop bracketed feature/production/version notes
+/// ("60 Lakh (feat. X)" -> "60 Lakh") so provider search can match it.
+fn search_title(query: &LyricsQuery) -> String {
+    const NOISE: [&str; 16] = [
+        "feat", "ft.", "ft ", "prod", "official", "audio", "video", "lyric", "remix",
+        "version", "slowed", "reverb", "sped up", "nightcore", "visualizer", "edit",
+    ];
+    let mut out = String::new();
+    let mut depth = 0i32;
+    let mut segment = String::new();
+    for ch in query.title.chars() {
+        match ch {
+            '(' | '[' | '{' => {
+                if depth == 0 {
+                    segment.clear();
+                } else {
+                    segment.push(ch);
+                }
+                depth += 1;
+            }
+            ')' | ']' | '}' if depth > 0 => {
+                depth -= 1;
+                if depth == 0 {
+                    let lower = segment.to_lowercase();
+                    if !NOISE.iter().any(|marker| lower.contains(marker)) {
+                        out.push_str(&segment);
+                    }
+                    segment.clear();
+                } else {
+                    segment.push(ch);
+                }
+            }
+            _ if depth > 0 => segment.push(ch),
+            _ => out.push(ch),
+        }
+    }
+    if depth > 0 {
+        out.push_str(&segment);
+    }
+    let trimmed = out.trim();
+    if trimmed.is_empty() {
+        query.title.clone()
+    } else {
+        trimmed.to_owned()
+    }
+}
+
 /// LRCLIB: `GET /api/search` (docs/API_DECISIONS.md).
 pub struct LrclibProvider {
     client: reqwest::Client,
@@ -156,9 +213,9 @@ impl LyricsProvider for LrclibProvider {
                 .map_err(|error| ProviderError::Failed(format!("bad url: {error}")))?;
             {
                 let mut pairs = url.query_pairs_mut();
-                pairs.append_pair("track_name", &query.title);
-                if let Some(artist) = query.artists.first() {
-                    pairs.append_pair("artist_name", artist);
+                pairs.append_pair("track_name", &search_title(query));
+                if let Some(artist) = search_artist(query) {
+                    pairs.append_pair("artist_name", &artist);
                 }
                 if let Some(album) = &query.album {
                     pairs.append_pair("album_name", album);
@@ -259,9 +316,9 @@ impl LyricsProvider for LrcmuxProvider {
                 .map_err(|error| ProviderError::Failed(format!("bad url: {error}")))?;
             {
                 let mut pairs = url.query_pairs_mut();
-                pairs.append_pair("title", &query.title);
-                if let Some(artist) = query.artists.first() {
-                    pairs.append_pair("artist", artist);
+                pairs.append_pair("title", &search_title(query));
+                if let Some(artist) = search_artist(query) {
+                    pairs.append_pair("artist", &artist);
                 }
                 if let Some(album) = &query.album {
                     pairs.append_pair("album", album);
@@ -460,14 +517,15 @@ impl LyricsProvider for PlainProvider {
 
     fn fetch<'a>(&'a self, query: &'a LyricsQuery) -> BoxFuture<'a, Result<Vec<LyricsCandidate>, ProviderError>> {
         Box::pin(async move {
-            let Some(artist) = query.artists.first() else {
+            let Some(artist) = search_artist(query) else {
                 return Ok(Vec::new());
             };
+            let title = search_title(query);
             let mut url = reqwest::Url::parse(&self.base_url)
                 .map_err(|error| ProviderError::Failed(format!("bad url: {error}")))?;
             url.path_segments_mut()
                 .map_err(|_| ProviderError::Failed("bad base url".to_owned()))?
-                .extend(["v1", artist.as_str(), query.title.as_str()]);
+                .extend(["v1", artist.as_str(), title.as_str()]);
             let Some(body) = get_text(&self.client, url.as_str()).await? else {
                 return Ok(Vec::new());
             };

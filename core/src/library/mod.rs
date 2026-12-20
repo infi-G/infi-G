@@ -7,6 +7,7 @@
 // facade and by the `youtube_login` example.
 pub mod google;
 pub mod imports;
+pub mod local;
 // Keyless import paths are unit-tested but not dispatched yet: wiring
 // waits on the #30 follow-up (Spotify embed token-fetch revert).
 #[allow(dead_code)]

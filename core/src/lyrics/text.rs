@@ -85,12 +85,20 @@ fn push_part(parts: &mut Vec<String>, current: &mut String) {
 
 /// Best similarity between `candidate` (possibly several credited names)
 /// and any of `credited` names. Both the whole string and its split
-/// parts are compared, so "Justice, Connan Mockasin" can match "Justice".
+/// parts are compared on both sides, so "Justice, Connan Mockasin" can
+/// match "Justice", and "Justice" can match a combined credited string.
 pub fn best_name_similarity(candidate: &str, credited: &[String]) -> f64 {
-    let mut best = similarity(candidate, credited.first().map(|s| s.as_str()).unwrap_or(""));
-    for part in split_artists(candidate) {
-        for name in credited {
-            best = best.max(similarity(&part, name));
+    let mut candidate_names: Vec<String> = vec![candidate.to_owned()];
+    candidate_names.extend(split_artists(candidate));
+    let mut credited_names: Vec<String> = Vec::new();
+    for name in credited {
+        credited_names.push(name.clone());
+        credited_names.extend(split_artists(name));
+    }
+    let mut best = 0.0_f64;
+    for candidate_name in &candidate_names {
+        for credited_name in &credited_names {
+            best = best.max(similarity(candidate_name, credited_name));
         }
     }
     best
@@ -224,6 +232,10 @@ mod tests {
         assert_eq!(best_name_similarity("Justice, Connan Mockasin", &credited), 1.0);
         assert_eq!(best_name_similarity("Justice", &credited[1..]), 0.0);
         assert!(best_name_similarity("Rick Astley, Rick Astley", &["Rick Astley".to_owned()]) > 0.9);
+        // A combined credited string matches one of its artists.
+        let combined = vec!["Masoom Sharma, Swara Verma, DK Sharma Buwana".to_owned()];
+        assert_eq!(best_name_similarity("Masoom Sharma", &combined), 1.0);
+        assert_eq!(best_name_similarity("Swara Verma", &combined), 1.0);
     }
 
     #[test]

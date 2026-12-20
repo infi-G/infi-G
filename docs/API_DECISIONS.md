@@ -517,3 +517,23 @@ user-facing labels, reused as descriptive UI copy.
 Seek exactness under presets is covered by
 `seek_is_exact_under_every_preset` (engine) and
 `position_scale_matches_riff_semantics` (all six presets).
+
+## Desktop owner-directed round: local tags, history, region and local playback (2026-12-20)
+
+- Local file inspection uses the existing symphonia stack (`core/src/library/local.rs`)
+  to read ID3v2/MP4/Vorbis/FLAC tags, duration and average bitrate; no new crate.
+  Untagged files fall back to a cleaned file stem, and the filename prefix
+  (`02 - `) is stripped without being treated as an artist.
+- History is written on playback start through `library_record_play`, a
+  history-only insert kept separate from scrobbling so a play does not require
+  a scrobble target. `library_clear_history` clears the history table.
+- Local track rows are persisted through `library_local_tracks`; the desktop
+  model re-inspects stored paths at startup to repair older metadata.
+- `browse_set_region` stores an uppercase 2-letter `region` in the typed
+  `settings` table (blank/null deletes it, meaning service default/Auto) and
+  clears `browse_cache` so the next Home/charts fetch uses the new region.
+  The desktop UI persists the selection separately as `recommendationCountry`.
+- Local/downloaded playback resolves the file path before the stream resolver
+  and skips network lyrics and high-resolution cover fetches for local files.
+  Song info, Open in folder and Delete download are desktop-side file/system
+  actions on the downloaded path.

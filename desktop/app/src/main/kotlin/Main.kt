@@ -10,7 +10,12 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.hoverable
+import androidx.compose.foundation.interaction.collectIsHoveredAsState
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -44,7 +49,12 @@ import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.isCtrlPressed
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.pointer.PointerIcon
+import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInWindow
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -98,6 +108,8 @@ fun App(model: AppModel, awtWindow: java.awt.Frame, onClose: () -> Unit) {
     var restored by remember { mutableStateOf(false) }
     var query by remember { mutableStateOf("") }
     var rightPanelOpen by remember { mutableStateOf(true) }
+    var sidebarWidth by remember { mutableStateOf(288.dp) }
+    var rightPanelWidth by remember { mutableStateOf(340.dp) }
     var showPresets by remember { mutableStateOf(false) }
     var showMeshConfig by remember { mutableStateOf(false) }
     var showNewPlaylist by remember { mutableStateOf(false) }
@@ -117,11 +129,21 @@ fun App(model: AppModel, awtWindow: java.awt.Frame, onClose: () -> Unit) {
         saved["search_history"]?.let { raw ->
             runCatching { model.searchHistory = parseJson(raw).strList() }
         }
+        saved["sidebar_width"]?.toFloatOrNull()?.let { sidebarWidth = it.coerceIn(256f, 390f).dp }
+        saved["right_panel_width"]?.toFloatOrNull()?.let { rightPanelWidth = it.coerceIn(260f, 720f).dp }
         restored = true
     }
 
     LaunchedEffect(restored, model.coreReady) {
         if (restored && model.coreReady) pushAudioSettings(model, settings)
+    }
+
+    LaunchedEffect(restored, settings.coverMaxPx) {
+        if (restored) model.coverMaxPx = settings.coverMaxPx
+    }
+
+    LaunchedEffect(restored, model.coreReady, settings.recommendationCountry) {
+        if (restored && model.coreReady) model.applyRecommendationCountry(settings.recommendationCountry)
     }
 
     // Riff 0.8.2 boot skeleton: shown until Core and the first Home feed are
@@ -148,6 +170,8 @@ fun App(model: AppModel, awtWindow: java.awt.Frame, onClose: () -> Unit) {
             map["mesh_softness"] = mesh.softness.toString()
             map["banners_enabled"] = mesh.enabled.toString()
             map["volume"] = model.volume.toString()
+            map["sidebar_width"] = sidebarWidth.value.toString()
+            map["right_panel_width"] = rightPanelWidth.value.toString()
             if (model.searchHistory.isNotEmpty()) map["search_history"] = toJson(model.searchHistory)
             map.mapValues { it.value.toString() }
         }.collectLatest { map ->
@@ -225,17 +249,29 @@ fun App(model: AppModel, awtWindow: java.awt.Frame, onClose: () -> Unit) {
                     Box(Modifier.fillMaxSize().background(Tokens.BgSolid.copy(alpha = 0.93f)))
 
                     // ---- app frame above the playbar
-                    Row(Modifier.fillMaxSize().padding(bottom = 96.dp)) {
-                        RiffSidebar(
-                            model = model,
-                            onDiscover = { model.resetTo("discover") },
-                            onOpenSettings = { model.openSettings() },
-                            onOpenPresets = { showPresets = true },
-                            onNewPlaylist = { showNewPlaylist = true },
-                            onOpenPlaylist = { p ->
-                                if (p.source == "liked") model.resetTo("favorites") else model.openSavedPlaylist(p)
-                            },
-                        )
+                    BoxWithConstraints(Modifier.fillMaxSize().padding(bottom = 96.dp)) {
+                        val density = LocalDensity.current.density
+                        val maxRight = minOf(720f, (maxWidth.value - 300f).coerceAtLeast(260f))
+                        val panelWidth = rightPanelWidth.coerceIn(260.dp, maxRight.dp)
+                        Row(Modifier.fillMaxSize()) {
+                        Box(Modifier.width(sidebarWidth).fillMaxHeight()) {
+                            RiffSidebar(
+                                model = model,
+                                width = sidebarWidth,
+                                onDiscover = { model.resetTo("discover") },
+                                onOpenSettings = { model.openSettings() },
+                                onOpenPresets = { showPresets = true },
+                                onNewPlaylist = { showNewPlaylist = true },
+                                onOpenPlaylist = { p ->
+                                    if (p.source == "liked") model.resetTo("favorites") else model.openSavedPlaylist(p)
+                                },
+                            )
+                            PanelResizeHandle(
+                                modifier = Modifier.align(Alignment.CenterEnd),
+                                onDrag = { dx -> sidebarWidth = (sidebarWidth.value + dx / density).coerceIn(256f, 390f).dp },
+                                onReset = { sidebarWidth = 288.dp },
+                            )
+                        }
                         Column(Modifier.weight(1f).fillMaxHeight()) {
                             if (!settings.hideTitlebar) {
                                 RiffTitleBar(
@@ -284,6 +320,7 @@ fun App(model: AppModel, awtWindow: java.awt.Frame, onClose: () -> Unit) {
                                                 "favorites" -> RiffFavoritesView(model)
                                                 "albums" -> RiffAlbumsView(model)
                                                 "local" -> RiffLocalView(model)
+                                                "downloads" -> RiffDownloadsView(model)
                                                 "history" -> RiffHistoryView(model)
                                                 "queue" -> RiffQueueView(model)
                                                 "playlist-detail" -> RiffSavedPlaylistView(model)
@@ -300,7 +337,7 @@ fun App(model: AppModel, awtWindow: java.awt.Frame, onClose: () -> Unit) {
                                         Box(Modifier.padding(top = 2.dp, bottom = 58.dp)) {
                                             RiffRightPanel(
                                                 model = model,
-                                                width = 340.dp,
+                                                width = panelWidth,
                                                 onClose = { rightPanelOpen = false },
                                                 onEditLyrics = {
                                                     if (model.current == null) model.showToast("Nothing playing") else showLyricsEditor = true
@@ -310,10 +347,16 @@ fun App(model: AppModel, awtWindow: java.awt.Frame, onClose: () -> Unit) {
                                                 },
                                                 onKaraoke = { model.openKaraoke() },
                                             )
+                                            PanelResizeHandle(
+                                                modifier = Modifier.align(Alignment.CenterStart),
+                                                onDrag = { dx -> rightPanelWidth = (rightPanelWidth.value - dx / density).coerceIn(260f, maxRight).dp },
+                                                onReset = { rightPanelWidth = 340.dp },
+                                            )
                                         }
                                     }
                                 }
                             }
+                        }
                         }
                     }
 
@@ -406,14 +449,154 @@ private fun RiffNewPlaylistDialog(
     }
 }
 
-fun Modifier.windowDrag(awtWindow: java.awt.Frame): Modifier = pointerInput(awtWindow) {
-    detectDragGestures { change, dragAmount ->
-        change.consume()
-        val loc = awtWindow.location
-        awtWindow.location = java.awt.Point(
-            loc.x + dragAmount.x.roundToInt(),
-            loc.y + dragAmount.y.roundToInt(),
+@Composable
+private fun PanelResizeHandle(
+    modifier: Modifier = Modifier,
+    onDrag: (Float) -> Unit,
+    onReset: () -> Unit,
+) {
+    val src = remember { MutableInteractionSource() }
+    val hovered by src.collectIsHoveredAsState()
+    var dragging by remember { mutableStateOf(false) }
+    val active = hovered || dragging
+    val lastTap = remember { longArrayOf(0L) }
+    val originX = remember { floatArrayOf(0f) }
+    Box(
+        modifier
+            .width(10.dp)
+            .fillMaxHeight()
+            .onGloballyPositioned { originX[0] = it.positionInWindow().x }
+            .pointerHoverIcon(PointerIcon(java.awt.Cursor(java.awt.Cursor.E_RESIZE_CURSOR)))
+            .hoverable(src)
+            .pointerInput(Unit) {
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    val startX = down.position.x + originX[0]
+                    var dragged = false
+                    var lastX = startX
+                    while (true) {
+                        val event = awaitPointerEvent()
+                        val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                        if (!change.pressed) {
+                            change.consume()
+                            break
+                        }
+                        // Use window coordinates so the delta stays correct while
+                        // the handle itself moves with the resized panel.
+                        val absX = change.position.x + originX[0]
+                        val dx = absX - lastX
+                        lastX = absX
+                        if (dx != 0f) {
+                            if (dragged || kotlin.math.abs(absX - startX) > 2f) {
+                                dragged = true
+                                dragging = true
+                                change.consume()
+                                // First drag event catches up from the down point.
+                                onDrag(dx)
+                            }
+                        }
+                    }
+                    dragging = false
+                    if (!dragged) {
+                        val now = System.currentTimeMillis()
+                        if (now - lastTap[0] <= 350L) {
+                            onReset()
+                            lastTap[0] = 0L
+                        } else {
+                            lastTap[0] = now
+                        }
+                    }
+                }
+            },
+        contentAlignment = Alignment.Center,
+    ) {
+        Box(
+            Modifier
+                .width(2.dp)
+                .fillMaxHeight(0.72f)
+                .clip(androidx.compose.foundation.shape.RoundedCornerShape(1.dp))
+                .background(if (active) MaterialTheme.colorScheme.primary.copy(alpha = 0.75f) else Color.Transparent),
         )
+    }
+}
+
+private var lastTitleTapMs = 0L
+
+/** Keep the window reachable: clamp a move so the titlebar stays on the
+ *  monitor under the cursor (at least 140 px wide and 56 px tall visible).
+ *  Uses the absolute cursor position, not Compose's window-relative drag
+ *  deltas, so moving the window can never feed back into runaway offsets. */
+private fun clampWindowLocation(
+    awtWindow: java.awt.Frame,
+    x: Int,
+    y: Int,
+    mouse: java.awt.Point,
+): java.awt.Point {
+    val env = java.awt.GraphicsEnvironment.getLocalGraphicsEnvironment()
+    val devices = env.screenDevices
+    val screen = devices
+        .firstOrNull { it.defaultConfiguration.bounds.contains(mouse) }
+        ?.defaultConfiguration?.bounds
+        ?: devices.firstOrNull()?.defaultConfiguration?.bounds
+        ?: java.awt.Rectangle(0, 0, 1920, 1080)
+    val w = awtWindow.width.coerceAtLeast(320)
+    val h = awtWindow.height.coerceAtLeast(240)
+    // Keep the whole window on the monitor: it can never slide off-screen
+    // or become impossible to grab again. Oversized windows pin to the origin.
+    val minX = screen.x
+    val maxX = screen.x + (screen.width - w).coerceAtLeast(0)
+    val minY = screen.y
+    val maxY = screen.y + (screen.height - h).coerceAtLeast(0)
+    return java.awt.Point(x.coerceIn(minX, maxX), y.coerceIn(minY, maxY))
+}
+
+fun Modifier.windowDrag(awtWindow: java.awt.Frame): Modifier = pointerInput(awtWindow) {
+    awaitEachGesture {
+        val down = awaitFirstDown(requireUnconsumed = false)
+        var startMouse = runCatching { java.awt.MouseInfo.getPointerInfo()?.location }.getOrNull()
+            ?: return@awaitEachGesture
+        var startWin = awtWindow.location
+        var maximized = awtWindow.extendedState and java.awt.Frame.MAXIMIZED_BOTH ==
+            java.awt.Frame.MAXIMIZED_BOTH
+        var moved = false
+        while (true) {
+            val event = awaitPointerEvent()
+            val change = event.changes.firstOrNull { it.id == down.id } ?: break
+            if (!change.pressed) break
+            val now = runCatching { java.awt.MouseInfo.getPointerInfo()?.location }.getOrNull()
+                ?: continue
+            var dx = now.x - startMouse.x
+            var dy = now.y - startMouse.y
+            if (!moved && kotlin.math.abs(dx) + kotlin.math.abs(dy) >= 3) {
+                moved = true
+                if (maximized) {
+                    awtWindow.extendedState = java.awt.Frame.NORMAL
+                    maximized = false
+                    val w = awtWindow.width.coerceAtLeast(640)
+                    startWin = java.awt.Point(now.x - w / 2, now.y - 20)
+                    startMouse = now
+                    dx = 0
+                    dy = 0
+                }
+            }
+            if (moved) {
+                val target = clampWindowLocation(awtWindow, startWin.x + dx, startWin.y + dy, now)
+                if (awtWindow.location != target) awtWindow.location = target
+            }
+            change.consume()
+        }
+        if (!moved) {
+            val now = System.currentTimeMillis()
+            if (now - lastTitleTapMs <= 380L) {
+                awtWindow.extendedState =
+                    if (awtWindow.extendedState and java.awt.Frame.MAXIMIZED_BOTH ==
+                        java.awt.Frame.MAXIMIZED_BOTH
+                    ) java.awt.Frame.NORMAL else java.awt.Frame.MAXIMIZED_BOTH
+                lastTitleTapMs = 0L
+            } else {
+                lastTitleTapMs = now
+            }
+        }
     }
 }
 

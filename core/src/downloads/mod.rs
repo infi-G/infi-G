@@ -259,6 +259,40 @@ impl DownloadService {
             .collect())
     }
 
+    /// Delete one download: remove its file from disk and drop its
+    /// `downloads` row. A file that is already missing is ignored; any other
+    /// remove error leaves the row so the caller can show the error and retry.
+    pub async fn delete_job(&self, track_id: &str) -> Result<bool, AppError> {
+        let row = sqlx::query("SELECT file_path FROM downloads WHERE track_id = ?1")
+            .bind(track_id)
+            .fetch_optional(self.db.reader())
+            .await
+            .map_err(|error| storage_error("download lookup failed", error))?;
+        let Some(row) = row else {
+            return Ok(false);
+        };
+        let file_path: String = row.get("file_path");
+        if !file_path.is_empty() {
+            match std::fs::remove_file(&file_path) {
+                Ok(()) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => {
+                    return Err(AppError::permanent(
+                        ErrorSource::Storage,
+                        format!("cannot delete {}: {error}", file_path),
+                        None,
+                    ));
+                }
+            }
+        }
+        sqlx::query("DELETE FROM downloads WHERE track_id = ?1")
+            .bind(track_id)
+            .execute(self.db.writer())
+            .await
+            .map_err(|error| storage_error("download delete failed", error))?;
+        Ok(true)
+    }
+
     /// Run one download end to end: stage the source, transcode with
     /// metadata embedded, verify, then record Done (or Failed with the
     /// reason). The returned job always carries the outcome; DB errors
@@ -842,6 +876,32 @@ mod tests {
         assert_eq!(requests.len(), 2);
         assert!(requests[1].contains("range=0-262143"), "{}", requests[1]);
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn delete_job_removes_the_file_and_the_row() {
+        let service = DownloadService::new(temp_database().await);
+        let dir = std::env::temp_dir().join(format!("infi-g-dl-delete-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let path = dir.join("Artist - Song.m4a");
+        std::fs::write(&path, b"audio-bytes").expect("write");
+        let job = DownloadJob {
+            track_id: "yt:delete-me".to_owned(),
+            file_path: path.to_string_lossy().into_owned(),
+            file_size: 11,
+            format: "m4a".to_owned(),
+            bitrate: Some(256),
+            status: DownloadStatus::Done,
+            error_message: None,
+            downloaded_at: 1,
+            updated_at: 1,
+        };
+        service.upsert_job(&job).await.expect("upsert");
+        assert!(service.delete_job("yt:delete-me").await.expect("delete"));
+        assert!(!path.exists(), "the downloaded file must be removed");
+        assert!(service.list_jobs().await.expect("list").is_empty());
+        assert!(!service.delete_job("yt:delete-me").await.expect("second delete"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

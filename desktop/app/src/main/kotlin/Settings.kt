@@ -99,6 +99,7 @@ class UiSettings {
     var bannersEnabled by mutableStateOf(true)
     var bannerFit by mutableStateOf("Zoom")
     var coverBrightness by mutableStateOf(1f)
+    var coverMaxPx by mutableStateOf(1500)
     // Tracks / playback
     var showArtistsInSearch by mutableStateOf(true)
     var roundedCards by mutableStateOf(false)
@@ -123,6 +124,7 @@ class UiSettings {
     var multipleInstances by mutableStateOf(false)
     var songQuality by mutableStateOf("High")
     var experimental by mutableStateOf(false)
+    var recommendationCountry by mutableStateOf("")
 
     /** Generic persisted values for the remaining Riff settings rows. */
     val extra = mutableStateMapOf<String, String>()
@@ -171,6 +173,7 @@ class UiSettings {
             "bannersEnabled" to bannersEnabled,
             "bannerFit" to bannerFit,
             "coverBrightness" to coverBrightness,
+            "coverMaxPx" to coverMaxPx,
             "showArtistsInSearch" to showArtistsInSearch,
             "roundedCards" to roundedCards,
             "showMyFilesTab" to showMyFilesTab,
@@ -192,6 +195,7 @@ class UiSettings {
             "multipleInstances" to multipleInstances,
             "songQuality" to songQuality,
             "experimental" to experimental,
+            "recommendationCountry" to recommendationCountry,
         )
         extra.forEach { (k, v) -> base["riff_$k"] = v }
         return base
@@ -222,6 +226,7 @@ class UiSettings {
         bannersEnabled = b("bannersEnabled", bannersEnabled)
         bannerFit = s("bannerFit", if (bannerFit == "Cover") "Zoom" else bannerFit)
         coverBrightness = f("coverBrightness", coverBrightness)
+        coverMaxPx = map["coverMaxPx"]?.toIntOrNull()?.coerceIn(600, 2000) ?: coverMaxPx
         showArtistsInSearch = b("showArtistsInSearch", showArtistsInSearch)
         roundedCards = b("roundedCards", roundedCards)
         showMyFilesTab = b("showMyFilesTab", showMyFilesTab)
@@ -243,6 +248,7 @@ class UiSettings {
         multipleInstances = b("multipleInstances", multipleInstances)
         songQuality = s("songQuality", songQuality)
         experimental = b("experimental", experimental)
+        recommendationCountry = normalizeCountryCode(map["recommendationCountry"])
         extra.clear()
         map.forEach { (k, v) -> if (k.startsWith("riff_")) extra[k.removePrefix("riff_")] = v }
     }
@@ -490,6 +496,20 @@ private fun qualityWire(label: String): String = when (label) {
     "Medium" -> "medium"
     "Max" -> "max"
     else -> "high"
+}
+
+private fun coverLabel(px: Int): String = when (px) {
+    600 -> "600 × 600 (Standard)"
+    1080 -> "1080 × 1080 (High)"
+    2000 -> "2000 × 2000 (Maximum)"
+    else -> "1500 × 1500 (Extra high)"
+}
+
+private fun coverPx(label: String): Int = when {
+    label.startsWith("600") -> 600
+    label.startsWith("1080") -> 1080
+    label.startsWith("2000") -> 2000
+    else -> 1500
 }
 
 private fun qualityLabel(q: String): String = when (q.lowercase()) {
@@ -1052,12 +1072,49 @@ private fun BannersSettings(s: UiSettings, toast: (String) -> Unit) {
 
 // --------------------------------------------------------------------- Tracks
 
+private val recommendationCountries = listOf(
+    "" to "Auto (system locale)",
+    "IN" to "India", "US" to "United States", "GB" to "United Kingdom", "CA" to "Canada",
+    "AU" to "Australia", "AE" to "United Arab Emirates", "SA" to "Saudi Arabia",
+    "PK" to "Pakistan", "BD" to "Bangladesh", "NP" to "Nepal", "LK" to "Sri Lanka",
+    "ID" to "Indonesia", "PH" to "Philippines", "MY" to "Malaysia", "SG" to "Singapore",
+    "TH" to "Thailand", "VN" to "Vietnam", "JP" to "Japan", "KR" to "South Korea",
+    "CN" to "China", "TW" to "Taiwan", "HK" to "Hong Kong", "DE" to "Germany",
+    "FR" to "France", "ES" to "Spain", "IT" to "Italy", "PT" to "Portugal",
+    "NL" to "Netherlands", "SE" to "Sweden", "NO" to "Norway", "DK" to "Denmark",
+    "PL" to "Poland", "UA" to "Ukraine", "RU" to "Russia", "TR" to "Turkey",
+    "EG" to "Egypt", "NG" to "Nigeria", "KE" to "Kenya", "GH" to "Ghana",
+    "ZA" to "South Africa", "BR" to "Brazil", "MX" to "Mexico", "AR" to "Argentina",
+    "CL" to "Chile", "CO" to "Colombia", "PE" to "Peru",
+)
+
+private fun countryNameFor(code: String): String =
+    recommendationCountries.firstOrNull { it.first == normalizeCountryCode(code) }?.second
+        ?: "Auto (system locale)"
+
+private fun countryCodeFor(name: String): String =
+    recommendationCountries.firstOrNull { it.second == name }?.first ?: ""
+
 @Composable
 private fun TracksSettings(s: UiSettings, model: AppModel, toast: (String) -> Unit) {
+    SettingDropdown(
+        "Recommendation country",
+        "Country used for Home recommendations and Top chart. Changing it reloads your recommendations for that region.",
+        recommendationCountries.map { it.second },
+        countryNameFor(s.recommendationCountry),
+    ) { label ->
+        s.recommendationCountry = countryCodeFor(label)
+        toast("Recommendations country: $label")
+    }
+    SettingDropdown(
+        "Cover resolution",
+        "Fetch higher-quality artwork for album art, now playing and downloads. 1500 px is the default; 2000 px uses the largest source available.",
+        listOf("600 × 600 (Standard)", "1080 × 1080 (High)", "1500 × 1500 (Extra high)", "2000 × 2000 (Maximum)"),
+        coverLabel(s.coverMaxPx),
+    ) { v -> s.coverMaxPx = coverPx(v) }
     SettingSwitch("Show artists in search", null, s.showArtistsInSearch) { s.showArtistsInSearch = it }
     SettingSwitch("Classic rounded track cards", "Use rounder 20px corners and press animation on track rows", s.roundedCards) { s.roundedCards = it }
     SettingSwitch("Show My files tab", null, s.showMyFilesTab) { s.showMyFilesTab = it }
-    SettingSwitch("Show Albums tab", "Display saved albums in the sidebar and album page", s.showAlbumsTab) { s.showAlbumsTab = it }
     SettingSwitch("Like all album tracks when saving album", "Automatically add all tracks of an album to favorites when saving it", s.flag("likeAllAlbum", false)) { s.setFlag("likeAllAlbum", it) }
     SettingButton("Blocked artists & tracks", "Blocked items are hidden from recommendations and auto-skipped", "Manage", primary = false) {
         toast("Blocked artists & tracks are not available in Core yet")
@@ -1142,13 +1199,17 @@ private fun StorageSettings(
         RiffPrimaryButton("Download", onClick = { toast("Tools are managed by Core; run Diagnostics in About to check yt-dlp / ffmpeg") })
     }
     SettingAction("Offline library", "${model.downloads.size} downloaded track(s)") {
-        RiffOutlineButton("Clear", onClick = { toast("Offline library clearing is not available in Core yet") })
+        RiffOutlineButton("Open", onClick = {
+            model.closeSettings()
+            model.resetTo("downloads")
+        })
     }
     SettingAction("Music folder", "~/.infi-g/data") {
         RiffOutlineButton("Change", onClick = { toast("The music folder is fixed to ~/.infi-g in Core") })
     }
-    val dlDir = model.coreSettings.downloadDir ?: "Default (inside ~/.infi-g)"
+    val dlDir = model.downloadFolderPath()
     SettingAction("Download folder", dlDir) {
+        RiffOutlineButton("Open", onClick = { model.openDownloadFolder() })
         RiffOutlineButton("Change", onClick = {
             val dir = chooseDirectory(model.coreSettings.downloadDir?.let { File(it) })
             if (dir != null) {

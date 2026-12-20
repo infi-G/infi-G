@@ -487,6 +487,24 @@ pub fn select(query: &LyricsQuery, candidates: &[LyricsCandidate]) -> (Selection
         .collect();
 
     if eligible.is_empty() {
+        // YouTube Music returns lyrics for the exact video id, so its
+        // plain text is bound to this track. Static text cannot earn
+        // timing/length points and therefore stays under the general
+        // winning minimum; accept the best gate-passing bound candidate.
+        if let Some(bound) = scored
+            .iter()
+            .filter(|item| item.candidate.provider == "ytm")
+            .max_by_key(|item| item.breakdown.total)
+            .cloned()
+        {
+            return (
+                Selection::Won {
+                    winner: bound,
+                    runner_up: None,
+                },
+                std::mem::take(&mut scored),
+            );
+        }
         let below_minimum = scored.len();
         return (
             Selection::NoLyrics {
@@ -752,6 +770,27 @@ mod tests {
         let (selection, scored) = select(&q, &[weak_candidate]);
         assert!(scored[0].breakdown.total < MIN_WINNING_TOTAL, "got {:?}", scored[0].breakdown);
         assert!(matches!(selection, Selection::NoLyrics { below_minimum: 1, .. }));
+    }
+
+    #[test]
+    fn bound_ytm_plain_lyrics_win_below_the_general_minimum() {
+        let q = query();
+        let mut static_lyrics = timed_lyrics("ytm", None, 10, 200_000);
+        for line in &mut static_lyrics.lines {
+            line.start_ms = None;
+            line.end_ms = None;
+        }
+        static_lyrics.granularity = LyricsGranularity::Static;
+        let mut bound = candidate("ytm", None, static_lyrics);
+        bound.artist = None;
+        bound.album = None;
+        let (selection, scored) = select(&q, &[bound]);
+        assert!(scored[0].breakdown.total < MIN_WINNING_TOTAL);
+        let Selection::Won { winner, runner_up } = selection else {
+            panic!("expected bound ytm lyrics to win");
+        };
+        assert_eq!(winner.candidate.provider, "ytm");
+        assert!(runner_up.is_none());
     }
 
     #[test]

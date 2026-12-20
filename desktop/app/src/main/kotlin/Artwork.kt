@@ -25,6 +25,8 @@ object Artwork {
 
     fun cached(url: String): ImageBitmap? = cache[url]
 
+    fun isFailed(url: String?): Boolean = url != null && failed.contains(url)
+
     suspend fun load(url: String): ImageBitmap? {
         cache[url]?.let { return it }
         if (failed.contains(url)) return null
@@ -42,6 +44,7 @@ object Artwork {
                 }
                 val img = javax.imageio.ImageIO.read(bytes.inputStream()) ?: error("decode failed")
                 val bmp = img.toComposeImageBitmap()
+                if (cache.size >= 48) cache.clear()
                 cache[url] = bmp
                 palettes[url] = extractPalette(img)
                 bmp
@@ -108,3 +111,85 @@ fun rememberArtwork(url: String?): ImageBitmap? {
     }
     return bitmap
 }
+
+// Riff 0.8.2 upgradeArtworkUrl: rewrite provider CDN thumbnails to a
+// requested square size instead of displaying the 100px search version.
+private val GOOGLE_SIZE = Regex("=w\\d+-h\\d+[^&?]*")
+private val APPLE_SIZE = Regex("/(\\d{2,4})x(\\d{2,4})(bb|cc|sr)?\\.(jpg|jpeg|png|webp)", RegexOption.IGNORE_CASE)
+private val DEEZER_SIZE = Regex("/picture/([^/]+)/\\d+x\\d+-", RegexOption.IGNORE_CASE)
+private val SOUNDCLOUD_SIZE = Regex("-(?:large|t\\d+x\\d+|crop)\\.(jpg|jpeg|png)", RegexOption.IGNORE_CASE)
+private val YTIMG_LOW = Regex("/(?:default|mqdefault|sddefault|hqdefault)\\.jpg", RegexOption.IGNORE_CASE)
+
+/** Upgrade a cover URL to [maxPx] × [maxPx], capped at 2000. */
+fun upgradeCoverUrl(url: String?, maxPx: Int = 1500): String? {
+    if (url.isNullOrBlank()) return null
+    val px = maxPx.coerceIn(300, 2000)
+    var out = url.trim()
+    if (out.contains("googleusercontent.com") || out.contains("ggpht.com")) {
+        if (GOOGLE_SIZE.containsMatchIn(out)) out = GOOGLE_SIZE.replace(out, "=w$px-h$px-l90-rj")
+    }
+    if (APPLE_SIZE.containsMatchIn(out)) {
+        out = APPLE_SIZE.replace(out) { m ->
+            val ext = m.groupValues[4].lowercase()
+            val mode = m.groupValues[3].ifBlank { "bb" }
+            "/${px}x${px}$mode.$ext"
+        }
+    }
+    if (DEEZER_SIZE.containsMatchIn(out)) {
+        out = DEEZER_SIZE.replace(out) { m -> "/picture/${m.groupValues[1]}/${px}x$px-" }
+    }
+    if (SOUNDCLOUD_SIZE.containsMatchIn(out)) {
+        val scPx = minOf(px, 1080)
+        out = SOUNDCLOUD_SIZE.replace(out) { m -> "-t${scPx}x$scPx.${m.groupValues[1].lowercase()}" }
+    }
+    if (out.contains("i.ytimg.com/vi/") && YTIMG_LOW.containsMatchIn(out)) {
+        out = YTIMG_LOW.replace(out, "/maxresdefault.jpg")
+    }
+    return out
+}
+
+/** Per-track cover overrides fetched from Core's metadata chain. */
+object CoverArtwork {
+    val overrides: MutableMap<String, String> = java.util.concurrent.ConcurrentHashMap() // thread-safe; avoids Compose snapshot creation during composition
+}
+
+data class CoverArtworkState(val bitmap: ImageBitmap?, val loading: Boolean)
+
+/** Display artwork at the cover resolution from Settings, preferring an
+ *  override fetched for this track. Falls back to the original URL when the
+ *  upgraded CDN size is unavailable. [CoverArtworkState.loading] drives the
+ *  skeleton shimmer on cover tiles while the image is downloading. */
+@Composable
+fun rememberCoverArtworkState(url: String?, key: String?, maxPx: Int): CoverArtworkState {
+    val source = key?.let { CoverArtwork.overrides[it] } ?: url
+    val upgraded = remember(source, maxPx) { upgradeCoverUrl(source, maxPx) }
+    var bitmap by remember(upgraded) { mutableStateOf(upgraded?.let { Artwork.cached(it) }) }
+    var loading by remember(upgraded) {
+        mutableStateOf(upgraded != null && bitmap == null && !Artwork.isFailed(upgraded))
+    }
+    LaunchedEffect(upgraded, source) {
+        if (upgraded == null) {
+            bitmap = null
+            loading = false
+            return@LaunchedEffect
+        }
+        val cached = Artwork.cached(upgraded)
+        if (cached != null) {
+            bitmap = cached
+            loading = false
+            return@LaunchedEffect
+        }
+        loading = !Artwork.isFailed(upgraded)
+        var loaded = Artwork.load(upgraded)
+        if (loaded == null && source != null && upgraded != source) {
+            loaded = Artwork.load(source)
+        }
+        bitmap = loaded
+        loading = false
+    }
+    return CoverArtworkState(bitmap, loading)
+}
+
+@Composable
+fun rememberCoverArtwork(url: String?, key: String?, maxPx: Int): ImageBitmap? =
+    rememberCoverArtworkState(url, key, maxPx).bitmap

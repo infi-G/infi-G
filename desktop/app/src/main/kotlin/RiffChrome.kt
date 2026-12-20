@@ -85,16 +85,7 @@ fun RiffTitleBar(awtWindow: java.awt.Frame, onClose: () -> Unit, onMiniPlayer: (
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.End,
     ) {
-        Spacer(Modifier.weight(1f).height(32.dp).pointerInput(awtWindow) {
-            detectDragGestures { change, dragAmount ->
-                change.consume()
-                val loc = awtWindow.location
-                awtWindow.location = java.awt.Point(
-                    loc.x + dragAmount.x.roundToInt(),
-                    loc.y + dragAmount.y.roundToInt(),
-                )
-            }
-        })
+        Spacer(Modifier.weight(1f).height(32.dp).windowDrag(awtWindow))
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
             RiffIconButton(RiffIcons.pip, onClick = onMiniPlayer, size = 30.dp, iconSize = 14.dp, tint = Tokens.OnSurfaceVariant)
             RiffIconButton(RiffIcons.minus, onClick = { awtWindow.setState(java.awt.Frame.ICONIFIED) }, size = 30.dp, iconSize = 14.dp, tint = Tokens.OnSurfaceVariant)
@@ -325,13 +316,10 @@ private fun SidebarRow(
                 maxLines = 1, overflow = TextOverflow.Ellipsis,
             )
             if (subtitle != null) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Icon(RiffIcons.pin, null, Modifier.size(11.dp), tint = Tokens.OnSurfaceVariant)
-                    Text(
-                        subtitle, color = Tokens.OnSurfaceVariant, fontSize = 12.5.sp,
-                        maxLines = 1, overflow = TextOverflow.Ellipsis,
-                    )
-                }
+                Text(
+                    subtitle, color = Tokens.OnSurfaceVariant, fontSize = 12.5.sp,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis,
+                )
             }
         }
     }
@@ -345,21 +333,15 @@ fun RiffSidebar(
     onOpenPresets: () -> Unit,
     onNewPlaylist: () -> Unit,
     onOpenPlaylist: (PlaylistUi) -> Unit,
+    width: Dp = 288.dp,
 ) {
-    val settings = LocalRiffSettings.current
-    var tab by remember { mutableStateOf("Playlists") }
-    val showAlbums = settings?.showAlbumsTab ?: true
-
-    Box(Modifier.width(288.dp).fillMaxHeight().background(RiffPanelBg)) {
+    Box(Modifier.width(width).fillMaxHeight().background(RiffPanelBg)) {
         Column(
             Modifier.fillMaxSize().padding(start = 12.dp, end = 12.dp, top = 12.dp, bottom = 8.dp),
         ) {
             SidebarColumnContent(
                 model = model,
                 onRadio = { model.playRadio() },
-                tab = tab,
-                showAlbums = showAlbums,
-                onTab = { tab = it },
                 onDiscover = onDiscover,
                 onOpenPresets = onOpenPresets,
                 onNewPlaylist = onNewPlaylist,
@@ -374,9 +356,6 @@ fun RiffSidebar(
 private fun ColumnScope.SidebarColumnContent(
     model: AppModel,
     onRadio: () -> Unit,
-    tab: String,
-    showAlbums: Boolean,
-    onTab: (String) -> Unit,
     onDiscover: () -> Unit,
     onOpenPresets: () -> Unit,
     onNewPlaylist: () -> Unit,
@@ -386,13 +365,13 @@ private fun ColumnScope.SidebarColumnContent(
     Spacer(Modifier.height(8.dp))
 
     val libSettings = LocalRiffSettings.current
-    val navOrder = libSettings?.value("sidebarOrder", "discover,favorites,albums,local,history,queue")
-        ?: "discover,favorites,albums,local,history,queue"
+    val navOrder = libSettings?.value("sidebarOrder", "discover,albums,local,downloads,history,queue")
+        ?: "discover,albums,local,downloads,history,queue"
     val navItems = listOf(
         Triple("discover", "Home", RiffIcons.home),
-        Triple("favorites", "Favorites", RiffIcons.heart),
         Triple("albums", "Albums", RiffIcons.disc),
         Triple("local", "My files", RiffIcons.folder),
+        Triple("downloads", "Downloads", RiffIcons.download),
         Triple("history", "History", RiffIcons.clock),
         Triple("queue", "Queue", RiffIcons.queue),
     ).sortedBy { item ->
@@ -425,54 +404,28 @@ private fun ColumnScope.SidebarColumnContent(
         }
     }
     Column(Modifier.weight(1f).fillMaxWidth()) {
-        // .sb-horiz-tabs
+        // Playlists section (Favorites are Liked songs; Albums and Queue are in the main nav).
         Row(
             Modifier
                 .fillMaxWidth()
                 .height(38.dp)
                 .padding(start = 4.dp, end = 4.dp, top = 2.dp)
-                .border(width = 1.dp, color = Tokens.OutlineVariant.copy(alpha = 0.55f), shape = RoundedCornerShape(0.dp))
-                .padding(top = 0.dp),
+                .border(width = 1.dp, color = Tokens.OutlineVariant.copy(alpha = 0.55f), shape = RoundedCornerShape(0.dp)),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            val tabs = buildList {
-                add("Playlists")
-                if (showAlbums) add("Albums")
-                add("Queue")
-            }
-            tabs.forEach { t ->
-                val active = t == tab
+            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                Text(
+                    "Playlists", color = Tokens.OnSurface, fontSize = 12.5.sp,
+                    fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center, maxLines = 1,
+                )
                 Box(
                     Modifier
-                        .weight(1f)
-                        .fillMaxHeight()
-                        .clip(RoundedCornerShape(topStart = 12.dp, topEnd = 12.dp))
-                        .background(if (active) Tokens.OnSurface.copy(alpha = 0.10f) else Color.Transparent)
-                        .clickable(
-                            interactionSource = remember { MutableInteractionSource() },
-                            indication = null,
-                        ) { onTab(t) },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text(
-                        t,
-                        color = if (active) Tokens.OnSurface else Tokens.OnSurfaceVariant,
-                        fontSize = 12.5.sp,
-                        fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
-                        textAlign = TextAlign.Center,
-                        maxLines = 1,
-                    )
-                    if (active) {
-                        Box(
-                            Modifier
-                                .align(Alignment.BottomCenter)
-                                .width(32.dp)
-                                .height(3.dp)
-                                .clip(RoundedCornerShape(topStart = 3.dp, topEnd = 3.dp))
-                                .background(Tokens.OnSurface),
-                        )
-                    }
-                }
+                        .align(Alignment.BottomCenter)
+                        .width(32.dp)
+                        .height(3.dp)
+                        .clip(RoundedCornerShape(topStart = 3.dp, topEnd = 3.dp))
+                        .background(Tokens.OnSurface),
+                )
             }
         }
 
@@ -484,120 +437,38 @@ private fun ColumnScope.SidebarColumnContent(
                 .padding(start = 2.dp, end = 2.dp, top = 6.dp, bottom = 14.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            when (tab) {
-                "Albums" -> {
-                    if (libSettings?.showMyFilesTab != false) {
-                        SidebarRow(
-                            title = "My files",
-                            subtitle = "${model.localTracks.size} files",
-                            active = model.view == "local",
-                            onClick = { model.resetTo("local") },
-                        ) {
-                            Box(
-                                Modifier.size(60.dp).clip(RoundedCornerShape(14.dp)).background(Tokens.High),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Icon(RiffIcons.folder, null, Modifier.size(26.dp), tint = Tokens.OnSurfaceVariant)
-                            }
-                        }
-                    }
-                    if (model.savedAlbums.isEmpty()) {
-                        SidebarSectionLabel("No saved albums yet")
-                    }
-                    model.savedAlbums.forEachIndexed { i, a ->
-                        SidebarRow(
-                            index = i + 1,
-                            title = a.title,
-                            subtitle = a.artist ?: "Album",
-                            active = model.view == "album" && model.albumDetail?.browseId == a.browseId,
-                            onClick = { model.openAlbum(a.browseId) },
-                        ) {
-                            RiffArtwork(url = a.thumb, fallbackKey = "album:" + a.browseId, size = 60.dp, radius = 14.dp, iconSize = 24.dp)
-                        }
-                    }
+            // Liked songs is the single Favorites entry.
+            SidebarRow(
+                title = "Liked songs",
+                subtitle = "${model.liked.size} songs",
+                active = model.view == "favorites",
+                onClick = { model.resetTo("favorites") },
+            ) {
+                Box(
+                    Modifier
+                        .size(60.dp)
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(Tokens.PrimaryContainer),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(RiffIcons.heartFilled, null, Modifier.size(26.dp), tint = Tokens.OnPrimaryContainer)
                 }
-                "Queue" -> {
-                    val curIdx = model.queue.indexOfFirst { it.id == model.currentId }
-                    val hasNow = model.current != null
-                    val upcoming = if (curIdx >= 0) model.queue.drop(curIdx + 1) else model.queue
-                    if (!hasNow && upcoming.isEmpty() && model.recent.isEmpty()) {
-                        SidebarSectionLabel("Queue is empty")
-                    }
-                    if (hasNow) {
-                        SidebarSectionLabel("Now playing")
-                        model.current?.let { t ->
-                            SidebarRow(
-                                title = t.title,
-                                subtitle = t.artist,
-                                active = true,
-                                onClick = { model.togglePlay() },
-                            ) {
-                                RiffArtwork(url = t.art, fallbackKey = t.id, size = 60.dp, radius = 14.dp, iconSize = 22.dp)
-                            }
-                        }
-                    }
-                    if (upcoming.isNotEmpty()) {
-                        SidebarSectionLabel("Next up")
-                        val base = if (curIdx >= 0) curIdx + 1 else 0
-                        upcoming.take(40).forEachIndexed { i, q ->
-                            SidebarRow(
-                                title = q.title,
-                                subtitle = q.artist,
-                                onClick = { model.playQueueIndex(base + i) },
-                            ) {
-                                RiffArtwork(url = q.art, fallbackKey = q.id, size = 60.dp, radius = 14.dp, iconSize = 22.dp)
-                            }
-                        }
-                    }
-                    if (model.recent.isNotEmpty()) {
-                        SidebarSectionLabel("Recently played", onClick = { model.resetTo("history") })
-                        model.recent.take(20).forEachIndexed { i, t ->
-                            SidebarRow(
-                                title = t.title,
-                                subtitle = t.artist,
-                                onClick = { model.playList(model.recent, i) },
-                            ) {
-                                RiffArtwork(url = t.art, fallbackKey = t.id, size = 60.dp, radius = 14.dp, iconSize = 22.dp)
-                            }
-                        }
-                    }
-                }
-                else -> {
-                    // Liked songs pinned row
-                    SidebarRow(
-                        title = "Liked songs",
-                        subtitle = "${model.liked.size} songs",
-                        active = model.view == "favorites",
-                        onClick = { model.resetTo("favorites") },
-                    ) {
-                        Box(
-                            Modifier
-                                .size(60.dp)
-                                .clip(RoundedCornerShape(14.dp))
-                                .background(Tokens.PrimaryContainer),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Icon(RiffIcons.heartFilled, null, Modifier.size(26.dp), tint = Tokens.OnPrimaryContainer)
-                        }
-                    }
-                    model.playlists.forEachIndexed { i, p ->
-                        SidebarRow(
-                            index = i + 1,
-                            title = p.title,
-                            subtitle = when (p.source) {
-                                "liked" -> "Liked songs"
-                                "local" -> "Local playlist"
-                                else -> p.description?.takeIf { it.isNotBlank() } ?: "Playlist"
-                            },
-                            active = model.view == "playlist-detail" && model.openPlaylist?.id == p.id,
-                            onClick = { onOpenPlaylist(p) },
-                        ) {
-                            RiffArtwork(
-                                url = null, fallbackKey = "playlist:" + p.id + ":" + p.title,
-                                size = 60.dp, radius = 14.dp, iconSize = 24.dp,
-                            )
-                        }
-                    }
+            }
+            model.playlists.filter { !it.isLiked && it.source != "liked" }.forEachIndexed { i, p ->
+                SidebarRow(
+                    index = i + 1,
+                    title = p.title,
+                    subtitle = when (p.source) {
+                        "local" -> "Local playlist"
+                        else -> p.description?.takeIf { it.isNotBlank() } ?: "Playlist"
+                    },
+                    active = model.view == "playlist-detail" && model.openPlaylist?.id == p.id,
+                    onClick = { onOpenPlaylist(p) },
+                ) {
+                    RiffArtwork(
+                        url = null, fallbackKey = "playlist:" + p.id + ":" + p.title,
+                        size = 60.dp, radius = 14.dp, iconSize = 24.dp,
+                    )
                 }
             }
         }

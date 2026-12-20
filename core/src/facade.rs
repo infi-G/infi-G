@@ -535,6 +535,24 @@ impl Core {
         self.player.lock().expect("player lock").load(track_id.to_owned(), url.to_owned());
     }
 
+    /// Load a user-owned local audio file (downloaded track or My files
+    /// entry) in place: no network resolve, no spool copy, and the file is
+    /// left untouched when playback stops.
+    pub fn player_load_local(&self, track_id: &str, path: &str) -> Result<(), AppError> {
+        if !std::path::Path::new(path).is_file() {
+            return Err(AppError::permanent(
+                ErrorSource::Playback,
+                format!("local file not found: {path}"),
+                None,
+            ));
+        }
+        self.player.lock().expect("player lock").load(
+            track_id.to_owned(),
+            format!("local-file://{path}"),
+        );
+        Ok(())
+    }
+
     /// Resolve a track id to a stream URL through the chain (using
     /// the stream cache) without loading the player. Used by the
     /// download flow, which needs the URL directly.
@@ -1031,6 +1049,20 @@ impl Core {
         self.run(async move { service.feed(kind).await }).await
     }
 
+    /// Select the country used for recommendations (`gl`). `None` or an empty
+    /// string removes the override and falls back to the system locale.
+    pub async fn browse_set_region(&self, region: Option<&str>) -> Result<(), AppError> {
+        let db = self.db.clone();
+        let region = region
+            .map(|value| value.trim().to_ascii_uppercase())
+            .filter(|value| !value.is_empty());
+        self.run(async move {
+            crate::db::set_setting(&db, "region", region.as_deref()).await?;
+            crate::db::browse_cache_clear(&db).await
+        })
+        .await
+    }
+
     /// Full album page from a YouTube Music browse id (`MPREb_…`).
     pub async fn browse_album(
         &self,
@@ -1184,6 +1216,39 @@ impl Core {
         .await
     }
 
+    /// Record a play in History as soon as playback starts (history only,
+    /// no scrobble event).
+    pub async fn library_record_play(
+        &self,
+        track_id: &str,
+        duration_ms: i64,
+    ) -> Result<(), AppError> {
+        let db = self.db.clone();
+        let owned = track_id.to_owned();
+        let now = self.now();
+        self.run(async move {
+            crate::library::store::record_history_play(&db, &owned, now, duration_ms).await
+        })
+        .await
+    }
+
+    /// Delete every row in History.
+    pub async fn library_clear_history(&self) -> Result<u64, AppError> {
+        let db = self.db.clone();
+        self.run(async move { crate::library::store::clear_history(&db).await }).await
+    }
+
+    /// All local files persisted in the library (My files).
+    pub async fn library_local_tracks(&self) -> Result<Vec<LibraryTrack>, AppError> {
+        let db = self.db.clone();
+        self.run(async move { crate::library::store::list_local_tracks(&db).await }).await
+    }
+
+    /// Read embedded tags and duration from one local audio file.
+    pub fn local_inspect_file(&self, path: &str) -> Result<crate::library::local::LocalFileInfo, AppError> {
+        crate::library::local::inspect_file(std::path::Path::new(path))
+    }
+
 
     pub async fn library_update_playlist(
         &self,
@@ -1240,6 +1305,12 @@ impl Core {
     pub async fn downloads_list(&self) -> Result<Vec<crate::downloads::DownloadJob>, AppError> {
         let service = Arc::clone(&self.downloads);
         self.run(async move { service.list_jobs().await }).await
+    }
+
+    pub async fn downloads_delete(&self, track_id: &str) -> Result<bool, AppError> {
+        let service = Arc::clone(&self.downloads);
+        let owned = track_id.to_owned();
+        self.run(async move { service.delete_job(&owned).await }).await
     }
 
     pub async fn downloads_download(

@@ -376,11 +376,37 @@ impl MusicSearch {
 
     /// Full artist page for a channel/artist id (`UC…`, `MPLA…`).
     pub async fn artist(&self, browse_id: &str) -> Result<ArtistDetail, AppError> {
-        let page = self
+        let mut page = self
             .session
             .get_music_artist(browse_id)
             .await
             .map_err(|error| classify_search(browse_id, error))?;
+        // Artist "Popular songs" rows sometimes arrive without a duration.
+        // The shelf's playlist carries the same tracks with durations, so
+        // fill any missing values from one playlist fetch.
+        if page.top_songs.iter().any(|track| track.duration_ms.unwrap_or(0) == 0) {
+            if let Some(playlist_id) = page.songs_playlist_id.clone() {
+                if let Ok(view) = self.session.get_music_playlist_details(&playlist_id).await {
+                    let durations: std::collections::HashMap<String, u64> = view
+                        .tracks
+                        .iter()
+                        .filter_map(|track| {
+                            track
+                                .duration_ms
+                                .filter(|ms| *ms > 0)
+                                .map(|ms| (track.video_id.clone(), ms))
+                        })
+                        .collect();
+                    for track in &mut page.top_songs {
+                        if track.duration_ms.unwrap_or(0) == 0 {
+                            if let Some(ms) = durations.get(&track.video_id) {
+                                track.duration_ms = Some(*ms);
+                            }
+                        }
+                    }
+                }
+            }
+        }
         Ok(artist_detail(page))
     }
 

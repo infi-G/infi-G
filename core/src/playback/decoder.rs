@@ -64,6 +64,8 @@ const MAX_REFRESHES: u32 = 2;
 #[derive(Debug)]
 pub struct Spool {
     path: PathBuf,
+    /// False for user-owned local files: playback must never delete them.
+    owned: bool,
 }
 
 impl Spool {
@@ -74,6 +76,9 @@ impl Spool {
 
 impl Drop for Spool {
     fn drop(&mut self) {
+        if !self.owned {
+            return;
+        }
         if let Err(error) = fs::remove_file(&self.path) {
             if error.kind() != io::ErrorKind::NotFound {
                 tracing::warn!(
@@ -379,7 +384,7 @@ impl SpoolDownload {
                 AppError::permanent(ErrorSource::Playback, error.to_string(), None)
             })?;
 
-        let spool = Arc::new(Spool { path: temp_path() });
+        let spool = Arc::new(Spool { path: temp_path(), owned: true });
 
         let file = File::create(spool.path()).map_err(|error| {
             AppError::permanent(
@@ -860,6 +865,22 @@ impl DecodedStream {
         let (spool, spooled_bytes) = spool(url, track_id, refresher, cancel)?;
 
         Self::open_spooled(spool, spooled_bytes)
+    }
+
+    /// Open a user-owned local audio file (download or My files entry)
+    /// directly from disk. Playback must not delete the file.
+    pub fn open_local(path: &Path) -> Result<Self, AppError> {
+        let file = File::open(path).map_err(|error| {
+            AppError::permanent(
+                ErrorSource::Playback,
+                format!("cannot open local file {}: {error}", path.display()),
+                None,
+            )
+        })?;
+        let len = file.metadata().map(|meta| meta.len()).unwrap_or(0);
+        let stream = MediaSourceStream::new(Box::new(file), Default::default());
+        let spool = Arc::new(Spool { path: path.to_path_buf(), owned: false });
+        Self::from_source(stream, spool, len)
     }
 
     /// Open a spool that is complete on disk.
@@ -1497,7 +1518,7 @@ mod tests {
         fs::write(&path, b"audio").expect("write");
 
         {
-            let spool = Spool { path: path.clone() };
+            let spool = Spool { path: path.clone(), owned: true };
             assert!(spool.path().exists());
         }
 

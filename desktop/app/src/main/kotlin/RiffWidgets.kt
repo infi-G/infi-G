@@ -33,11 +33,14 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material3.Icon
@@ -382,9 +385,11 @@ fun RiffDropdown(
             ) {
                 Column(
                     Modifier
-                        .widthIn(min = menuMinWidth)
+                        .widthIn(min = menuMinWidth, max = 320.dp)
+                        .heightIn(max = 340.dp)
                         .clip(RoundedCornerShape(18.dp))
                         .background(Color(0xFF141418))
+                        .verticalScroll(rememberScrollState())
                         .padding(6.dp),
                 ) {
                     options.forEach { opt ->
@@ -593,19 +598,23 @@ fun RiffArtwork(
     iconTint: Color? = null,
 ) {
     val shape = if (round) CircleShape else RoundedCornerShape(radius)
-    val bitmap = rememberArtwork(url)
+    val coverPx = LocalRiffSettings.current?.coverMaxPx ?: 1500
+    val art = rememberCoverArtworkState(url, fallbackKey, coverPx)
     // Riff cover placeholder: flat surface-container-highest with a music-note
     // icon (.sp-tile-cover / .sp-card-cover-empty), never a coloured gradient.
+    // While the real cover is still downloading the tile carries the shimmer.
     val base = modifier
         .then(if (size != null) Modifier.size(size) else Modifier)
         .clip(shape)
         .background(Tokens.Highest)
     Box(base, contentAlignment = Alignment.Center) {
-        if (bitmap != null) {
+        if (art.bitmap != null) {
             Image(
-                bitmap = bitmap, contentDescription = null,
+                bitmap = art.bitmap, contentDescription = null,
                 contentScale = ContentScale.Crop, modifier = Modifier.matchParentSize(),
             )
+        } else if (art.loading) {
+            Box(Modifier.matchParentSize().riffShimmer())
         } else {
             Icon(
                 RiffIcons.music, null, Modifier.size(iconSize),
@@ -651,10 +660,12 @@ fun RiffLoading(modifier: Modifier = Modifier) {
 }
 
 data class RiffMenuItem(
-    val label: String,
+    val label: String = "",
     val icon: ImageVector? = null,
     val active: Boolean = false,
-    val onClick: () -> Unit,
+    val divider: Boolean = false,
+    val danger: Boolean = false,
+    val onClick: () -> Unit = {},
 )
 
 /** Riff `.riff-ctx-menu`: dark rounded popup for track actions. */
@@ -663,7 +674,7 @@ fun RiffContextMenu(
     expanded: Boolean,
     onDismiss: () -> Unit,
     items: List<RiffMenuItem>,
-    offset: IntOffset = IntOffset(24, 40),
+    offset: IntOffset = IntOffset(8, 40),
     alignment: Alignment = Alignment.TopStart,
 ) {
     if (!expanded || items.isEmpty()) return
@@ -675,40 +686,69 @@ fun RiffContextMenu(
     ) {
         Column(
             Modifier
-                .widthIn(min = 210.dp)
-                .clip(RoundedCornerShape(16.dp))
-                .background(Color(0xFF141418))
-                .padding(6.dp),
+                .width(240.dp)
+                .heightIn(max = 420.dp)
+                .clip(RoundedCornerShape(12.dp))
+                .background(Color(0xFF18181C))
+                .verticalScroll(rememberScrollState())
+                .padding(8.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
         ) {
             items.forEach { item ->
-                val src = remember { MutableInteractionSource() }
-                val hovered by src.collectIsHoveredAsState()
-                Row(
-                    Modifier
-                        .fillMaxWidth()
-                        .height(40.dp)
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(if (hovered) Tokens.OnSurface.copy(alpha = 0.07f) else Color.Transparent)
-                        .hoverable(src)
-                        .clickable(interactionSource = src, indication = null) {
-                            onDismiss()
-                            item.onClick()
+                if (item.divider) {
+                    Box(
+                        Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 10.dp, vertical = 4.dp)
+                            .height(1.dp)
+                            .background(Tokens.OutlineVariant.copy(alpha = 0.4f)),
+                    )
+                } else {
+                    val src = remember { MutableInteractionSource() }
+                    val hovered by src.collectIsHoveredAsState()
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .height(40.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(
+                                when {
+                                    hovered && item.danger -> Color(0x28FF5449)
+                                    hovered -> Tokens.OnSurface.copy(alpha = 0.10f)
+                                    else -> Color.Transparent
+                                },
+                            )
+                            .hoverable(src)
+                            .clickable(interactionSource = src, indication = null) {
+                                onDismiss()
+                                item.onClick()
+                            }
+                            .padding(horizontal = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        if (item.icon != null) {
+                            Icon(
+                                item.icon, null, Modifier.size(18.dp),
+                                tint = when {
+                                    item.danger && hovered -> Color(0xFFFFB4AB)
+                                    item.active -> Tokens.Primary
+                                    else -> Tokens.OnSurfaceVariant
+                                },
+                            )
                         }
-                        .padding(horizontal = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    if (item.icon != null) {
-                        Icon(
-                            item.icon, null, Modifier.size(16.dp),
-                            tint = if (item.active) Tokens.Primary else Tokens.OnSurfaceVariant,
+                        Text(
+                            item.label,
+                            color = when {
+                                item.danger && hovered -> Color(0xFFFFB4AB)
+                                item.active -> Tokens.Primary
+                                else -> Tokens.OnSurface
+                            },
+                            fontSize = 13.5.sp,
+                            fontWeight = if (item.active) FontWeight.SemiBold else FontWeight.Medium,
+                            maxLines = 1,
                         )
                     }
-                    Text(
-                        item.label, color = if (item.active) Tokens.Primary else Tokens.OnSurface,
-                        fontSize = 13.sp, fontWeight = if (item.active) FontWeight.SemiBold else FontWeight.Medium,
-                        maxLines = 1,
-                    )
                 }
             }
         }
@@ -735,19 +775,31 @@ fun RiffExplicitBadge() {
 
 val LocalRiffTrackMenu = staticCompositionLocalOf<((Track) -> List<RiffMenuItem>)?> { null }
 
-fun trackMenuItems(model: AppModel, track: Track): List<RiffMenuItem> {
-    val liked = model.likedIds.contains(track.id)
-    return listOf(
-        RiffMenuItem(
-            label = if (liked) "Remove from Favorites" else "Favorite",
-            icon = if (liked) RiffIcons.heartFilled else RiffIcons.heart,
-            active = liked,
-        ) { model.toggleLike(track) },
-        RiffMenuItem("Add to playlist", RiffIcons.plusList) { model.openAddToPlaylist(track) },
-        RiffMenuItem("Add to queue", RiffIcons.queue) { model.addToQueue(track) },
-        RiffMenuItem("Share link", RiffIcons.share) { model.shareTrack(track) },
-        RiffMenuItem("Download", RiffIcons.download) { model.downloadTrack(track) },
-    )
+fun trackMenuItems(model: AppModel, track: Track, showLike: Boolean = false): List<RiffMenuItem> {
+    val items = mutableListOf<RiffMenuItem>()
+    if (showLike) {
+        val liked = track.id in model.likedIds
+        items.add(
+            RiffMenuItem(
+                if (liked) "Unlike" else "Like",
+                if (liked) RiffIcons.heartFilled else RiffIcons.heart,
+            ) { model.toggleLike(track) },
+        )
+    }
+    items.add(RiffMenuItem("Add to playlist", RiffIcons.plusList) { model.openAddToPlaylist(track) })
+    items.add(RiffMenuItem("Play next", RiffIcons.next) { model.playNext(track) })
+    items.add(RiffMenuItem("Add to queue", RiffIcons.queue) { model.addToQueue(track) })
+    if (!track.album.isNullOrBlank()) {
+        items.add(RiffMenuItem("Open album", RiffIcons.disc) { model.openAlbumForTrack(track) })
+    }
+    if (track.artist.isNotBlank() && !track.artist.equals("Unknown artist", true)) {
+        items.add(RiffMenuItem("Go to artist", RiffIcons.person) { model.openArtistForTrack(track) })
+    }
+    items.add(RiffMenuItem(divider = true))
+    items.add(RiffMenuItem("Add to library", RiffIcons.library) { model.addToLibrary(track) })
+    items.add(RiffMenuItem("Share link", RiffIcons.share) { model.shareTrack(track) })
+    items.add(RiffMenuItem("Download", RiffIcons.download) { model.downloadTrack(track) })
+    return items
 }
 
 fun Modifier.riffSecondaryClick(onSecondary: () -> Unit): Modifier = this.pointerInput(Unit) {
@@ -774,6 +826,7 @@ fun RiffTrackRow(
     onMore: (() -> Unit)? = null,
     onRemove: (() -> Unit)? = null,
     durationText: String? = null,
+    customMenu: List<RiffMenuItem>? = null,
 ) {
     val settings = LocalRiffSettings.current
     val showExplicit = settings?.let { it.flag("showExplicitTag", true) } ?: true
@@ -782,7 +835,7 @@ fun RiffTrackRow(
     val hovered by src.collectIsHoveredAsState()
     val shape = RoundedCornerShape(if (rounded) 20.dp else 10.dp)
     val menuBuilder = LocalRiffTrackMenu.current
-    val menuItems = menuBuilder?.invoke(track) ?: emptyList()
+    val menuItems = customMenu ?: menuBuilder?.invoke(track) ?: emptyList()
     var menuOpen by remember { mutableStateOf(false) }
     Box(modifier) {
         Row(
@@ -1114,9 +1167,9 @@ fun Modifier.riffShimmer(): Modifier {
         val x = phase * w
         drawRect(
             brush = Brush.linearGradient(
-                colors = listOf(Color.Transparent, Color.White.copy(alpha = 0.08f), Color.Transparent),
-                start = Offset(x - w * 0.5f, 0f),
-                end = Offset(x + w * 0.5f, 0f),
+                colors = listOf(Color.Transparent, Color.White.copy(alpha = 0.12f), Color.Transparent),
+                start = Offset(x - w * 0.45f, 0f),
+                end = Offset(x + w * 0.45f, 0f),
             ),
         )
     }

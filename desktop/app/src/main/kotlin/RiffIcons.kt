@@ -24,6 +24,13 @@ object RiffIcons {
             addPath(PathParser().parsePathString("M15 16a3 3 0 1 0 6 0a3 3 0 1 0 -6 0Z").toNodes(), stroke = SolidColor(Color.Black), strokeLineWidth = 2.0f, strokeLineCap = StrokeCap.Round, strokeLineJoin = StrokeJoin.Round)
         }.build()
     }
+    val info: ImageVector by lazy {
+        ImageVector.Builder(name = "info", defaultWidth = 24.dp, defaultHeight = 24.dp, viewportWidth = 24.0f, viewportHeight = 24.0f).apply {
+            addPath(PathParser().parsePathString("M2 12a10 10 0 1 0 20 0a10 10 0 1 0 -20 0Z").toNodes(), stroke = SolidColor(Color.Black), strokeLineWidth = 2.0f, strokeLineCap = StrokeCap.Round, strokeLineJoin = StrokeJoin.Round)
+            addPath(PathParser().parsePathString("M12 16L12 11").toNodes(), stroke = SolidColor(Color.Black), strokeLineWidth = 2.0f, strokeLineCap = StrokeCap.Round, strokeLineJoin = StrokeJoin.Round)
+            addPath(PathParser().parsePathString("M12 8L12 8.01").toNodes(), stroke = SolidColor(Color.Black), strokeLineWidth = 2.0f, strokeLineCap = StrokeCap.Round, strokeLineJoin = StrokeJoin.Round)
+        }.build()
+    }
     val pip: ImageVector by lazy {
         ImageVector.Builder(name = "pip", defaultWidth = 24.dp, defaultHeight = 24.dp, viewportWidth = 24.0f, viewportHeight = 24.0f).apply {
             addPath(PathParser().parsePathString("M5 3h14a2 2 0 0 1 2 2v14a2 2 0 0 1 -2 2h-14a2 2 0 0 1 -2 -2v-14a2 2 0 0 1 2 -2Z").toNodes(), stroke = SolidColor(Color.Black), strokeLineWidth = 2.0f, strokeLineCap = StrokeCap.Round, strokeLineJoin = StrokeJoin.Round)

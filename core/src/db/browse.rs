@@ -99,6 +99,42 @@ pub async fn get_setting(db: &Database, key: &str) -> Result<Option<String>, App
         .map_err(|error| storage_error("settings read failed", error))
 }
 
+/// Write or remove one user-selectable setting (used by the country picker).
+/// `None` removes the row so locale resolution falls back to the system.
+pub async fn set_setting(db: &Database, key: &str, value: Option<&str>) -> Result<(), AppError> {
+    match value {
+        Some(value) => {
+            sqlx::query(
+                "INSERT INTO settings (key, value) VALUES (?1, ?2) \
+                 ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            )
+            .bind(key)
+            .bind(value)
+            .execute(db.writer())
+            .await
+            .map_err(|error| storage_error("settings write failed", error))?;
+        }
+        None => {
+            sqlx::query("DELETE FROM settings WHERE key = ?1")
+                .bind(key)
+                .execute(db.writer())
+                .await
+                .map_err(|error| storage_error("settings delete failed", error))?;
+        }
+    }
+    Ok(())
+}
+
+/// Drop every cached browse feed so the next Home/Charts load fetches fresh
+/// recommendations for the newly selected country.
+pub async fn browse_cache_clear(db: &Database) -> Result<(), AppError> {
+    sqlx::query("DELETE FROM browse_cache")
+        .execute(db.writer())
+        .await
+        .map_err(|error| storage_error("browse cache clear failed", error))?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -155,6 +191,17 @@ mod tests {
             .expect("get after remigrate")
             .expect("row survives");
         assert_eq!(row.feed_json, "{\"v\":1}");
+    }
+
+    #[tokio::test]
+    async fn set_setting_writes_replaces_and_removes_the_row() {
+        let db = temp_database().await;
+        set_setting(&db, "region", Some("IN")).await.expect("set");
+        assert_eq!(get_setting(&db, "region").await.expect("read"), Some("IN".to_owned()));
+        set_setting(&db, "region", Some("US")).await.expect("replace");
+        assert_eq!(get_setting(&db, "region").await.expect("read"), Some("US".to_owned()));
+        set_setting(&db, "region", None).await.expect("remove");
+        assert_eq!(get_setting(&db, "region").await.expect("read"), None);
     }
 
     #[tokio::test]

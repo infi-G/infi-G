@@ -10,6 +10,7 @@
 //! Cancellation is one atomic flag, set by `Stop`, by a newer `Load` and by
 //! engine shutdown. The engine never joins the loader.
 
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::sync::Arc;
@@ -217,6 +218,13 @@ fn acquire(
     progress: &Arc<Progress>,
     hand_over: &mut dyn FnMut(DecodedStream),
 ) -> Result<(), AppError> {
+    if let Some(path) = url.strip_prefix("local-file://") {
+        let stream = DecodedStream::open_local(Path::new(path))?;
+        progress.finish();
+        hand_over(stream);
+        return Ok(());
+    }
+
     let mut download = SpoolDownload::start(url, track_id, Some(Arc::clone(progress)))?;
     let mut handed_over = false;
 

@@ -410,6 +410,48 @@ pub async fn record_play(
     Ok(())
 }
 
+/// Record one play in history only (no scrobble event): called when a track
+/// starts, so History works before the track reaches its end.
+pub async fn record_history_play(
+    db: &Database,
+    track_id: &str,
+    played_at: i64,
+    duration_ms: i64,
+) -> Result<(), AppError> {
+    sqlx::query(
+        "INSERT INTO play_history (track_id, played_at, duration_ms, completed_ms, skipped) \
+         VALUES (?1, ?2, ?3, NULL, 0)",
+    )
+    .bind(track_id)
+    .bind(played_at)
+    .bind(duration_ms)
+    .execute(db.writer())
+    .await
+    .map_err(|error| storage_error("play history write failed", error))?;
+    Ok(())
+}
+
+/// Clear every stored play from History. Returns the deleted row count.
+pub async fn clear_history(db: &Database) -> Result<u64, AppError> {
+    let result = sqlx::query("DELETE FROM play_history")
+        .execute(db.writer())
+        .await
+        .map_err(|error| storage_error("play history clear failed", error))?;
+    Ok(result.rows_affected())
+}
+
+/// Every local file track in the library, oldest added first.
+pub async fn list_local_tracks(db: &Database) -> Result<Vec<LibraryTrack>, AppError> {
+    let rows = sqlx::query(&format!(
+        "SELECT {TRACK_COLUMNS} FROM tracks WHERE id LIKE 'local:%' \
+         ORDER BY created_at ASC, title COLLATE NOCASE ASC"
+    ))
+    .fetch_all(db.reader())
+    .await
+    .map_err(|error| storage_error("local tracks read failed", error))?;
+    Ok(rows.iter().map(track_from_row).collect())
+}
+
 /// Recently played, newest first (one row per play; de-duplication is a
 /// display concern).
 pub async fn list_recent(db: &Database, limit: u32) -> Result<Vec<RecentPlay>, AppError> {

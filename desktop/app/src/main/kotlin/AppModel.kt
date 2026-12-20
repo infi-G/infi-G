@@ -14,6 +14,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import java.awt.Desktop
 import java.io.File
 import javax.swing.SwingUtilities
 
@@ -28,7 +29,7 @@ data class Track(
     val explicit: Boolean = false,
     val art: String? = null,
 ) {
-    val duration: String get() = fmtTime(durationMs)
+    val duration: String get() = fmtDuration(durationMs)
 }
 
 fun fmtTime(ms: Long): String {
@@ -37,6 +38,9 @@ fun fmtTime(ms: Long): String {
     val s = totalSec % 60
     return if (m >= 60) "%d:%02d:%02d".format(m / 60, m % 60, s) else "%d:%02d".format(m, s)
 }
+
+/** Row duration label: never show a fake 0:00 before a length is known. */
+fun fmtDuration(ms: Long): String = if (ms <= 0) "--:--" else fmtTime(ms)
 
 private val fallbackStops = listOf(
     Color(0xFF8D5EF2) to Color(0xFF1DB954),
@@ -59,7 +63,7 @@ fun artUrlFor(id: String, thumb: String?): String? {
 }
 
 data class QueueUi(val id: String, val title: String, val artist: String, val durationMs: Long, val art: String? = null) {
-    val duration: String get() = fmtTime(durationMs)
+    val duration: String get() = fmtDuration(durationMs)
     fun toTrack() = Track(id, title, artist, durationMs = durationMs, art = art ?: artUrlFor(id, null))
 }
 
@@ -119,7 +123,24 @@ data class DownloadUi(
     val status: String,
     val error: String?,
     val size: Long,
+    val downloadedAt: Long = 0L,
+    val updatedAt: Long = 0L,
 )
+
+/** Tags and duration read from one local audio file by Core. */
+data class LocalAudioInfo(
+    val title: String? = null,
+    val artist: String? = null,
+    val album: String? = null,
+    val durationMs: Long = 0L,
+    val format: String? = null,
+    val bitrateKbps: Long? = null,
+)
+
+fun normalizeCountryCode(raw: String?): String {
+    val value = raw?.trim().orEmpty()
+    return if (value.length == 2 && value.all { it.isLetter() }) value.uppercase() else ""
+}
 
 data class LyricLineUi(val startMs: Long?, val text: String)
 
@@ -288,12 +309,19 @@ class AppModel {
     var likedIds by mutableStateOf<Set<String>>(emptySet())
     var recent by mutableStateOf<List<Track>>(emptyList())
     var playlists by mutableStateOf<List<PlaylistUi>>(emptyList())
+    var libraryLoading by mutableStateOf(false)
 
     // --- downloads
     var downloads by mutableStateOf<List<DownloadUi>>(emptyList())
+    var downloadsLoading by mutableStateOf(false)
+    var downloadInfo by mutableStateOf<Map<String, LocalAudioInfo>>(emptyMap())
     var downloadBusy by mutableStateOf<Set<String>>(emptySet())
     private val inFlightDownloads: MutableSet<String> =
         java.util.Collections.synchronizedSet(mutableSetOf())
+
+    // --- covers
+    var coverMaxPx by mutableStateOf(1500)
+    private val coverRequests: MutableSet<String> = java.util.Collections.synchronizedSet(mutableSetOf())
 
     // --- lyrics
     var lyrics by mutableStateOf<List<LyricLineUi>>(emptyList())
@@ -304,6 +332,7 @@ class AppModel {
     // --- core settings
     var coreSettings by mutableStateOf(CoreSettings())
     var health by mutableStateOf<String?>(null)
+    var recommendationCountry by mutableStateOf("")
 
     // ------------------------------------------------------------ lifecycle
 
@@ -312,6 +341,12 @@ class AppModel {
             try {
                 client.open()
                 runCatching { File(baseDir, "last-error.log").delete() }
+                val ui = readUiSettings()
+                val savedCountry = normalizeCountryCode(ui["recommendationCountry"])
+                recommendationCountry = savedCountry
+                runCatching {
+                    client.call("browse_set_region", mapOf("region" to savedCountry.takeIf { it.isNotBlank() }))
+                }
                 val version = client.call("core_version").str() ?: "?"
                 refreshSettingsBlocking()
                 refreshQueueBlocking()
@@ -334,7 +369,6 @@ class AppModel {
                     cur?.let { refreshCurrentFromQueueItem(it) }
                 }
                 // Restore the persisted volume + search history.
-                val ui = readUiSettings()
                 ui["volume"]?.toFloatOrNull()?.let { v ->
                     val clamped = v.coerceIn(0f, 1f)
                     SwingUtilities.invokeLater { volume = clamped }
@@ -347,6 +381,7 @@ class AppModel {
                 startPolling()
                 loadHome()
                 refreshLibrary()
+                refreshLocalTracks()
                 refreshDownloads()
                 loadSavedAlbums()
             } catch (t: Throwable) {
@@ -406,7 +441,7 @@ class AppModel {
         currentId = id
         if (t.durationMs > 0) durationMs = t.durationMs
         loadPalette(t)
-        loadLyricsAsync(t)
+        loadLyricsFor(t, isLocalPlayback(t.id))
     }
 
     private fun trackForId(id: String): Track? {
@@ -454,12 +489,18 @@ class AppModel {
                     val dur = p["duration_ms"].long()?.takeIf { it > 0 }
                     SwingUtilities.invokeLater {
                         if (pos != null) positionMs = pos
-                        if (dur != null) durationMs = dur
+                        if (dur != null) {
+                            durationMs = dur
+                            applyLoadedDuration(currentId, dur)
+                        }
                     }
                 }
                 "loaded" -> {
                     val dur = p["duration_ms"].long()?.takeIf { it > 0 }
-                    if (dur != null) SwingUtilities.invokeLater { durationMs = dur }
+                    if (dur != null) SwingUtilities.invokeLater {
+                        durationMs = dur
+                        applyLoadedDuration(currentId, dur)
+                    }
                 }
                 "state" -> {
                     val s = (p["state"].str() ?: return@let).lowercase()
@@ -492,6 +533,42 @@ class AppModel {
         o["HealthChanged"]?.obj()?.let { h ->
             val overall = h["overall"].str()
             if (overall != null) SwingUtilities.invokeLater { health = overall }
+        }
+    }
+
+    /** Fill in a real duration once Core opens the stream: current track,
+     *  queue item, cached metadata and open detail/search lists all update,
+     *  so rows stop showing "--:--" without replaying the stream. */
+    private fun applyLoadedDuration(id: String?, dur: Long) {
+        if (id == null || dur <= 0) return
+        known[id]?.let { if (it.durationMs != dur) known[id] = it.copy(durationMs = dur) }
+        if (current?.id == id && current?.durationMs != dur) current = current?.copy(durationMs = dur)
+        val qi = queue.indexOfFirst { it.id == id }
+        if (qi >= 0 && queue[qi].durationMs != dur) queue[qi] = queue[qi].copy(durationMs = dur)
+        searchResults?.let { sr ->
+            if (sr.songs.any { it.id == id && it.durationMs != dur }) {
+                searchResults = sr.copy(songs = sr.songs.map { if (it.id == id) it.copy(durationMs = dur) else it })
+            }
+        }
+        albumDetail?.let { ad ->
+            if (ad.tracks.any { it.id == id && it.durationMs != dur }) {
+                albumDetail = ad.copy(tracks = ad.tracks.map { if (it.id == id) it.copy(durationMs = dur) else it })
+            }
+        }
+        artistDetail?.let { ad ->
+            if (ad.topSongs.any { it.id == id && it.durationMs != dur }) {
+                artistDetail = ad.copy(topSongs = ad.topSongs.map { if (it.id == id) it.copy(durationMs = dur) else it })
+            }
+        }
+        remotePlaylistDetail?.let { pd ->
+            if (pd.tracks.any { it.id == id && it.durationMs != dur }) {
+                remotePlaylistDetail = pd.copy(tracks = pd.tracks.map { if (it.id == id) it.copy(durationMs = dur) else it })
+            }
+        }
+        if (playlistEntries.any { it.track.id == id && it.track.durationMs != dur }) {
+            playlistEntries = playlistEntries.map {
+                if (it.track.id == id) it.copy(track = it.track.copy(durationMs = dur)) else it
+            }
         }
     }
 
@@ -538,8 +615,51 @@ class AppModel {
     private fun queueJson(t: Track): Map<String, Any?> =
         mapOf("id" to t.id, "title" to t.title, "artist" to t.artist, "duration_ms" to t.durationMs)
 
+    fun knownTrack(id: String): Track? = known[id]
+
     private fun registerKnown(t: Track) {
         if (t.id.isNotEmpty()) known[t.id] = t
+    }
+
+    private fun splitArtistNames(raw: String): List<String> =
+        raw.split(',', '&', ';').map { it.trim() }.filter { it.isNotEmpty() }.ifEmpty { listOf(raw.trim()) }
+
+    /** Fetch a separate high-resolution cover through Core's metadata chain
+     *  when a track is clicked. Core caches the metadata; the display layer
+     *  upgrades provider URLs to the size chosen in Settings. */
+    private fun fetchHighResCover(t: Track) {
+        if (t.id.isBlank() || t.id.startsWith("local:")) return
+        val key = "${t.id}:${coverMaxPx}"
+        if (!coverRequests.add(key)) return
+        scope.launch {
+            runCatching {
+                client.call(
+                    "metadata_get",
+                    mapOf(
+                        "query" to mapOf(
+                            "track_id" to t.id,
+                            "title" to t.title,
+                            "artists" to splitArtistNames(t.artist),
+                            "duration_ms" to t.durationMs.takeIf { it > 0 },
+                            "isrc" to null,
+                        ),
+                    ),
+                )
+            }.onSuccess { res ->
+                val o = res.obj() ?: return@onSuccess
+                val urls = o["artwork"].arr()?.items?.mapNotNull { it.obj()?.get("url").str() }.orEmpty()
+                if (urls.isEmpty()) return@onSuccess
+                val picked = urls.firstOrNull { it.contains("mzstatic") }
+                    ?: urls.firstOrNull { it.contains("dzcdn") }
+                    ?: urls.first()
+                val hi = upgradeCoverUrl(picked, coverMaxPx) ?: picked
+                SwingUtilities.invokeLater {
+                    CoverArtwork.overrides[t.id] = hi
+                    known[t.id] = (known[t.id] ?: t).copy(art = hi)
+                    if (currentId == t.id && current?.id == t.id) current = current?.copy(art = hi)
+                }
+            }
+        }
     }
 
     private fun parseTrack(o: J.Obj): Track {
@@ -576,6 +696,7 @@ class AppModel {
                 if (wasShuffle) client.call("queue_set_shuffle", mapOf("on" to true))
                 refreshQueueBlocking()
                 val t = tracks[index]
+                val local = localPathFor(t.id) != null
                 SwingUtilities.invokeLater {
                     current = t
                     currentId = t.id
@@ -584,7 +705,8 @@ class AppModel {
                     playbackState = "loading"
                 }
                 loadPalette(t)
-                loadLyricsAsync(t)
+                loadLyricsFor(t, local)
+                if (!local) fetchHighResCover(t)
                 startPlayback(t.id, replay = false)
             }.onFailure { showToast("Play failed: ${it.message}") }
         }
@@ -597,6 +719,54 @@ class AppModel {
         playList(list, idx)
     }
 
+    /** Local file path for a My files entry or a finished download. Falls back
+     *  to a fresh Core `downloads_list` call so a stale startup list can never
+     *  send a downloaded track back through online streaming. */
+    private fun localPathFor(id: String): String? {
+        if (id.startsWith("local:")) {
+            return id.removePrefix("local:").takeIf { it.isNotBlank() && File(it).isFile }
+        }
+        downloads.firstOrNull {
+            it.trackId == id && it.status.equals("done", true) && it.path.isNotBlank() && File(it.path).isFile
+        }?.let { return it.path }
+        val res = runCatching { client.call("downloads_list") }.getOrNull() ?: return null
+        val row = res.arr()?.items?.mapNotNull { it.obj() }.orEmpty().firstOrNull {
+            it["track_id"].str() == id && it["status"].str().equals("done", true)
+        } ?: return null
+        val path = row["file_path"].str() ?: return null
+        return path.takeIf { it.isNotBlank() && File(it).isFile }
+    }
+
+    private fun isLocalPlayback(id: String): Boolean =
+        id.startsWith("local:") || downloads.any {
+            it.trackId == id && it.status.equals("done", true) && it.path.isNotBlank() && File(it.path).isFile
+        }
+
+    /** Load [id] into Core's player: local files and finished downloads play
+     *  from disk through `player_load_file`; everything else resolves online. */
+    private fun loadTrackBlocking(id: String) {
+        val localPath = localPathFor(id)
+        if (localPath != null) {
+            client.call("player_load_file", mapOf("track_id" to id, "path" to localPath))
+        } else {
+            client.call("resolve_and_load", mapOf("track_id" to id))
+        }
+    }
+
+    /** Downloaded and local files must not trigger online metadata/lyrics. */
+    private fun loadLyricsFor(t: Track, local: Boolean) {
+        if (local) {
+            lyricsTrackId = t.id
+            SwingUtilities.invokeLater {
+                lyrics = emptyList()
+                lyricsState = "none"
+                lyricsSource = null
+            }
+        } else {
+            loadLyricsAsync(t)
+        }
+    }
+
     private fun startPlayback(id: String, replay: Boolean) {
         if (!replay) SwingUtilities.invokeLater { playbackState = "loading"; positionMs = 0L }
         runCatching {
@@ -604,9 +774,10 @@ class AppModel {
                 client.call("player_seek", mapOf("position_ms" to 0))
                 client.call("player_play")
             } else {
-                client.call("resolve_and_load", mapOf("track_id" to id))
+                loadTrackBlocking(id)
                 client.call("player_play")
             }
+            recordHistory(id)
         }.onFailure { e ->
             playing = false
             playbackState = "failed"
@@ -628,9 +799,10 @@ class AppModel {
                 } else {
                     if (needsLoad && cur != null) {
                         SwingUtilities.invokeLater { playbackState = "loading" }
-                        client.call("resolve_and_load", mapOf("track_id" to cur.id))
+                        loadTrackBlocking(cur.id)
                     }
                     client.call("player_play")
+                    if (needsLoad && cur != null) recordHistory(cur.id)
                 }
             }.onFailure { e ->
                 showToast("Play failed: ${e.message}")
@@ -756,6 +928,7 @@ class AppModel {
                 refreshQueueBlocking()
                 val item = list[index]
                 val t = trackForId(item.id) ?: item.toTrack()
+                val local = localPathFor(item.id) != null
                 SwingUtilities.invokeLater {
                     current = t
                     currentId = t.id
@@ -763,7 +936,8 @@ class AppModel {
                     if (t.durationMs > 0) durationMs = t.durationMs
                 }
                 loadPalette(t)
-                loadLyricsAsync(t)
+                loadLyricsFor(t, local)
+                if (!local) fetchHighResCover(t)
                 startPlayback(item.id, replay = false)
             }.onFailure { showToast("Play failed: ${it.message}") }
         }
@@ -795,6 +969,32 @@ class AppModel {
                 refreshQueueBlocking()
                 showToast("Added to queue: ${track.title}")
             }.onFailure { showToast("Queue: ${it.message}") }
+        }
+    }
+
+    fun playNext(track: Track) {
+        registerKnown(track)
+        val currentIndex = queue.indexOfFirst { it.id == currentId }
+        if (currentIndex < 0) {
+            addToQueue(track)
+            return
+        }
+        val next = queue.toList().toMutableList()
+        next.add(currentIndex + 1, QueueUi(track.id, track.title, track.artist, track.durationMs, track.art))
+        val wasShuffle = shuffle
+        scope.launch {
+            runCatching {
+                client.call(
+                    "queue_replace",
+                    mapOf(
+                        "items" to next.map { mapOf("id" to it.id, "title" to it.title, "artist" to it.artist, "duration_ms" to it.durationMs) },
+                        "start" to currentIndex,
+                    ),
+                )
+                if (wasShuffle) client.call("queue_set_shuffle", mapOf("on" to true))
+                refreshQueueBlocking()
+                showToast("Playing next: ${track.title}")
+            }.onFailure { showToast("Queue failed: ${it.message}") }
         }
     }
 
@@ -966,6 +1166,7 @@ class AppModel {
         }
         searchLoading = true
         searchError = null
+        searchResults = null
         scope.launch {
             runCatching { client.call("search_all", mapOf("query" to q)) }
                 .onSuccess { res ->
@@ -1042,6 +1243,7 @@ class AppModel {
     // ------------------------------------------------------------- library
 
     fun refreshLibrary() {
+        libraryLoading = true
         scope.launch {
             runCatching { client.call("library_list_liked") }.onSuccess { res ->
                 val list = res.arr()?.items?.mapNotNull { it.obj()?.let(::parseTrack) } ?: emptyList()
@@ -1050,13 +1252,7 @@ class AppModel {
                     likedIds = list.map { it.id }.toSet()
                 }
             }
-            runCatching { client.call("library_recent", mapOf("limit" to 60)) }.onSuccess { res ->
-                val list = res.arr()?.items?.mapNotNull { item ->
-                    val o = item.obj() ?: return@mapNotNull null
-                    o["track"]?.obj()?.let(::parseTrack)
-                } ?: emptyList()
-                SwingUtilities.invokeLater { recent = list }
-            }
+            refreshRecent()
             runCatching { client.call("library_list_playlists") }.onSuccess { res ->
                 val list = res.arr()?.items?.mapNotNull { item ->
                     val o = item.obj() ?: return@mapNotNull null
@@ -1070,6 +1266,57 @@ class AppModel {
                 } ?: emptyList()
                 SwingUtilities.invokeLater { playlists = list }
             }
+            SwingUtilities.invokeLater { libraryLoading = false }
+        }
+    }
+
+    fun refreshRecent() {
+        scope.launch {
+            runCatching { client.call("library_recent", mapOf("limit" to 60)) }.onSuccess { res ->
+                val list = res.arr()?.items?.mapNotNull { item ->
+                    val o = item.obj() ?: return@mapNotNull null
+                    o["track"]?.obj()?.let(::parseTrack)
+                } ?: emptyList()
+                SwingUtilities.invokeLater { recent = list }
+            }
+        }
+    }
+
+    fun clearHistory() {
+        scope.launch {
+            runCatching { client.call("library_clear_history") }
+                .onSuccess {
+                    SwingUtilities.invokeLater { recent = emptyList() }
+                    showToast("History cleared")
+                    refreshRecent()
+                }
+                .onFailure { showToast("Clear history failed: ${it.message}") }
+        }
+    }
+
+    fun applyRecommendationCountry(code: String) {
+        val norm = normalizeCountryCode(code)
+        if (norm == recommendationCountry) return
+        recommendationCountry = norm
+        scope.launch {
+            runCatching {
+                client.call("browse_set_region", mapOf("region" to norm.takeIf { it.isNotBlank() }))
+            }.onSuccess {
+                loadHome()
+            }.onFailure { showToast("Country change failed: ${it.message}") }
+        }
+    }
+
+    private fun recordHistory(id: String) {
+        scope.launch {
+            val t = current?.takeIf { it.id == id } ?: known[id]
+                ?: queue.firstOrNull { it.id == id }?.toTrack() ?: return@launch
+            val dur = t.durationMs.takeIf { it > 0 } ?: durationMs
+            val full = if (t.durationMs > 0) t else t.copy(durationMs = dur)
+            runCatching {
+                client.call("library_upsert_track", mapOf("track" to libraryTrackJson(full)))
+                client.call("library_record_play", mapOf("track_id" to id, "duration_ms" to dur))
+            }.onSuccess { refreshRecent() }
         }
     }
 
@@ -1148,13 +1395,47 @@ class AppModel {
         "release_year" to null,
         "genre" to null,
         "explicit" to t.explicit,
-        "artwork_250" to t.art,
+        "artwork_250" to upgradeCoverUrl(CoverArtwork.overrides[t.id] ?: t.art, coverMaxPx),
         "source" to if (t.id.startsWith("yt:")) "ytm" else "local",
     )
+
+    // ----------------------------------------------------------- download folder
+
+    fun downloadFolderPath(): String = coreSettings.downloadDir?.takeIf { it.isNotBlank() }
+        ?: File(System.getProperty("user.home"), "Music/infi-G").absolutePath
+
+    fun openDownloadFolder() {
+        runCatching {
+            val dir = File(downloadFolderPath())
+            dir.mkdirs()
+            Desktop.getDesktop().open(dir)
+        }.onFailure { showToast("Could not open folder: ${it.message}") }
+    }
+
+    fun openDownloadInFolder(path: String?) {
+        if (path.isNullOrBlank()) { openDownloadFolder(); return }
+        val file = File(path)
+        runCatching {
+            if (System.getProperty("os.name").orEmpty().lowercase().contains("win")) {
+                ProcessBuilder("explorer.exe", "/select,${file.absolutePath}").start()
+            } else {
+                Desktop.getDesktop().open(file.parentFile ?: file)
+            }
+        }.onFailure { openDownloadFolder() }
+    }
+
+    fun openFile(path: String) {
+        runCatching {
+            val file = File(path)
+            if (!file.exists()) { showToast("File is missing: ${file.name}"); return }
+            Desktop.getDesktop().open(file)
+        }.onFailure { showToast("Could not open file: ${it.message}") }
+    }
 
     // ----------------------------------------------------------- downloads
 
     fun refreshDownloads() {
+        downloadsLoading = true
         scope.launch {
             runCatching { client.call("downloads_list") }.onSuccess { res ->
                 val list = res.arr()?.items?.mapNotNull { item ->
@@ -1167,10 +1448,85 @@ class AppModel {
                         status = o["status"].str() ?: "queued",
                         error = o["error_message"].str(),
                         size = o["file_size"].long() ?: 0L,
+                        downloadedAt = o["downloaded_at"].long() ?: 0L,
+                        updatedAt = o["updated_at"].long() ?: 0L,
                     )
                 } ?: emptyList()
-                SwingUtilities.invokeLater { downloads = list }
+                val info = mutableMapOf<String, LocalAudioInfo>()
+                for (d in list) {
+                    if (d.status.equals("done", true) && d.path.isNotBlank() && File(d.path).isFile) {
+                        inspectLocalBlocking(d.path)?.let { info[d.path] = it }
+                    }
+                }
+                SwingUtilities.invokeLater {
+                    downloads = list
+                    downloadInfo = info
+                    downloadsLoading = false
+                }
+            }.onFailure {
+                SwingUtilities.invokeLater { downloadsLoading = false }
             }
+        }
+    }
+
+    private fun inspectLocalBlocking(path: String): LocalAudioInfo? {
+        val o = runCatching { client.call("local_inspect_file", mapOf("path" to path)) }.getOrNull()?.obj()
+            ?: return null
+        return LocalAudioInfo(
+            title = o["title"].str(),
+            artist = o["artist"].str(),
+            album = o["album"].str(),
+            durationMs = o["duration_ms"].long() ?: 0L,
+            format = o["format"].str(),
+            bitrateKbps = o["bitrate_kbps"].long(),
+        )
+    }
+
+    fun playDownloaded(d: DownloadUi) {
+        if (d.status.lowercase() != "done" || d.path.isBlank()) return
+        if (currentId == d.trackId) {
+            togglePlay()
+            return
+        }
+        val file = File(d.path)
+        if (!file.isFile) {
+            showToast("File is missing: ${file.name}")
+            refreshDownloads()
+            return
+        }
+        val known = knownTrack(d.trackId)
+        val stem = file.nameWithoutExtension
+        val fallbackArtist = if (stem.contains(" - ")) stem.substringBefore(" - ").trim() else "Downloaded track"
+        val fallbackTitle = if (stem.contains(" - ")) stem.substringAfter(" - ").trim() else stem.ifBlank { "Downloaded track" }
+        val track = known ?: Track(
+            id = d.trackId,
+            title = fallbackTitle,
+            artist = fallbackArtist,
+        )
+        playList(listOf(track), 0)
+    }
+
+    fun deleteDownload(d: DownloadUi) {
+        scope.launch {
+            runCatching {
+                if (currentId == d.trackId) {
+                    runCatching { client.call("player_stop") }
+                    SwingUtilities.invokeLater {
+                        current = null
+                        currentId = null
+                        playing = false
+                        playbackState = "idle"
+                        positionMs = 0L
+                        durationMs = 0L
+                        lyrics = emptyList()
+                        lyricsTrackId = null
+                    }
+                }
+                client.call("downloads_delete", mapOf("track_id" to d.trackId))
+                SwingUtilities.invokeLater { downloadInfo = downloadInfo - d.path }
+                refreshDownloads()
+                showToast("Deleted download")
+            }.onFailure { showToast("Delete failed: ${it.message}") }
         }
     }
 
@@ -1181,8 +1537,7 @@ class AppModel {
             return
         }
         SwingUtilities.invokeLater { downloadBusy = downloadBusy + track.id }
-        val dir = coreSettings.downloadDir?.takeIf { it.isNotBlank() }
-            ?: File(System.getProperty("user.home"), "Music/infi-G").absolutePath
+        val dir = downloadFolderPath()
         val format = coreSettings.downloadFormat
         showLoadingToast("Resolving download: ${track.title}")
         scope.launch {
@@ -1489,6 +1844,47 @@ class AppModel {
         }
     }
 
+    fun openArtistByName(rawName: String) {
+        val name = splitArtistNames(rawName).firstOrNull().orEmpty()
+        if (name.isBlank()) return
+        scope.launch {
+            runCatching { client.call("search_artists", mapOf("query" to name)) }.onSuccess { res ->
+                val hits = res.obj()?.get("hits").arr()?.items?.mapNotNull { it.obj() } ?: emptyList()
+                val pick = hits.firstOrNull { (it["name"].str() ?: "").equals(name, true) } ?: hits.firstOrNull()
+                val id = pick?.get("browse_id").str()
+                if (id != null) SwingUtilities.invokeLater { openArtist(id) }
+                else showToast("Artist not found: $name")
+            }.onFailure { showToast("Artist lookup failed: ${it.message}") }
+        }
+    }
+
+    fun openArtistForTrack(track: Track) = openArtistByName(track.artist)
+
+    fun openAlbumForTrack(track: Track) {
+        val album = track.album?.takeIf { it.isNotBlank() }
+        if (album == null) { showToast("No album for this track"); return }
+        scope.launch {
+            runCatching { client.call("search_albums", mapOf("query" to "${track.artist} $album")) }.onSuccess { res ->
+                val hits = res.obj()?.get("hits").arr()?.items?.mapNotNull { it.obj()?.let(::parseAlbumHit) } ?: emptyList()
+                val pick = hits.firstOrNull { it.title.equals(album, true) } ?: hits.firstOrNull()
+                if (pick != null) SwingUtilities.invokeLater { openAlbum(pick.browseId) }
+                else showToast("Album not found: $album")
+            }.onFailure { showToast("Album lookup failed: ${it.message}") }
+        }
+    }
+
+    fun addToLibrary(track: Track) {
+        registerKnown(track)
+        scope.launch {
+            runCatching {
+                client.call("library_upsert_track", mapOf("track" to libraryTrackJson(track)))
+            }.onSuccess {
+                showToast("Saved to library: ${track.title}")
+                refreshLibrary()
+            }.onFailure { showToast("Library save failed: ${it.message}") }
+        }
+    }
+
     fun openPlaylist(browseId: String) {
         if (browseId.isBlank()) return
         detailLoading = true; detailError = null
@@ -1684,6 +2080,69 @@ class AppModel {
 
     // --- local files (My files)
     var localTracks by mutableStateOf<List<Track>>(emptyList())
+    var localAudioInfo by mutableStateOf<Map<String, LocalAudioInfo>>(emptyMap())
+
+    private fun cleanLocalTitle(file: File): Pair<String, String> {
+        var stem = file.nameWithoutExtension.trim()
+        val prefix = Regex("^\\d{1,3}\\s*[-._)]\\s*").find(stem)
+        if (prefix != null && prefix.value.isNotBlank() && prefix.range.last + 1 <= stem.length) {
+            stem = stem.substring(prefix.range.last + 1).trim()
+        }
+        if (stem.contains(" - ")) {
+            val left = stem.substringBefore(" - ").trim()
+            val right = stem.substringAfter(" - ").trim()
+            if (left.isNotEmpty() && right.isNotEmpty() && !left.all { it.isDigit() }) return right to left
+        }
+        return stem.ifBlank { "Local file" } to "Local file"
+    }
+
+    /** Load persisted local files and re-read their tags so old filename-only
+     *  rows are repaired in place. */
+    fun refreshLocalTracks() {
+        scope.launch {
+            val stored = runCatching { client.call("library_local_tracks") }.getOrNull()
+                ?.arr()?.items?.mapNotNull { it.obj()?.let(::parseTrack) } ?: emptyList()
+            val infoMap = mutableMapOf<String, LocalAudioInfo>()
+            val merged = stored.map { t ->
+                val path = t.id.removePrefix("local:")
+                val file = File(path)
+                if (!file.isFile) return@map t
+                val (fbTitle, fbArtist) = cleanLocalTitle(file)
+                val info = inspectLocalBlocking(path)
+                if (info != null) infoMap[path] = info
+                val next = if (info != null) {
+                    t.copy(
+                        title = info.title?.takeIf { it.isNotBlank() } ?: fbTitle,
+                        artist = info.artist?.takeIf { it.isNotBlank() } ?: fbArtist,
+                        album = info.album?.takeIf { it.isNotBlank() } ?: t.album,
+                        durationMs = if (info.durationMs > 0) info.durationMs else t.durationMs,
+                    )
+                } else {
+                    // Unreadable container: still repair filename-only fields.
+                    t.copy(title = fbTitle, artist = fbArtist)
+                }
+                registerKnown(next)
+                if (next != t) {
+                    runCatching { client.call("library_upsert_track", mapOf("track" to libraryTrackJson(next))) }
+                }
+                next
+            }
+            SwingUtilities.invokeLater {
+                localTracks = merged
+                localAudioInfo = localAudioInfo + infoMap
+                val byId = merged.associateBy { it.id }
+                current?.let { cur -> byId[cur.id]?.let { fixed -> current = fixed } }
+                for (i in queue.indices) {
+                    val fixed = byId[queue[i].id] ?: continue
+                    queue[i] = queue[i].copy(
+                        title = fixed.title, artist = fixed.artist,
+                        durationMs = if (fixed.durationMs > 0) fixed.durationMs else queue[i].durationMs,
+                    )
+                }
+            }
+        }
+    }
+
     fun addLocalFiles() {
         val dialog = java.awt.FileDialog(null as java.awt.Frame?, "Add audio files", java.awt.FileDialog.LOAD)
         dialog.isMultipleMode = true
@@ -1691,21 +2150,29 @@ class AppModel {
         val files = dialog.files?.toList() ?: return
         if (files.isEmpty()) return
         scope.launch {
-            val added = mutableListOf<Track>()
+            var added = 0
             for (f in files) {
-                val clean = f.nameWithoutExtension
-                val guessArtist = if (clean.contains(" - ")) clean.substringBefore(" - ").trim() else "Local file"
-                val guessTitle = if (clean.contains(" - ")) clean.substringAfter(" - ").trim() else clean
-                val t = Track("local:" + f.absolutePath, guessTitle, guessArtist)
+                val info = inspectLocalBlocking(f.absolutePath)
+                val (fbTitle, fbArtist) = cleanLocalTitle(f)
+                val t = Track(
+                    id = "local:" + f.absolutePath,
+                    title = info?.title?.takeIf { it.isNotBlank() } ?: fbTitle,
+                    artist = info?.artist?.takeIf { it.isNotBlank() } ?: fbArtist,
+                    album = info?.album?.takeIf { it.isNotBlank() },
+                    durationMs = info?.durationMs ?: 0L,
+                )
                 runCatching {
                     client.call("library_upsert_track", mapOf("track" to libraryTrackJson(t)))
-                    added.add(t)
+                    registerKnown(t)
+                    added++
+                }
+                if (info != null) {
+                    SwingUtilities.invokeLater { localAudioInfo = localAudioInfo + (f.absolutePath to info) }
                 }
             }
-            SwingUtilities.invokeLater {
-                localTracks = (localTracks + added).distinctBy { it.id }
-                showToast("Added ${added.size} local file(s)")
-            }
+            refreshLocalTracks()
+            if (added > 0) refreshLibrary()
+            showToast("Added $added local file(s)")
         }
     }
     fun searchLocalFiles(query: String) {
