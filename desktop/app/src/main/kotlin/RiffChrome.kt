@@ -439,13 +439,12 @@ private fun ColumnScope.SidebarColumnContent(
     Spacer(Modifier.height(if (collapsed) 6.dp else 8.dp))
 
     val libSettings = LocalRiffSettings.current
-    val navOrder = libSettings?.value("sidebarOrder", "discover,albums,local,downloads,history,queue")
-        ?: "discover,albums,local,downloads,history,queue"
+    val navOrder = libSettings?.value("sidebarOrder", "discover,albums,local,history,queue")
+        ?: "discover,albums,local,history,queue"
     val navItems = listOf(
         Triple("discover", "Home", RiffIcons.home),
         Triple("albums", "Albums", RiffIcons.disc),
         Triple("local", "My files", RiffIcons.folder),
-        Triple("downloads", "Downloads", RiffIcons.download),
         Triple("history", "History", RiffIcons.clock),
         Triple("queue", "Queue", RiffIcons.queue),
     ).sortedBy { item ->
@@ -752,13 +751,15 @@ fun RiffRightPanel(
                 }
                 val coverShape = remember(shapeName, coverRadius) { riffCoverShape(shapeName, coverRadius) }
                 val spinTr = rememberInfiniteTransition(label = "vinylSpin")
-                val angle by spinTr.animateFloat(
+                val spinAngle = spinTr.animateFloat(
                     initialValue = 0f, targetValue = 360f,
                     animationSpec = infiniteRepeatable(tween(3000, easing = LinearEasing)),
                     label = "vinylAngle",
                 )
                 // Vinyl spin applies to the round cover; polygon/shape designs stay still.
-                val rotation = if (vinyl && shapeName == "Circle" && model.playing && !perf) angle else 0f
+                // Read the angle only inside graphicsLayer so the panel does not
+                // recompose on every animation frame (this caused UI lag).
+                val spinning = vinyl && shapeName == "Circle" && model.playing && !perf
                 Column(
                     Modifier.fillMaxWidth(),
                     horizontalAlignment = Alignment.CenterHorizontally,
@@ -766,7 +767,9 @@ fun RiffRightPanel(
                     Box(Modifier.size(artSize), contentAlignment = Alignment.Center) {
                         RiffArtwork(
                             url = current.art, fallbackKey = current.id,
-                            modifier = Modifier.size(artSize).graphicsLayer { rotationZ = rotation },
+                            modifier = Modifier.size(artSize).graphicsLayer {
+                                rotationZ = if (spinning) spinAngle.value else 0f
+                            },
                             radius = coverRadius, shape = coverShape,
                             iconSize = (artSize * 0.22f).coerceIn(36.dp, 70.dp),
                         )

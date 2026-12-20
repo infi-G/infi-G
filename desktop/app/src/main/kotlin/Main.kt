@@ -34,6 +34,7 @@ import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -56,6 +57,7 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Window
@@ -108,9 +110,11 @@ fun App(model: AppModel, awtWindow: java.awt.Frame, onClose: () -> Unit) {
     var restored by remember { mutableStateOf(false) }
     var query by remember { mutableStateOf("") }
     var rightPanelOpen by remember { mutableStateOf(true) }
-    var sidebarCollapsed by remember { mutableStateOf(false) }
-    var sidebarWidth by remember { mutableStateOf(288.dp) }
-    var rightPanelWidth by remember { mutableStateOf(340.dp) }
+    // Panel sizes live in state objects read only by their host composables,
+    // so dragging a resize handle does not recompose the whole app.
+    val sidebarCollapsedState = remember { mutableStateOf(false) }
+    val sidebarWidthState = remember { mutableStateOf(288.dp) }
+    val rightPanelWidthState = remember { mutableStateOf(340.dp) }
     var showPresets by remember { mutableStateOf(false) }
     var showMeshConfig by remember { mutableStateOf(false) }
     var showNewPlaylist by remember { mutableStateOf(false) }
@@ -130,9 +134,9 @@ fun App(model: AppModel, awtWindow: java.awt.Frame, onClose: () -> Unit) {
         saved["search_history"]?.let { raw ->
             runCatching { model.searchHistory = parseJson(raw).strList() }
         }
-        saved["sidebar_width"]?.toFloatOrNull()?.let { sidebarWidth = it.coerceIn(256f, 390f).dp }
-        saved["sidebar_collapsed"]?.toBooleanStrictOrNull()?.let { sidebarCollapsed = it }
-        saved["right_panel_width"]?.toFloatOrNull()?.let { rightPanelWidth = it.coerceIn(260f, 720f).dp }
+        saved["sidebar_width"]?.toFloatOrNull()?.let { sidebarWidthState.value = it.coerceIn(256f, 390f).dp }
+        saved["sidebar_collapsed"]?.toBooleanStrictOrNull()?.let { sidebarCollapsedState.value = it }
+        saved["right_panel_width"]?.toFloatOrNull()?.let { rightPanelWidthState.value = it.coerceIn(260f, 720f).dp }
         restored = true
     }
 
@@ -145,7 +149,10 @@ fun App(model: AppModel, awtWindow: java.awt.Frame, onClose: () -> Unit) {
     }
 
     LaunchedEffect(restored, model.coreReady, settings.recommendationCountry) {
-        if (restored && model.coreReady) model.applyRecommendationCountry(settings.recommendationCountry)
+        if (restored && model.coreReady) {
+            model.applyRecommendationCountry(settings.recommendationCountry)
+            if (query.isNotBlank()) model.search(query)
+        }
     }
 
     // Riff 0.8.2 boot skeleton: shown until Core and the first Home feed are
@@ -172,9 +179,9 @@ fun App(model: AppModel, awtWindow: java.awt.Frame, onClose: () -> Unit) {
             map["mesh_softness"] = mesh.softness.toString()
             map["banners_enabled"] = mesh.enabled.toString()
             map["volume"] = model.volume.toString()
-            map["sidebar_width"] = sidebarWidth.value.toString()
-            map["sidebar_collapsed"] = sidebarCollapsed.toString()
-            map["right_panel_width"] = rightPanelWidth.value.toString()
+            map["sidebar_width"] = sidebarWidthState.value.value.toString()
+            map["sidebar_collapsed"] = sidebarCollapsedState.value.toString()
+            map["right_panel_width"] = rightPanelWidthState.value.value.toString()
             if (model.searchHistory.isNotEmpty()) map["search_history"] = toJson(model.searchHistory)
             map.mapValues { it.value.toString() }
         }.collectLatest { map ->
@@ -253,48 +260,15 @@ fun App(model: AppModel, awtWindow: java.awt.Frame, onClose: () -> Unit) {
 
                     // ---- app frame above the playbar
                     BoxWithConstraints(Modifier.fillMaxSize().padding(bottom = 96.dp)) {
-                        val density = LocalDensity.current.density
                         val maxRight = minOf(720f, (maxWidth.value - 300f).coerceAtLeast(260f))
-                        val panelWidth = rightPanelWidth.coerceIn(260.dp, maxRight.dp)
-                        val sidebarDisplayWidth = if (sidebarCollapsed) 76.dp else sidebarWidth
                         Row(Modifier.fillMaxSize()) {
-                        Box(Modifier.width(sidebarDisplayWidth).fillMaxHeight()) {
-                            RiffSidebar(
-                                model = model,
-                                width = sidebarDisplayWidth,
-                                collapsed = sidebarCollapsed,
-                                onToggleCollapsed = { sidebarCollapsed = !sidebarCollapsed },
-                                onDiscover = { model.resetTo("discover") },
-                                onOpenSettings = { model.openSettings() },
-                                onOpenPresets = { showPresets = true },
-                                onNewPlaylist = { showNewPlaylist = true },
-                                onOpenPlaylist = { p ->
-                                    if (p.source == "liked") model.resetTo("favorites") else model.openSavedPlaylist(p)
-                                },
-                            )
-                            PanelResizeHandle(
-                                modifier = Modifier.align(Alignment.CenterEnd),
-                                onDrag = { dx ->
-                                    if (sidebarCollapsed) {
-                                        if (dx / density > 0f) {
-                                            sidebarCollapsed = false
-                                            sidebarWidth = 288.dp
-                                        }
-                                    } else {
-                                        val next = sidebarWidth.value + dx / density
-                                        if (next < 200f) {
-                                            sidebarCollapsed = true
-                                        } else {
-                                            sidebarWidth = next.coerceIn(256f, 390f).dp
-                                        }
-                                    }
-                                },
-                                onReset = {
-                                    sidebarCollapsed = false
-                                    sidebarWidth = 288.dp
-                                },
-                            )
-                        }
+                        AppSidebarHost(
+                            model = model,
+                            widthState = sidebarWidthState,
+                            collapsedState = sidebarCollapsedState,
+                            onOpenPresets = { showPresets = true },
+                            onNewPlaylist = { showNewPlaylist = true },
+                        )
                         Column(Modifier.weight(1f).fillMaxHeight()) {
                             if (!settings.hideTitlebar) {
                                 RiffTitleBar(
@@ -342,8 +316,7 @@ fun App(model: AppModel, awtWindow: java.awt.Frame, onClose: () -> Unit) {
                                                 }
                                                 "favorites" -> RiffFavoritesView(model)
                                                 "albums" -> RiffAlbumsView(model)
-                                                "local" -> RiffLocalView(model)
-                                                "downloads" -> RiffDownloadsView(model)
+                                                "local", "downloads" -> RiffMyFilesView(model)
                                                 "history" -> RiffHistoryView(model)
                                                 "queue" -> RiffQueueView(model)
                                                 "playlist-detail" -> RiffSavedPlaylistView(model)
@@ -357,25 +330,19 @@ fun App(model: AppModel, awtWindow: java.awt.Frame, onClose: () -> Unit) {
                                         }
                                     }
                                     if (rightPanelOpen) {
-                                        Box(Modifier.padding(top = 2.dp, bottom = 58.dp)) {
-                                            RiffRightPanel(
-                                                model = model,
-                                                width = panelWidth,
-                                                onClose = { rightPanelOpen = false },
-                                                onEditLyrics = {
-                                                    if (model.current == null) model.showToast("Nothing playing") else showLyricsEditor = true
-                                                },
-                                                onSyncLyrics = {
-                                                    if (model.current == null) model.showToast("Nothing playing") else showSyncLyrics = true
-                                                },
-                                                onKaraoke = { model.openKaraoke() },
-                                            )
-                                            PanelResizeHandle(
-                                                modifier = Modifier.align(Alignment.CenterStart),
-                                                onDrag = { dx -> rightPanelWidth = (rightPanelWidth.value - dx / density).coerceIn(260f, maxRight).dp },
-                                                onReset = { rightPanelWidth = 340.dp },
-                                            )
-                                        }
+                                        AppRightPanelHost(
+                                            model = model,
+                                            widthState = rightPanelWidthState,
+                                            maxRight = maxRight.dp,
+                                            onClose = { rightPanelOpen = false },
+                                            onEditLyrics = {
+                                                if (model.current == null) model.showToast("Nothing playing") else showLyricsEditor = true
+                                            },
+                                            onSyncLyrics = {
+                                                if (model.current == null) model.showToast("Nothing playing") else showSyncLyrics = true
+                                            },
+                                            onKaraoke = { model.openKaraoke() },
+                                        )
                                     }
                                 }
                             }
@@ -469,6 +436,87 @@ private fun RiffNewPlaylistDialog(
             })
             RiffOutlineButton("Cancel", onClick = onDismiss)
         }
+    }
+}
+
+@Composable
+private fun AppSidebarHost(
+    model: AppModel,
+    widthState: MutableState<Dp>,
+    collapsedState: MutableState<Boolean>,
+    onOpenPresets: () -> Unit,
+    onNewPlaylist: () -> Unit,
+) {
+    val density = LocalDensity.current.density
+    val collapsed = collapsedState.value
+    val width = if (collapsed) 76.dp else widthState.value
+    Box(Modifier.width(width).fillMaxHeight()) {
+        RiffSidebar(
+            model = model,
+            width = width,
+            collapsed = collapsed,
+            onToggleCollapsed = { collapsedState.value = !collapsedState.value },
+            onDiscover = { model.resetTo("discover") },
+            onOpenSettings = { model.openSettings() },
+            onOpenPresets = onOpenPresets,
+            onNewPlaylist = onNewPlaylist,
+            onOpenPlaylist = { p ->
+                if (p.source == "liked") model.resetTo("favorites") else model.openSavedPlaylist(p)
+            },
+        )
+        PanelResizeHandle(
+            modifier = Modifier.align(Alignment.CenterEnd),
+            onDrag = { dx ->
+                if (collapsedState.value) {
+                    if (dx / density > 0f) {
+                        collapsedState.value = false
+                        widthState.value = 288.dp
+                    }
+                } else {
+                    val next = widthState.value.value + dx / density
+                    if (next < 200f) {
+                        collapsedState.value = true
+                    } else {
+                        widthState.value = next.coerceIn(256f, 390f).dp
+                    }
+                }
+            },
+            onReset = {
+                collapsedState.value = false
+                widthState.value = 288.dp
+            },
+        )
+    }
+}
+
+@Composable
+private fun AppRightPanelHost(
+    model: AppModel,
+    widthState: MutableState<Dp>,
+    maxRight: Dp,
+    onClose: () -> Unit,
+    onEditLyrics: () -> Unit,
+    onSyncLyrics: () -> Unit,
+    onKaraoke: () -> Unit,
+) {
+    val density = LocalDensity.current.density
+    val panelWidth = widthState.value.coerceIn(260.dp, maxRight)
+    Box(Modifier.padding(top = 2.dp, bottom = 58.dp)) {
+        RiffRightPanel(
+            model = model,
+            width = panelWidth,
+            onClose = onClose,
+            onEditLyrics = onEditLyrics,
+            onSyncLyrics = onSyncLyrics,
+            onKaraoke = onKaraoke,
+        )
+        PanelResizeHandle(
+            modifier = Modifier.align(Alignment.CenterStart),
+            onDrag = { dx ->
+                widthState.value = (widthState.value.value - dx / density).coerceIn(260f, maxRight.value).dp
+            },
+            onReset = { widthState.value = 340.dp },
+        )
     }
 }
 

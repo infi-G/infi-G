@@ -781,21 +781,40 @@ fun RiffAlbumsView(model: AppModel) {
 // -------------------------------------------------------------------- my files
 
 @Composable
-fun RiffLocalView(model: AppModel) {
+fun RiffMyFilesView(model: AppModel) {
+    val doneCount = model.downloads.count { it.status.lowercase() == "done" }
+    val tab = model.myFilesTab
+    Column(Modifier.fillMaxSize()) {
+        Column(Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 10.dp)) {
+            Text("My files", color = Tokens.OnSurface, fontSize = 26.sp, fontWeight = FontWeight.Normal)
+            Text(
+                "${model.localTracks.size} local tracks · $doneCount downloads",
+                color = Tokens.Outline, fontSize = 14.sp,
+            )
+            Spacer(Modifier.height(10.dp))
+            RiffSegmented(
+                listOf("Local files", "Downloads"),
+                if (tab == "downloads") "Downloads" else "Local files",
+                onSelect = { model.myFilesTab = if (it == "Downloads") "downloads" else "local" },
+            )
+        }
+        Box(Modifier.weight(1f).fillMaxWidth()) {
+            if (tab == "downloads") RiffDownloadsContent(model) else RiffLocalContent(model)
+        }
+    }
+}
+
+@Composable
+private fun RiffLocalContent(model: AppModel) {
     var filter by remember { mutableStateOf("") }
     var infoTarget by remember { mutableStateOf<Track?>(null) }
     val shown = if (filter.isBlank()) model.localTracks else model.localTracks.filter {
         it.title.contains(filter, true) || it.artist.contains(filter, true)
     }
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(bottom = 32.dp)) {
-        Column(Modifier.fillMaxWidth().padding(bottom = 16.dp, top = 8.dp)) {
-            Text("My files", color = Tokens.OnSurface, fontSize = 26.sp, fontWeight = FontWeight.Normal)
-            Text("${model.localTracks.size} tracks in library", color = Tokens.Outline, fontSize = 14.sp)
-            Spacer(Modifier.height(10.dp))
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                RiffPrimaryButton("Add files", onClick = { model.addLocalFiles() }, icon = RiffIcons.plus, compact = true)
-                RiffOutlineButton("Add folder", onClick = { model.showToast("Folder import is not available in Core yet — use Add files") }, icon = RiffIcons.folder, compact = true)
-            }
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(top = 4.dp, bottom = 32.dp)) {
+        Row(Modifier.fillMaxWidth().padding(bottom = 10.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            RiffPrimaryButton("Add files", onClick = { model.addLocalFiles() }, icon = RiffIcons.plus, compact = true)
+            RiffOutlineButton("Add folder", onClick = { model.showToast("Folder import is not available in Core yet — use Add files") }, icon = RiffIcons.folder, compact = true)
         }
         RiffSearchBox(
             value = filter, onValueChange = { filter = it }, placeholder = "Search my files...",
@@ -860,20 +879,18 @@ fun RiffLocalView(model: AppModel) {
 // ------------------------------------------------------------------ downloads
 
 @Composable
-fun RiffDownloadsView(model: AppModel) {
+private fun RiffDownloadsContent(model: AppModel) {
     LaunchedEffect(Unit) { model.refreshDownloads() }
     val downloads = model.downloads
     val doneCount = downloads.count { it.status.lowercase() == "done" }
     var infoTarget by remember { mutableStateOf<DownloadUi?>(null) }
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(bottom = 32.dp)) {
-        Row(Modifier.fillMaxWidth().padding(bottom = 18.dp, top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) {
-                Text("Downloads", color = Tokens.OnSurface, fontSize = 24.sp, fontWeight = FontWeight.Normal)
-                Text(
-                    "$doneCount file(s) · Saved in ${model.downloadFolderPath()}",
-                    color = Tokens.Outline, fontSize = 13.sp, maxLines = 2, overflow = TextOverflow.Ellipsis,
-                )
-            }
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(top = 4.dp, bottom = 32.dp)) {
+        Row(Modifier.fillMaxWidth().padding(bottom = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                "$doneCount file(s) · Saved in ${model.downloadFolderPath()}",
+                color = Tokens.Outline, fontSize = 13.sp, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
             Spacer(Modifier.width(12.dp))
             RiffPrimaryButton("Open folder", onClick = { model.openDownloadFolder() }, icon = RiffIcons.folder, compact = true)
         }

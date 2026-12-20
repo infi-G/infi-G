@@ -1112,8 +1112,11 @@ private fun TracksSettings(s: UiSettings, model: AppModel, toast: (String) -> Un
         recommendationCountries.map { it.second },
         countryNameFor(s.recommendationCountry),
     ) { label ->
-        s.recommendationCountry = countryCodeFor(label)
-        toast("Recommendations country: $label")
+        val code = countryCodeFor(label)
+        s.recommendationCountry = code
+        model.applyRecommendationCountry(code)
+        model.persistUiValue("recommendationCountry", code)
+        toast("Recommendations refreshed for $label")
     }
     SettingDropdown(
         "Cover resolution",

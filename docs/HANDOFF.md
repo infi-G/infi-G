@@ -70,6 +70,21 @@ Related docs:
   UI settings as `recommendationCountry`, applied on start and on change with
   a Home reload. Live check: selecting India then United States wrote
   `region` in DB and reloaded Home; Auto removed the row and cleared the key.
+- My files now owns Local files and Downloads as two tabs (segmented control
+  in the My files header). The separate Downloads sidebar item is gone;
+  `downloads` navigation maps to My files with the Downloads tab selected.
+- Region changes refresh immediately: the Settings dropdown calls
+  `applyRecommendationCountry` directly and persists the value at once. Old
+  Home shelves and Top chart tracks clear at once (skeleton shows), stale
+  in-flight loads are ignored with sequence counters, `browse_set_region`
+  clears the Core browse cache, and Home + Charts reload in parallel. An
+  active search reruns when the country changes.
+- Panel resize lag fix: sidebar and right-panel widths now live in state
+  objects read only by their host composables, so dragging a resize handle no
+  longer recomposes the whole app. The vinyl spin angle is read only inside
+  `graphicsLayer`, so the right panel no longer recomposes every frame while
+  spinning.
+- Compiled only (`:app:compileKotlin`); the owner will check the UI.
 - Now playing cover shapes: Settings → Tracks has a "Now playing cover shape"
   dropdown stored as `coverShape`: Rounded, Square (small 8dp rounded corners),
   Circle, Hexagon, Octagon, Diamond, Star and Leaf. Old "Squircle" values map

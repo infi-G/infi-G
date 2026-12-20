@@ -333,6 +333,8 @@ class AppModel {
     var coreSettings by mutableStateOf(CoreSettings())
     var health by mutableStateOf<String?>(null)
     var recommendationCountry by mutableStateOf("")
+    private val homeLoadSeq = java.util.concurrent.atomic.AtomicInteger(0)
+    private val chartLoadSeq = java.util.concurrent.atomic.AtomicInteger(0)
 
     // ------------------------------------------------------------ lifecycle
 
@@ -1082,6 +1084,7 @@ class AppModel {
     /** Riff 0.8.2 Home "Top chart": tracks of the first playlist in the Core
      *  charts feed. Real Core data; the section stays hidden if it fails. */
     private fun loadChartFeed() {
+        val seq = chartLoadSeq.incrementAndGet()
         scope.launch {
             runCatching {
                 val feed = client.call("browse_feed", mapOf("kind" to "charts")).obj()
@@ -1097,10 +1100,12 @@ class AppModel {
                     val detail = client.call("browse_playlist", mapOf("browse_id" to playlistId)).obj()
                     val tracks = detail?.get("tracks").arr()?.items
                         ?.mapNotNull { it.obj()?.let(::parseHit) } ?: emptyList()
-                    if (tracks.isNotEmpty()) {
+                    if (tracks.isNotEmpty() && seq == chartLoadSeq.get()) {
                         SwingUtilities.invokeLater {
-                            chartTracks = tracks
-                            chartPlaylistId = playlistId
+                            if (seq == chartLoadSeq.get()) {
+                                chartTracks = tracks
+                                chartPlaylistId = playlistId
+                            }
                         }
                     }
                 }
@@ -1109,8 +1114,12 @@ class AppModel {
     }
 
     fun loadHome() {
+        val seq = homeLoadSeq.incrementAndGet()
         homeLoading = true
         homeError = null
+        // Home shelves and Top chart load together so a region change refreshes
+        // both without waiting for the other request.
+        loadChartFeed()
         scope.launch {
             runCatching { client.call("browse_feed", mapOf("kind" to "home")) }
                 .onSuccess { res ->
@@ -1133,21 +1142,28 @@ class AppModel {
                         } ?: emptyList()
                         ShelfUi(so["title"].str() ?: "", items)
                     } ?: emptyList()
-                    SwingUtilities.invokeLater {
-                        homeShelves = shelves
-                        homeLoading = false
-                        homeError = null
-                        homeLoadedOnce = true
-                        homeStale = o?.get("stale").bool() ?: false
-                        homeOffline = o?.get("offline").bool() ?: false
+                    if (seq == homeLoadSeq.get()) {
+                        SwingUtilities.invokeLater {
+                            if (seq == homeLoadSeq.get()) {
+                                homeShelves = shelves
+                                homeLoading = false
+                                homeError = null
+                                homeLoadedOnce = true
+                                homeStale = o?.get("stale").bool() ?: false
+                                homeOffline = o?.get("offline").bool() ?: false
+                            }
+                        }
                     }
-                    loadChartFeed()
                 }
                 .onFailure { e ->
-                    SwingUtilities.invokeLater {
-                        homeLoading = false
-                        homeLoadedOnce = true
-                        if (homeShelves.isEmpty()) homeError = e.message
+                    if (seq == homeLoadSeq.get()) {
+                        SwingUtilities.invokeLater {
+                            if (seq == homeLoadSeq.get()) {
+                                homeLoading = false
+                                homeLoadedOnce = true
+                                if (homeShelves.isEmpty()) homeError = e.message
+                            }
+                        }
                     }
                 }
         }
@@ -1298,12 +1314,26 @@ class AppModel {
         val norm = normalizeCountryCode(code)
         if (norm == recommendationCountry) return
         recommendationCountry = norm
+        // Drop old-country recommendations and stale in-flight loads at once.
+        homeLoadSeq.incrementAndGet()
+        chartLoadSeq.incrementAndGet()
+        SwingUtilities.invokeLater {
+            homeShelves = emptyList()
+            chartTracks = emptyList()
+            chartPlaylistId = null
+            homeLoading = true
+            homeError = null
+            homeStale = false
+        }
         scope.launch {
             runCatching {
                 client.call("browse_set_region", mapOf("region" to norm.takeIf { it.isNotBlank() }))
             }.onSuccess {
                 loadHome()
-            }.onFailure { showToast("Country change failed: ${it.message}") }
+            }.onFailure { e ->
+                SwingUtilities.invokeLater { homeLoading = false }
+                showToast("Country change failed: ${e.message}")
+            }
         }
     }
 
@@ -1722,6 +1752,12 @@ class AppModel {
         }
     }
 
+    fun persistUiValue(key: String, value: String) {
+        val map = readUiSettings().toMutableMap()
+        map[key] = value
+        writeUiSettings(map)
+    }
+
     // --- settings modal (Riff #view-settings overlay)
     var settingsOpen by mutableStateOf(false)
     var karaokeOpen by mutableStateOf(false)
@@ -1736,15 +1772,22 @@ class AppModel {
 
     // --- navigation + browse detail (Riff views; Core owns all data)
     var view by mutableStateOf("discover")
+    var myFilesTab by mutableStateOf("local") // "local" | "downloads"
     private val backStack = mutableStateListOf<String>()
     fun navigate(v: String) {
-        if (v == view) return
+        val dest = if (v == "downloads") { myFilesTab = "downloads"; "local" } else v
+        if (dest == view) return
         backStack.add(view)
-        view = v
+        view = dest
     }
     fun resetTo(v: String) {
         backStack.clear()
-        view = v
+        if (v == "downloads") {
+            myFilesTab = "downloads"
+            view = "local"
+        } else {
+            view = v
+        }
     }
     fun goBack() {
         view = if (backStack.isNotEmpty()) backStack.removeAt(backStack.lastIndex) else "discover"
