@@ -692,6 +692,14 @@ fun RiffRightPanel(
                 Spacer(Modifier.weight(1f))
             }
         } else {
+            BoxWithConstraints(Modifier.fillMaxSize()) {
+            // Artwork fits the panel: about 220dp in the default window, it
+            // grows with the window/panel up to 440dp, and shrinks when small.
+            val artSize = minOf(
+                (maxWidth - 32.dp).coerceAtLeast(120.dp),
+                (maxHeight - 140.dp).coerceIn(120.dp, 440.dp),
+                440.dp,
+            ).coerceAtLeast(120.dp)
             Column(Modifier.fillMaxSize().padding(start = 16.dp, end = 16.dp, top = 18.dp, bottom = 18.dp)) {
                 Row(
                     Modifier.fillMaxWidth(),
@@ -739,22 +747,28 @@ fun RiffRightPanel(
                     animationSpec = if (perf) tween(0) else tween(400, easing = Motion.Emphasized),
                     label = "coverRadius",
                 )
+                val shapeName = settings?.value("coverShape", "").orEmpty().ifBlank {
+                    if (vinyl) "Circle" else "Rounded"
+                }
+                val coverShape = remember(shapeName, coverRadius) { riffCoverShape(shapeName, coverRadius) }
                 val spinTr = rememberInfiniteTransition(label = "vinylSpin")
                 val angle by spinTr.animateFloat(
                     initialValue = 0f, targetValue = 360f,
                     animationSpec = infiniteRepeatable(tween(3000, easing = LinearEasing)),
                     label = "vinylAngle",
                 )
-                val rotation = if (vinyl && model.playing && !perf) angle else 0f
+                // Vinyl spin applies to the round cover; polygon/shape designs stay still.
+                val rotation = if (vinyl && shapeName == "Circle" && model.playing && !perf) angle else 0f
                 Column(
                     Modifier.fillMaxWidth(),
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
-                    Box(Modifier.size(220.dp), contentAlignment = Alignment.Center) {
+                    Box(Modifier.size(artSize), contentAlignment = Alignment.Center) {
                         RiffArtwork(
                             url = current.art, fallbackKey = current.id,
-                            modifier = Modifier.size(220.dp).graphicsLayer { rotationZ = rotation },
-                            radius = coverRadius, iconSize = 48.dp,
+                            modifier = Modifier.size(artSize).graphicsLayer { rotationZ = rotation },
+                            radius = coverRadius, shape = coverShape,
+                            iconSize = (artSize * 0.22f).coerceIn(36.dp, 70.dp),
                         )
                     }
                     Spacer(Modifier.height(16.dp))
@@ -772,6 +786,7 @@ fun RiffRightPanel(
                 }
                 Spacer(Modifier.height(14.dp))
                 LyricsPane(model)
+            }
             }
         }
     }

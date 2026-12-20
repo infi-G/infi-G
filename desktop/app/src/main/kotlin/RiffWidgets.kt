@@ -64,6 +64,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Outline
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.PathFillType
@@ -81,8 +82,10 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Popup
@@ -586,6 +589,61 @@ fun RiffTextField(
     }
 }
 
+/** Shapes offered for the right-panel Now playing cover. */
+val RiffCoverShapes = listOf("Rounded", "Square", "Circle", "Hexagon", "Octagon", "Diamond", "Star", "Leaf")
+
+private class RiffPolygonShape(private val kind: String) : Shape {
+    override fun createOutline(size: Size, layoutDirection: LayoutDirection, density: Density): Outline {
+        val w = size.width
+        val h = size.height
+        val points = mutableListOf<Offset>()
+        fun pt(fx: Float, fy: Float): Offset = Offset(w * fx, h * fy)
+        when (kind) {
+            "Hexagon" -> points.addAll(listOf(
+                pt(0.25f, 0f), pt(0.75f, 0f), pt(1f, 0.5f),
+                pt(0.75f, 1f), pt(0.25f, 1f), pt(0f, 0.5f),
+            ))
+            "Octagon" -> points.addAll(listOf(
+                pt(0.29f, 0f), pt(0.71f, 0f), pt(1f, 0.29f), pt(1f, 0.71f),
+                pt(0.71f, 1f), pt(0.29f, 1f), pt(0f, 0.71f), pt(0f, 0.29f),
+            ))
+            "Diamond" -> points.addAll(listOf(
+                pt(0.5f, 0f), pt(1f, 0.5f), pt(0.5f, 1f), pt(0f, 0.5f),
+            ))
+            "Star" -> {
+                val cx = w / 2f
+                val cy = h / 2f
+                val outer = 0.5f * minOf(w, h)
+                val inner = outer * 0.44f
+                for (i in 0 until 10) {
+                    val r = if (i % 2 == 0) outer else inner
+                    val a = Math.toRadians((-90 + i * 36).toDouble())
+                    points.add(Offset(
+                        cx + (r * kotlin.math.cos(a)).toFloat(),
+                        cy + (r * kotlin.math.sin(a)).toFloat(),
+                    ))
+                }
+            }
+        }
+        val path = Path()
+        if (points.isNotEmpty()) {
+            path.moveTo(points[0].x, points[0].y)
+            for (i in 1 until points.size) path.lineTo(points[i].x, points[i].y)
+            path.close()
+        }
+        return Outline.Generic(path)
+    }
+}
+
+fun riffCoverShape(name: String, cornerRadius: Dp): Shape = when (name) {
+    "Circle" -> CircleShape
+    // Small rounded corners; old "Squircle" selections map here too.
+    "Square", "Squircle" -> RoundedCornerShape(8.dp)
+    "Leaf" -> RoundedCornerShape(topStartPercent = 50, topEndPercent = 14, bottomEndPercent = 50, bottomStartPercent = 14)
+    "Hexagon", "Octagon", "Diamond", "Star" -> RiffPolygonShape(name)
+    else -> RoundedCornerShape(cornerRadius)
+}
+
 @Composable
 fun RiffArtwork(
     url: String?,
@@ -594,10 +652,11 @@ fun RiffArtwork(
     size: Dp? = null,
     round: Boolean = false,
     radius: Dp = 12.dp,
+    shape: Shape? = null,
     iconSize: Dp = 20.dp,
     iconTint: Color? = null,
 ) {
-    val shape = if (round) CircleShape else RoundedCornerShape(radius)
+    val clipShape = shape ?: if (round) CircleShape else RoundedCornerShape(radius)
     val coverPx = LocalRiffSettings.current?.coverMaxPx ?: 1500
     val art = rememberCoverArtworkState(url, fallbackKey, coverPx)
     // Riff cover placeholder: flat surface-container-highest with a music-note
@@ -605,7 +664,7 @@ fun RiffArtwork(
     // While the real cover is still downloading the tile carries the shimmer.
     val base = modifier
         .then(if (size != null) Modifier.size(size) else Modifier)
-        .clip(shape)
+        .clip(clipShape)
         .background(Tokens.Highest)
     Box(base, contentAlignment = Alignment.Center) {
         if (art.bitmap != null) {

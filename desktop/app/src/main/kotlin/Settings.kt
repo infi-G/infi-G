@@ -959,7 +959,16 @@ private fun InterfaceSettings(s: UiSettings, model: AppModel, toast: (String) ->
     SettingSlider("Visualizer smoothness", pct(s.floatValue("karaokeVizSmoothness", 0f)), s.floatValue("karaokeVizSmoothness", 0f), 0f..95f, { s.setValue("karaokeVizSmoothness", it.toString()) }, step = 1f, defaultValue = 0f)
     SettingSlider("Visualizer sensitivity", pct(s.floatValue("karaokeVizSensitivity", 100f)), s.floatValue("karaokeVizSensitivity", 100f), 0f..300f, { s.setValue("karaokeVizSensitivity", it.toString()) }, step = 5f, defaultValue = 100f)
     SettingSwitch("Performance mode", "Disables visualizers, animated gradient and blur effects, limits animations to 30 fps", s.performanceMode) { s.performanceMode = it }
-    SettingSwitch("Vinyl spin cover", "Spin the right-panel cover like a vinyl record while playing (vfx.vinylSpin)", s.flag("vinylSpin", false)) { s.setFlag("vinylSpin", it) }
+    val coverShapeOptions = RiffCoverShapes
+    val savedCoverShape = s.value("coverShape", "").let { if (it == "Squircle") "Square" else it }
+    val nowPlayingShape = if (savedCoverShape in coverShapeOptions) savedCoverShape
+        else if (s.flag("vinylSpin", false)) "Circle" else "Rounded"
+    SettingDropdown(
+        "Now playing cover shape",
+        "Shape of the album cover in the right Now playing panel. The cover grows and shrinks to fit the panel.",
+        coverShapeOptions, nowPlayingShape,
+    ) { v -> s.setValue("coverShape", v) }
+    SettingSwitch("Vinyl spin cover", "Spin the round right-panel cover like a vinyl record while playing (vfx.vinylSpin)", s.flag("vinylSpin", false)) { s.setFlag("vinylSpin", it) }
     SettingButton("Customize sidebar & home layout", "Reorder sidebar navigation items and home page sections", "Customize", primary = false) {
         model.showLayoutCustomizer = true
     }

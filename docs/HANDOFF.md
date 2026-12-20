@@ -70,6 +70,13 @@ Related docs:
   UI settings as `recommendationCountry`, applied on start and on change with
   a Home reload. Live check: selecting India then United States wrote
   `region` in DB and reloaded Home; Auto removed the row and cleared the key.
+- Now playing cover shapes: Settings → Tracks has a "Now playing cover shape"
+  dropdown stored as `coverShape`: Rounded, Square (small 8dp rounded corners),
+  Circle, Hexagon, Octagon, Diamond, Star and Leaf. Old "Squircle" values map
+  to Square. The right-panel artwork now sizes from the panel constraints,
+  about 220dp in the default window, up to 440dp when the window or panel
+  grows, and down to 120dp when small. `RiffArtwork` accepts a custom `shape`.
+  Compiled only; the owner will check the visual result.
 - Sidebar collapse: the left panel can collapse to a 76dp icon-only rail.
   The banner has a collapse button; the rail shows the app logo, nav icons,
   playlist covers and a 2x2 bottom bar (Settings, Presets, New playlist,
