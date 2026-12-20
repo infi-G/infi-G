@@ -182,6 +182,12 @@ object RiffIcons {
             addPath(PathParser().parsePathString("M6 9L12 15L18 9").toNodes(), stroke = SolidColor(Color.Black), strokeLineWidth = 2.0f, strokeLineCap = StrokeCap.Round, strokeLineJoin = StrokeJoin.Round)
         }.build()
     }
+    val panelLeft: ImageVector by lazy {
+        ImageVector.Builder(name = "panelLeft", defaultWidth = 24.dp, defaultHeight = 24.dp, viewportWidth = 24.0f, viewportHeight = 24.0f).apply {
+            addPath(PathParser().parsePathString("M3 5h18v14H3z").toNodes(), stroke = SolidColor(Color.Black), strokeLineWidth = 2.0f, strokeLineCap = StrokeCap.Round, strokeLineJoin = StrokeJoin.Round)
+            addPath(PathParser().parsePathString("M9 5L9 19").toNodes(), stroke = SolidColor(Color.Black), strokeLineWidth = 2.0f, strokeLineCap = StrokeCap.Round, strokeLineJoin = StrokeJoin.Round)
+        }.build()
+    }
     val back: ImageVector by lazy {
         ImageVector.Builder(name = "back", defaultWidth = 24.dp, defaultHeight = 24.dp, viewportWidth = 24.0f, viewportHeight = 24.0f).apply {
             addPath(PathParser().parsePathString("M19 12L5 12").toNodes(), stroke = SolidColor(Color.Black), strokeLineWidth = 2.0f, strokeLineCap = StrokeCap.Round, strokeLineJoin = StrokeJoin.Round)

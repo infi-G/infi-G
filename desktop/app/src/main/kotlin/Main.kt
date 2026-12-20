@@ -108,6 +108,7 @@ fun App(model: AppModel, awtWindow: java.awt.Frame, onClose: () -> Unit) {
     var restored by remember { mutableStateOf(false) }
     var query by remember { mutableStateOf("") }
     var rightPanelOpen by remember { mutableStateOf(true) }
+    var sidebarCollapsed by remember { mutableStateOf(false) }
     var sidebarWidth by remember { mutableStateOf(288.dp) }
     var rightPanelWidth by remember { mutableStateOf(340.dp) }
     var showPresets by remember { mutableStateOf(false) }
@@ -130,6 +131,7 @@ fun App(model: AppModel, awtWindow: java.awt.Frame, onClose: () -> Unit) {
             runCatching { model.searchHistory = parseJson(raw).strList() }
         }
         saved["sidebar_width"]?.toFloatOrNull()?.let { sidebarWidth = it.coerceIn(256f, 390f).dp }
+        saved["sidebar_collapsed"]?.toBooleanStrictOrNull()?.let { sidebarCollapsed = it }
         saved["right_panel_width"]?.toFloatOrNull()?.let { rightPanelWidth = it.coerceIn(260f, 720f).dp }
         restored = true
     }
@@ -171,6 +173,7 @@ fun App(model: AppModel, awtWindow: java.awt.Frame, onClose: () -> Unit) {
             map["banners_enabled"] = mesh.enabled.toString()
             map["volume"] = model.volume.toString()
             map["sidebar_width"] = sidebarWidth.value.toString()
+            map["sidebar_collapsed"] = sidebarCollapsed.toString()
             map["right_panel_width"] = rightPanelWidth.value.toString()
             if (model.searchHistory.isNotEmpty()) map["search_history"] = toJson(model.searchHistory)
             map.mapValues { it.value.toString() }
@@ -253,11 +256,14 @@ fun App(model: AppModel, awtWindow: java.awt.Frame, onClose: () -> Unit) {
                         val density = LocalDensity.current.density
                         val maxRight = minOf(720f, (maxWidth.value - 300f).coerceAtLeast(260f))
                         val panelWidth = rightPanelWidth.coerceIn(260.dp, maxRight.dp)
+                        val sidebarDisplayWidth = if (sidebarCollapsed) 76.dp else sidebarWidth
                         Row(Modifier.fillMaxSize()) {
-                        Box(Modifier.width(sidebarWidth).fillMaxHeight()) {
+                        Box(Modifier.width(sidebarDisplayWidth).fillMaxHeight()) {
                             RiffSidebar(
                                 model = model,
-                                width = sidebarWidth,
+                                width = sidebarDisplayWidth,
+                                collapsed = sidebarCollapsed,
+                                onToggleCollapsed = { sidebarCollapsed = !sidebarCollapsed },
                                 onDiscover = { model.resetTo("discover") },
                                 onOpenSettings = { model.openSettings() },
                                 onOpenPresets = { showPresets = true },
@@ -268,8 +274,25 @@ fun App(model: AppModel, awtWindow: java.awt.Frame, onClose: () -> Unit) {
                             )
                             PanelResizeHandle(
                                 modifier = Modifier.align(Alignment.CenterEnd),
-                                onDrag = { dx -> sidebarWidth = (sidebarWidth.value + dx / density).coerceIn(256f, 390f).dp },
-                                onReset = { sidebarWidth = 288.dp },
+                                onDrag = { dx ->
+                                    if (sidebarCollapsed) {
+                                        if (dx / density > 0f) {
+                                            sidebarCollapsed = false
+                                            sidebarWidth = 288.dp
+                                        }
+                                    } else {
+                                        val next = sidebarWidth.value + dx / density
+                                        if (next < 200f) {
+                                            sidebarCollapsed = true
+                                        } else {
+                                            sidebarWidth = next.coerceIn(256f, 390f).dp
+                                        }
+                                    }
+                                },
+                                onReset = {
+                                    sidebarCollapsed = false
+                                    sidebarWidth = 288.dp
+                                },
                             )
                         }
                         Column(Modifier.weight(1f).fillMaxHeight()) {

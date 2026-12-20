@@ -224,12 +224,35 @@ private val BannerBrush = Brush.linearGradient(
 )
 
 @Composable
-private fun SidebarBanner(onDiscover: () -> Unit, onRadio: () -> Unit) {
+private fun SidebarBanner(
+    collapsed: Boolean,
+    onDiscover: () -> Unit,
+    onRadio: () -> Unit,
+    onToggleCollapsed: () -> Unit,
+) {
+    if (collapsed) {
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .height(56.dp)
+                .clip(RoundedCornerShape(18.dp))
+                .background(BannerBrush)
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = onDiscover,
+                ),
+            contentAlignment = Alignment.Center,
+        ) {
+            RiffHomeAppIcon(42.dp)
+        }
+        return
+    }
+    Box(Modifier.fillMaxWidth().height(96.dp)) {
     val src = remember { MutableInteractionSource() }
     Row(
         Modifier
-            .fillMaxWidth()
-            .height(96.dp)
+            .fillMaxSize()
             .clip(RoundedCornerShape(20.dp))
             .background(BannerBrush)
             .hoverable(src)
@@ -259,6 +282,36 @@ private fun SidebarBanner(onDiscover: () -> Unit, onRadio: () -> Unit) {
                 }
         }
     }
+        SidebarIconToggle(
+            icon = RiffIcons.panelLeft,
+            label = "Collapse sidebar",
+            modifier = Modifier.align(Alignment.TopEnd).padding(top = 8.dp, end = 8.dp),
+            onClick = onToggleCollapsed,
+        )
+    }
+}
+
+@Composable
+private fun SidebarIconToggle(
+    icon: ImageVector,
+    label: String,
+    modifier: Modifier = Modifier,
+    tint: Color = Color.White,
+    onClick: () -> Unit,
+) {
+    val src = remember { MutableInteractionSource() }
+    val hovered by src.collectIsHoveredAsState()
+    Box(
+        modifier
+            .size(28.dp)
+            .clip(CircleShape)
+            .background(if (hovered) Color.White.copy(alpha = 0.24f) else Color.White.copy(alpha = 0.12f))
+            .hoverable(src)
+            .clickable(interactionSource = src, indication = null, onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(icon, label, Modifier.size(15.dp), tint = tint)
+    }
 }
 
 @Composable
@@ -268,6 +321,7 @@ private fun SidebarRow(
     onClick: () -> Unit,
     active: Boolean = false,
     index: Int = 0,
+    collapsed: Boolean = false,
     cover: @Composable () -> Unit,
 ) {
     val src = remember { MutableInteractionSource() }
@@ -283,43 +337,53 @@ private fun SidebarRow(
             enter.animateTo(1f, tween(240, easing = Motion.Emphasized))
         }
     }
-    Row(
-        Modifier
-            .graphicsLayer {
-                val p = enter.value
-                alpha = p
-                translationY = (1f - p) * 8.dp.toPx()
-                val sc = 0.985f + 0.015f * p
-                scaleX = sc
-                scaleY = sc
-            }
-            .fillMaxWidth()
-            .height(76.dp)
-            .clip(RoundedCornerShape(16.dp))
-            .background(
-                when {
-                    active -> Tokens.OnSurface.copy(alpha = 0.10f)
-                    hovered -> Tokens.OnSurface.copy(alpha = 0.06f)
-                    else -> Color.Transparent
-                },
-            )
-            .hoverable(src)
-            .clickable(interactionSource = src, indication = null, onClick = onClick)
-            .padding(horizontal = 10.dp, vertical = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        cover()
-        Spacer(Modifier.width(14.dp))
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text(
-                title, color = Tokens.OnSurface, fontSize = 15.5.sp, fontWeight = FontWeight.Bold,
-                maxLines = 1, overflow = TextOverflow.Ellipsis,
-            )
-            if (subtitle != null) {
+    val base = Modifier
+        .graphicsLayer {
+            val p = enter.value
+            alpha = p
+            translationY = (1f - p) * 8.dp.toPx()
+            val sc = 0.985f + 0.015f * p
+            scaleX = sc
+            scaleY = sc
+        }
+        .fillMaxWidth()
+        .height(if (collapsed) 56.dp else 76.dp)
+        .clip(RoundedCornerShape(if (collapsed) 14.dp else 16.dp))
+        .background(
+            when {
+                active -> Tokens.OnSurface.copy(alpha = 0.10f)
+                hovered -> Tokens.OnSurface.copy(alpha = 0.06f)
+                else -> Color.Transparent
+            },
+        )
+        .hoverable(src)
+        .clickable(interactionSource = src, indication = null, onClick = onClick)
+    if (collapsed) {
+        Row(
+            base.padding(horizontal = 6.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.Center,
+        ) {
+            Box(Modifier.size(44.dp), contentAlignment = Alignment.Center) { cover() }
+        }
+    } else {
+        Row(
+            base.padding(horizontal = 10.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            cover()
+            Spacer(Modifier.width(14.dp))
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text(
-                    subtitle, color = Tokens.OnSurfaceVariant, fontSize = 12.5.sp,
+                    title, color = Tokens.OnSurface, fontSize = 15.5.sp, fontWeight = FontWeight.Bold,
                     maxLines = 1, overflow = TextOverflow.Ellipsis,
                 )
+                if (subtitle != null) {
+                    Text(
+                        subtitle, color = Tokens.OnSurfaceVariant, fontSize = 12.5.sp,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    )
+                }
             }
         }
     }
@@ -334,10 +398,16 @@ fun RiffSidebar(
     onNewPlaylist: () -> Unit,
     onOpenPlaylist: (PlaylistUi) -> Unit,
     width: Dp = 288.dp,
+    collapsed: Boolean = false,
+    onToggleCollapsed: () -> Unit = {},
 ) {
     Box(Modifier.width(width).fillMaxHeight().background(RiffPanelBg)) {
         Column(
-            Modifier.fillMaxSize().padding(start = 12.dp, end = 12.dp, top = 12.dp, bottom = 8.dp),
+            Modifier.fillMaxSize().padding(
+                start = if (collapsed) 10.dp else 12.dp,
+                end = if (collapsed) 10.dp else 12.dp,
+                top = 12.dp, bottom = 8.dp,
+            ),
         ) {
             SidebarColumnContent(
                 model = model,
@@ -346,6 +416,8 @@ fun RiffSidebar(
                 onOpenPresets = onOpenPresets,
                 onNewPlaylist = onNewPlaylist,
                 onOpenPlaylist = onOpenPlaylist,
+                collapsed = collapsed,
+                onToggleCollapsed = onToggleCollapsed,
             )
         }
         Box(Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(100.dp))
@@ -360,9 +432,11 @@ private fun ColumnScope.SidebarColumnContent(
     onOpenPresets: () -> Unit,
     onNewPlaylist: () -> Unit,
     onOpenPlaylist: (PlaylistUi) -> Unit,
+    collapsed: Boolean,
+    onToggleCollapsed: () -> Unit,
 ) {
-    SidebarBanner(onDiscover, onRadio)
-    Spacer(Modifier.height(8.dp))
+    SidebarBanner(collapsed, onDiscover, onRadio, onToggleCollapsed)
+    Spacer(Modifier.height(if (collapsed) 6.dp else 8.dp))
 
     val libSettings = LocalRiffSettings.current
     val navOrder = libSettings?.value("sidebarOrder", "discover,albums,local,downloads,history,queue")
@@ -383,49 +457,65 @@ private fun ColumnScope.SidebarColumnContent(
             val navSrc = remember { MutableInteractionSource() }
             val navHover by navSrc.collectIsHoveredAsState()
             Row(
-                Modifier.fillMaxWidth().height(36.dp)
-                    .clip(RoundedCornerShape(10.dp))
+                Modifier.fillMaxWidth().height(if (collapsed) 38.dp else 36.dp)
+                    .clip(RoundedCornerShape(if (collapsed) 12.dp else 10.dp))
                     .background(
                         if (active) Tokens.PrimaryContainer
                         else if (navHover) Tokens.OnSurface.copy(alpha = 0.07f) else Color.Transparent,
                     )
                     .hoverable(navSrc)
                     .clickable(interactionSource = navSrc, indication = null) { model.resetTo(id) }
-                    .padding(horizontal = 12.dp),
+                    .padding(horizontal = if (collapsed) 0.dp else 12.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                horizontalArrangement = Arrangement.spacedBy(if (collapsed) 0.dp else 10.dp),
             ) {
-                Icon(icon, null, Modifier.size(18.dp), tint = if (active) Tokens.Primary else Tokens.OnSurfaceVariant)
-                Text(
-                    label, color = if (active) Tokens.Primary else Tokens.OnSurface,
-                    fontSize = 13.sp, fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
-                )
+                if (collapsed) {
+                    Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                        Icon(icon, label, Modifier.size(20.dp), tint = if (active) Tokens.Primary else Tokens.OnSurfaceVariant)
+                    }
+                } else {
+                    Icon(icon, null, Modifier.size(18.dp), tint = if (active) Tokens.Primary else Tokens.OnSurfaceVariant)
+                    Text(
+                        label, color = if (active) Tokens.Primary else Tokens.OnSurface,
+                        fontSize = 13.sp, fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
+                    )
+                }
             }
         }
     }
     Column(Modifier.weight(1f).fillMaxWidth()) {
         // Playlists section (Favorites are Liked songs; Albums and Queue are in the main nav).
-        Row(
-            Modifier
-                .fillMaxWidth()
-                .height(38.dp)
-                .padding(start = 4.dp, end = 4.dp, top = 2.dp)
-                .border(width = 1.dp, color = Tokens.OutlineVariant.copy(alpha = 0.55f), shape = RoundedCornerShape(0.dp)),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                Text(
-                    "Playlists", color = Tokens.OnSurface, fontSize = 12.5.sp,
-                    fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center, maxLines = 1,
-                )
-                Box(
-                    Modifier
-                        .align(Alignment.BottomCenter)
-                        .width(32.dp)
-                        .height(3.dp)
-                        .clip(RoundedCornerShape(topStart = 3.dp, topEnd = 3.dp))
-                        .background(Tokens.OnSurface),
-                )
+        if (collapsed) {
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 6.dp, vertical = 6.dp)
+                    .height(1.dp)
+                    .background(Tokens.OutlineVariant.copy(alpha = 0.35f)),
+            )
+        } else {
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .height(38.dp)
+                    .padding(start = 4.dp, end = 4.dp, top = 2.dp)
+                    .border(width = 1.dp, color = Tokens.OutlineVariant.copy(alpha = 0.55f), shape = RoundedCornerShape(0.dp)),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Text(
+                        "Playlists", color = Tokens.OnSurface, fontSize = 12.5.sp,
+                        fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center, maxLines = 1,
+                    )
+                    Box(
+                        Modifier
+                            .align(Alignment.BottomCenter)
+                            .width(32.dp)
+                            .height(3.dp)
+                            .clip(RoundedCornerShape(topStart = 3.dp, topEnd = 3.dp))
+                            .background(Tokens.OnSurface),
+                    )
+                }
             }
         }
 
@@ -434,8 +524,13 @@ private fun ColumnScope.SidebarColumnContent(
                 .weight(1f)
                 .fillMaxWidth()
                 .verticalScroll(rememberScrollState())
-                .padding(start = 2.dp, end = 2.dp, top = 6.dp, bottom = 14.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
+                .padding(
+                    start = if (collapsed) 0.dp else 2.dp,
+                    end = if (collapsed) 0.dp else 2.dp,
+                    top = if (collapsed) 2.dp else 6.dp,
+                    bottom = 14.dp,
+                ),
+            verticalArrangement = Arrangement.spacedBy(if (collapsed) 4.dp else 6.dp),
         ) {
             // Liked songs is the single Favorites entry.
             SidebarRow(
@@ -443,6 +538,7 @@ private fun ColumnScope.SidebarColumnContent(
                 subtitle = "${model.liked.size} songs",
                 active = model.view == "favorites",
                 onClick = { model.resetTo("favorites") },
+                collapsed = collapsed,
             ) {
                 Box(
                     Modifier
@@ -464,6 +560,7 @@ private fun ColumnScope.SidebarColumnContent(
                     },
                     active = model.view == "playlist-detail" && model.openPlaylist?.id == p.id,
                     onClick = { onOpenPlaylist(p) },
+                    collapsed = collapsed,
                 ) {
                     RiffArtwork(
                         url = null, fallbackKey = "playlist:" + p.id + ":" + p.title,
@@ -474,19 +571,39 @@ private fun ColumnScope.SidebarColumnContent(
         }
 
         // .sb-bottom-icon-bar
-        Row(
-            Modifier
-                .fillMaxWidth()
-                .height(44.dp)
-                .padding(top = 4.dp)
-                .border(1.dp, Tokens.OutlineVariant.copy(alpha = 0.35f), RoundedCornerShape(0.dp))
-                .padding(horizontal = 0.dp, vertical = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-            SidebarBottomButton(RiffIcons.gear, "Settings", modifier = Modifier.weight(1f), onClick = { model.openSettings() })
-            SidebarBottomButton(RiffIcons.sliders, "Presets", modifier = Modifier.weight(1f), onClick = onOpenPresets)
-            SidebarBottomButton(RiffIcons.plusList, "New playlist", modifier = Modifier.weight(1f), onClick = onNewPlaylist)
+        if (collapsed) {
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(top = 4.dp)
+                    .border(1.dp, Tokens.OutlineVariant.copy(alpha = 0.35f), RoundedCornerShape(0.dp))
+                    .padding(vertical = 4.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    SidebarBottomButton(RiffIcons.gear, "Settings", modifier = Modifier.weight(1f), onClick = { model.openSettings() })
+                    SidebarBottomButton(RiffIcons.sliders, "Presets", modifier = Modifier.weight(1f), onClick = onOpenPresets)
+                }
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    SidebarBottomButton(RiffIcons.plusList, "New playlist", modifier = Modifier.weight(1f), onClick = onNewPlaylist)
+                    SidebarBottomButton(RiffIcons.panelLeft, "Expand sidebar", modifier = Modifier.weight(1f), onClick = onToggleCollapsed)
+                }
+            }
+        } else {
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .height(44.dp)
+                    .padding(top = 4.dp)
+                    .border(1.dp, Tokens.OutlineVariant.copy(alpha = 0.35f), RoundedCornerShape(0.dp))
+                    .padding(horizontal = 0.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                SidebarBottomButton(RiffIcons.gear, "Settings", modifier = Modifier.weight(1f), onClick = { model.openSettings() })
+                SidebarBottomButton(RiffIcons.sliders, "Presets", modifier = Modifier.weight(1f), onClick = onOpenPresets)
+                SidebarBottomButton(RiffIcons.plusList, "New playlist", modifier = Modifier.weight(1f), onClick = onNewPlaylist)
+            }
         }
     }
 }

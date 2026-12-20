@@ -70,6 +70,13 @@ Related docs:
   UI settings as `recommendationCountry`, applied on start and on change with
   a Home reload. Live check: selecting India then United States wrote
   `region` in DB and reloaded Home; Auto removed the row and cleared the key.
+- Sidebar collapse: the left panel can collapse to a 76dp icon-only rail.
+  The banner has a collapse button; the rail shows the app logo, nav icons,
+  playlist covers and a 2x2 bottom bar (Settings, Presets, New playlist,
+  Expand). Dragging the resize handle left past the minimum snaps it closed,
+  dragging right expands it, and double-click resets. State persists as
+  `sidebar_collapsed` in UI settings. Verified by screenshots: toggled closed,
+  restarted the app to confirm it opened collapsed, then expanded it back.
 - Checks: `cargo build -p infi-g-core`, local lib tests (2), browse test (1),
   Core probe, local file probe, `:app:compileKotlin` all passed. Screenshots
   reviewed for Home sidebar, My files header/rows, Downloads rows/menu/song
