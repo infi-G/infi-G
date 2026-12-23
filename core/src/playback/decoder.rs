@@ -47,6 +47,7 @@ use symphonia::core::probe::Hint;
 use symphonia::core::units::{Time, TimeBase};
 
 use crate::error::{AppError, ErrorSource};
+use crate::playback::cache::AudioCache;
 use crate::streaming::{stream_user_agent, with_range_query};
 
 /// Refuse to spool more than this. A three-hour set is ~170 MB; anything past
@@ -616,6 +617,18 @@ impl SpoolDownload {
 
             return Ok(DownloadStep::More);
         }
+    }
+
+    /// Flush the spool and copy the completed download into the persistent
+    /// audio cache. A cache write never fails playback.
+    pub fn store_in_cache(&mut self, cache: &AudioCache) -> io::Result<()> {
+        if self.written == 0 {
+            return Ok(());
+        }
+        self.file.sync_data()?;
+        cache
+            .store_copy(&self.track_id, self.spool.path())
+            .map(|_| ())
     }
 
     /// Flush and return the spool. Fails if the download produced no audio.

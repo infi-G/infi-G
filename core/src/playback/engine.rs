@@ -20,6 +20,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use crate::error::{AppError, ErrorSource};
+use crate::playback::cache::AudioCache;
 use crate::playback::convert::{to_stereo, ChannelFormat, RateConverter};
 use crate::playback::decoder::{Decoded, DecodedStream, Seeked};
 use crate::playback::loader::{self, Loader};
@@ -133,7 +134,17 @@ impl Player {
     ///
     /// The refresher is mandatory (DECISION #6): a player cannot exist without
     /// a way to replace a refused URL, so a future UI cannot forget it.
+    #[allow(dead_code)] // DECISION #32 demotion: test-covered, not facade surface
     pub fn start(refresher: Arc<dyn StreamRefresher>) -> Result<Self, AppError> {
+        Self::start_with_cache(refresher, None)
+    }
+
+    /// Like [`Player::start`], with an optional persistent audio cache for
+    /// streamed tracks. `Player::start` keeps no cache on disk.
+    pub fn start_with_cache(
+        refresher: Arc<dyn StreamRefresher>,
+        audio_cache: Option<AudioCache>,
+    ) -> Result<Self, AppError> {
         let (command_tx, command_rx) = mpsc::channel();
         let (event_tx, event_rx) = mpsc::channel();
         let shared = Arc::new(Shared::new());
@@ -154,6 +165,7 @@ impl Player {
                     loader_alive: Arc::new(AtomicBool::new(false)),
                     generation: 0,
                     refresher,
+                    audio_cache,
                     volume: 1.0,
                     audio_settings: crate::playback::presets::AudioSettings::default(),
                     last_progress: Instant::now(),
@@ -366,6 +378,9 @@ struct Engine {
     /// generation it was started for, and the engine drops anything stale.
     generation: u64,
     refresher: Arc<dyn StreamRefresher>,
+    /// Optional persistent audio cache; completed downloads are stored there
+    /// and later loads open the cached file without the network.
+    audio_cache: Option<AudioCache>,
     volume: f32,
     audio_settings: crate::playback::presets::AudioSettings,
     last_progress: Instant,
@@ -478,6 +493,7 @@ impl Engine {
             url.to_owned(),
             Arc::clone(&self.refresher),
             Arc::clone(&self.shared.abort),
+            self.audio_cache.clone(),
         ) {
             Ok(spawned) => {
                 self.loader_alive = Arc::clone(&spawned.alive);

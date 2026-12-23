@@ -14,43 +14,137 @@ import androidx.compose.ui.graphics.toComposeImageBitmap
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.awt.image.BufferedImage
+import java.io.File
 import java.net.HttpURLConnection
 import java.net.URI
+import java.security.MessageDigest
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicInteger
 
 object Artwork {
     private val cache = ConcurrentHashMap<String, ImageBitmap>()
     private val failed = ConcurrentHashMap.newKeySet<String>()
     private val palettes = ConcurrentHashMap<String, Pair<Color, Color>>()
+    private val locks = ConcurrentHashMap<String, Any>()
+
+    // Covers are cached on disk under ~/.infi-g/data/cache/covers so a cover
+    // fetched once is reused after restart and never downloaded again.
+    private const val MEMORY_MAX = 96
+    private const val DISK_MAX_FILES = 1500
+    private const val DISK_MAX_BYTES = 512L * 1024 * 1024
+    private val diskDir: File by lazy {
+        File(File(File(File(System.getProperty("user.home"), ".infi-g"), "data"), "cache"), "covers")
+    }
+    private val diskCount = AtomicInteger(-1)
 
     fun cached(url: String): ImageBitmap? = cache[url]
 
     fun isFailed(url: String?): Boolean = url != null && failed.contains(url)
 
+    private fun isLocal(url: String): Boolean =
+        !(url.startsWith("http://") || url.startsWith("https://"))
+
+    private fun diskFile(url: String): File {
+        val digest = MessageDigest.getInstance("SHA-256").digest(url.toByteArray(Charsets.UTF_8))
+        val name = digest.joinToString("") { "%02x".format(it) } + ".img"
+        return File(diskDir, name)
+    }
+
+    private fun readDisk(url: String): ByteArray? {
+        val file = diskFile(url)
+        if (!file.isFile || file.length() == 0L) return null
+        val bytes = runCatching { file.readBytes() }.getOrNull() ?: return null
+        runCatching { file.setLastModified(System.currentTimeMillis()) }
+        return bytes
+    }
+
+    private fun writeDisk(url: String, bytes: ByteArray) {
+        runCatching {
+            if (!diskDir.isDirectory && !diskDir.mkdirs()) return
+            val target = diskFile(url)
+            val tmp = File(diskDir, target.name + "." + System.nanoTime() + ".tmp")
+            tmp.writeBytes(bytes)
+            if (target.exists()) target.delete()
+            if (!tmp.renameTo(target)) {
+                target.writeBytes(bytes)
+                tmp.delete()
+            }
+            val count = if (diskCount.get() < 0) {
+                (diskDir.listFiles()?.count { it.isFile && it.name.endsWith(".img") } ?: 0) + 1
+            } else {
+                diskCount.incrementAndGet()
+            }
+            diskCount.set(count)
+            if (count > DISK_MAX_FILES) pruneDisk()
+        }
+    }
+
+    private fun pruneDisk() {
+        runCatching {
+            val files = diskDir.listFiles()?.filter { it.isFile && it.name.endsWith(".img") } ?: return
+            var total = files.sumOf { it.length() }
+            var count = files.size
+            val oldestFirst = files.sortedBy { it.lastModified() }
+            for (file in oldestFirst) {
+                if (total <= DISK_MAX_BYTES && count <= DISK_MAX_FILES * 3 / 4) break
+                val len = file.length()
+                if (file.delete()) {
+                    total -= len
+                    count--
+                }
+            }
+            diskCount.set(count)
+        }
+    }
+
+    private fun fetchNetwork(url: String): ByteArray? = runCatching {
+        val conn = URI(url).toURL().openConnection() as HttpURLConnection
+        conn.connectTimeout = 8000
+        conn.readTimeout = 8000
+        conn.setRequestProperty("User-Agent", "Mozilla/5.0 (infi-G desktop)")
+        conn.inputStream.use { it.readBytes() }
+    }.getOrNull()
+
+    private fun loadImage(url: String): BufferedImage? {
+        if (isLocal(url)) {
+            val bytes = runCatching {
+                val file = if (url.startsWith("file:")) File(URI(url)) else File(url)
+                file.readBytes()
+            }.getOrNull() ?: return null
+            return runCatching { javax.imageio.ImageIO.read(bytes.inputStream()) }.getOrNull()
+        }
+
+        val fromDisk = readDisk(url)
+        if (fromDisk != null) {
+            val img = runCatching { javax.imageio.ImageIO.read(fromDisk.inputStream()) }.getOrNull()
+            if (img != null) return img
+            runCatching { diskFile(url).delete() }
+        }
+
+        val fetched = fetchNetwork(url) ?: return null
+        val img = runCatching { javax.imageio.ImageIO.read(fetched.inputStream()) }.getOrNull() ?: return null
+        writeDisk(url, fetched)
+        return img
+    }
+
     suspend fun load(url: String): ImageBitmap? {
         cache[url]?.let { return it }
         if (failed.contains(url)) return null
         return withContext(Dispatchers.IO) {
-            runCatching {
-                val bytes = if (url.startsWith("http://") || url.startsWith("https://")) {
-                    val conn = URI(url).toURL().openConnection() as HttpURLConnection
-                    conn.connectTimeout = 8000
-                    conn.readTimeout = 8000
-                    conn.setRequestProperty("User-Agent", "Mozilla/5.0 (infi-G desktop)")
-                    conn.inputStream.use { it.readBytes() }
-                } else {
-                    val file = if (url.startsWith("file:")) java.io.File(java.net.URI(url)) else java.io.File(url)
-                    file.readBytes()
+            val lock = locks.computeIfAbsent(url) { Any() }
+            synchronized(lock) {
+                cache[url]?.let { return@synchronized it }
+                if (failed.contains(url)) return@synchronized null
+                val img = loadImage(url)
+                if (img == null) {
+                    failed.add(url)
+                    return@synchronized null
                 }
-                val img = javax.imageio.ImageIO.read(bytes.inputStream()) ?: error("decode failed")
                 val bmp = img.toComposeImageBitmap()
-                if (cache.size >= 48) cache.clear()
+                if (cache.size >= MEMORY_MAX) cache.clear()
                 cache[url] = bmp
                 palettes[url] = extractPalette(img)
                 bmp
-            }.getOrElse {
-                failed.add(url)
-                null
             }
         }
     }

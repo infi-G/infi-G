@@ -33,6 +33,27 @@ Related docs:
 
 ---
 
+## 2026-12-23 — Session 41: cover and audio disk cache (#33, owner-directed)
+
+- Cover cache: `Artwork` keeps decoded covers on disk under
+  `~/.infi-g/data/cache/covers`, keyed by the SHA-256 hash of the cover URL.
+  A cover is fetched once and reused from disk after restart. The disk store
+  is bounded (1500 files / 512 MB, oldest evicted), writes go through a temp
+  file, and concurrent loads of the same URL share one fetch. Local file
+  artwork is read directly and not cached.
+- Audio cache: new Core `playback::cache::AudioCache` stores completed stream
+  downloads under `<data_dir>/cache/audio/<hash>.m4a`, bounded at 1 GiB with
+  least-recently-used eviction. `Core::resolve_and_load` and the playback
+  loader open a cached file directly, so a replay needs no URL resolve and
+  no network. Incomplete, cancelled or failed downloads are not cached.
+  `Player::start` keeps no disk cache (tests); the facade uses
+  `Player::start_with_cache`.
+- Unit tests for the audio cache (round-trip, replacement, prune order) pass:
+  3 passed. `cargo build -p infi-g-core` is clean and `:app:compileKotlin`
+  passed. Playback from the cache was not run in the app window.
+
+---
+
 ## 2026-12-20 — Session 40: History, local playback, local tags, compact Downloads and recommendation country (#32)
 
 - History: new Core `library_record_play` (history-only insert, no scrobble)

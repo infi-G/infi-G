@@ -26,6 +26,7 @@ use crate::library::model::{LibraryTrack, Playlist, PlaylistEntry, RecentPlay};
 #[cfg(not(test))]
 use crate::logging::{install_tracing, LogLevel};
 use crate::logging::LogWriter;
+use crate::playback::cache::AudioCache;
 use crate::playback::presets::AudioPreset;
 use crate::playback::{Advance, Player, PlayerEvent, Previous, Queue, QueueItem};
 use crate::streaming::health::{
@@ -257,6 +258,7 @@ pub struct Core {
     player: Mutex<Player>,
     resolver: Arc<crate::streaming::ResolveChain>,
     stream_cache: crate::streaming::StreamCache,
+    audio_cache: AudioCache,
     search: Arc<crate::streaming::SearchService>,
     browse: Arc<BrowseService>,
     lyrics: Arc<crate::lyrics::LyricsService>,
@@ -358,7 +360,11 @@ impl Core {
             stream_cache.clone(),
             handle.clone(),
         ));
-        let player = Mutex::new(Player::start(refresher)?);
+        let audio_cache = AudioCache::new(config.data_dir.join("cache").join("audio"));
+        let player = Mutex::new(Player::start_with_cache(
+            refresher,
+            Some(audio_cache.clone()),
+        )?);
 
         let search = Arc::new(crate::streaming::SearchService::from_session(
             Arc::clone(&session),
@@ -459,6 +465,7 @@ impl Core {
             player,
             resolver,
             stream_cache,
+            audio_cache,
             search,
             browse,
             lyrics,
@@ -564,9 +571,23 @@ impl Core {
             .await
     }
 
-    /// Resolve a track id through the chain (using the stream cache),
-    /// then load it into the player (opened paused, as `Player` does).
+    /// Load a track into the player. A completed download already in the
+    /// audio cache plays straight from disk without resolving or downloading
+    /// again; otherwise the id is resolved through the chain and loaded.
     pub async fn resolve_and_load(&self, track_id: &str) -> Result<(), AppError> {
+        if let Some(path) = self.audio_cache.get(track_id) {
+            let path_text = path.to_string_lossy().into_owned();
+            match self.player_load_local(track_id, &path_text) {
+                Ok(()) => return Ok(()),
+                Err(error) => {
+                    tracing::warn!(
+                        target: "playback",
+                        "cached audio for {track_id} is unreadable ({error}); fetching again"
+                    );
+                    self.audio_cache.remove(track_id);
+                }
+            }
+        }
         let url = self.resolve_url(track_id).await?;
         self.player.lock().expect("player lock").load(track_id.to_owned(), url);
         Ok(())

@@ -18,6 +18,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use crate::error::{AppError, ErrorSource};
+use crate::playback::cache::AudioCache;
 use crate::playback::decoder::{
     DecodedStream, DownloadStep, Progress, SpoolDownload, FIRST_AUDIO_BYTES,
 };
@@ -142,6 +143,7 @@ pub fn spawn(
     url: String,
     refresher: Arc<dyn StreamRefresher>,
     wake: Arc<AtomicBool>,
+    audio_cache: Option<AudioCache>,
 ) -> std::io::Result<Loader> {
     let cancel = Cancel::new();
     let alive = Arc::new(AtomicBool::new(true));
@@ -174,6 +176,7 @@ pub fn spawn(
                 cancellable.as_ref(),
                 &loader_cancel,
                 &progress,
+                audio_cache.as_ref(),
                 &mut hand_over,
             );
 
@@ -216,6 +219,7 @@ fn acquire(
     refresher: &dyn StreamRefresher,
     cancel: &Cancel,
     progress: &Arc<Progress>,
+    audio_cache: Option<&AudioCache>,
     hand_over: &mut dyn FnMut(DecodedStream),
 ) -> Result<(), AppError> {
     if let Some(path) = url.strip_prefix("local-file://") {
@@ -223,6 +227,31 @@ fn acquire(
         progress.finish();
         hand_over(stream);
         return Ok(());
+    }
+
+    // A completed download from an earlier play is opened straight from disk:
+    // no resolve and no network. A corrupt cached file is removed and fetched again.
+    if let Some(cache) = audio_cache {
+        if let Some(cached) = cache.get(track_id) {
+            match DecodedStream::open_local(&cached) {
+                Ok(stream) => {
+                    tracing::info!(
+                        target: "playback",
+                        "playing {track_id} from the audio cache"
+                    );
+                    progress.finish();
+                    hand_over(stream);
+                    return Ok(());
+                }
+                Err(error) => {
+                    tracing::warn!(
+                        target: "playback",
+                        "cached audio for {track_id} could not be opened ({error}); fetching again"
+                    );
+                    cache.remove(track_id);
+                }
+            }
+        }
     }
 
     let mut download = SpoolDownload::start(url, track_id, Some(Arc::clone(progress)))?;
@@ -246,14 +275,23 @@ fn acquire(
         }
     }
 
+    progress.finish();
+
+    if let Some(cache) = audio_cache {
+        if let Err(error) = download.store_in_cache(cache) {
+            tracing::warn!(
+                target: "playback",
+                "could not cache audio for {track_id}: {error}"
+            );
+        }
+    }
+
     if handed_over {
-        progress.finish();
         return Ok(());
     }
 
     let (spool, spooled_bytes) = download.finish()?;
     let stream = DecodedStream::open_spooled(spool, spooled_bytes)?;
-    progress.finish();
     hand_over(stream);
     Ok(())
 }

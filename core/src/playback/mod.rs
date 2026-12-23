@@ -22,6 +22,7 @@
 //! in `vendor/ffmpeg` as an unused fallback — see `docs/API_DECISIONS.md`
 //! AD-12.
 
+pub mod cache;
 pub mod convert;
 pub mod decoder;
 pub mod engine;

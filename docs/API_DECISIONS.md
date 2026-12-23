@@ -537,3 +537,15 @@ Seek exactness under presets is covered by
   and skips network lyrics and high-resolution cover fetches for local files.
   Song info, Open in folder and Delete download are desktop-side file/system
   actions on the downloaded path.
+
+## Desktop owner-directed round: cover and audio disk cache (2026-12-23)
+
+- Cover images are cached on disk by the desktop `Artwork` loader under
+  `~/.infi-g/data/cache/covers`, keyed by the SHA-256 hash of the URL (JDK
+  `MessageDigest`, no new dependency). The store is capped at 1500 files and
+  512 MB, evicts the oldest files, and writes via a temp file before rename.
+- Streamed audio is cached on disk by Core `playback::cache::AudioCache` under
+  `<data_dir>/cache/audio`, keyed by a stable FNV-1a hash of the track id.
+  Completed spool copies are written atomically and capped at 1 GiB with
+  least-recently-used eviction. No schema, resolve-chain, candidate-list or
+  dependency change.
